@@ -513,15 +513,20 @@ public class MemoryEstimateTests : IDisposable
                 .Add(PlanOps.Invert())
                 .Add(PlanOps.Contrast(1.1f));
             // The policy band here is 192 rows; the executor then shrinks it for a halo-free chain, because the
-            // band loop is pure streaming and what matters is that both buffers stay in cache (16 rows at 1280
-            // wide Rgba8 is 80 KiB). The public estimator must report the band the executor actually uses.
+            // band loop is pure streaming and what matters is that both buffers stay in cache. The public
+            // estimator must report the band the executor actually uses.
             var policyBandRows = plan.BandRowsFor(source.Width, source.Height);
             policyBandRows.ShouldBe(192);
             var segments = FusionDecision.PlanSegments(plan.Steps, source.Width, source.Height,
                 source.Format.BytesPerPixel(), allowFusion: true, forceFusion: false);
             var actualBandRows = FusionDecision.ExecBandRows(plan.Steps, segments, source.Width, source.Height,
                 source.Format.BytesPerPixel(), policyBandRows);
-            actualBandRows.ShouldBe(16);
+
+            // The cache budget decides this height, so assert the budget rather than a literal: at 1280 wide
+            // Rgba8 the 192 KiB target is 38 rows, and pinning that number here is what let the old 8..16 clamp
+            // keep a fifth of the budget it was given without any test noticing.
+            actualBandRows.ShouldBe(FusionDecision.PointBandBytes / (source.Width * source.Format.BytesPerPixel()),
+                "a halo-free fused segment spends its whole cache budget on band height");
 
             var publicEstimate = MemoryEstimator.Estimate(source.View, plan, new ExecuteOptions { MaxDegreeOfParallelism = 1 });
             var geometryEstimate = MemoryEstimator.Estimate(source.Width, source.Height, source.Format, plan.Steps,

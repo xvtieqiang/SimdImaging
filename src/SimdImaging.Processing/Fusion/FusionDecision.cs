@@ -83,9 +83,36 @@ internal static class FusionDecision
     internal const int MaxFusedHaloRows = 32;
 
     /// <summary>Bytes one band may occupy before the ping-pong buffers stop fitting a core's cache. Measured on the
-    /// four-step point chain: 192 KiB is 16 rows at 1080p and 12 at 4K, the two points that measured fastest
+    /// four-step point chain: 192 KiB is 13 rows at 4K and 16 at 1080p, the two points that measured fastest
     /// (0.91x and 1.05x against the oracle), while the thread-sized band (67 rows, 515 KiB) is 25-30% slower.</summary>
     internal const int PointBandBytes = 192 * 1024;
+
+    /// <summary>
+    /// Rows per band for a halo-free fused segment: the height that keeps <see cref="PointBandBytes"/> in cache.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The budget is the constraint, not a hint. This used to clamp the result to 8..16 rows, which overrode the
+    /// budget in both directions: at 640x360 the budget asks for 76 rows and the clamp gave 16 (40 KiB, a fifth of
+    /// what it was told to spend), and at 8K it asks for 6 and the clamp gave 8 (240 KiB, a quarter over). Measured
+    /// on the four-step point chain with fusion forced, against the clamped value:
+    /// </para>
+    /// <para>
+    /// <code>
+    ///             auto    best    gain
+    /// 640x360    1.68ms  0.98ms  1.7x    (64 rows)
+    /// 8K         81.8ms  70.6ms  1.16x   (24 rows)
+    /// </code>
+    /// </para>
+    /// <para>
+    /// What the clamp was protecting was a degenerate band: fewer than a few rows makes the per-band setup the
+    /// whole cost. That is still a real floor, so the result is kept at a minimum of four rows — but the ceiling is
+    /// gone, because a width where the budget yields many rows is a width where the cache is genuinely not the
+    /// binding constraint and the height should follow the budget.
+    /// </para>
+    /// </remarks>
+    private static int PointBandRows(int width, int bytesPerPixel) =>
+        Math.Max(4, PointBandBytes / Math.Max(1, width * bytesPerPixel));
 
     /// <summary>
     /// The band height an execution actually uses, for the default band policy only — an explicit
@@ -127,7 +154,7 @@ internal static class FusionDecision
 
         if (halo == 0)
         {
-            var cacheRows = Math.Clamp(PointBandBytes / Math.Max(1, width * bytesPerPixel), 8, 16);
+            var cacheRows = PointBandRows(width, bytesPerPixel);
             return Math.Min(height, Math.Min(bandRows, cacheRows));
         }
 

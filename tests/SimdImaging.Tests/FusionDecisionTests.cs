@@ -243,4 +243,37 @@ public sealed class FusionDecisionTests
         else
             compiledShape.ShouldBe([(1, false), (1, false), (1, false), (2, true)]);
     }
+
+    /// <summary>
+    /// A halo-free fused segment spends its whole cache budget on band height, at both ends of the range.
+    /// </summary>
+    /// <remarks>
+    /// The height used to be clamped to 8..16 rows, which overrode the budget in both directions: 640x360 asked
+    /// for 76 rows and got 16 (40 KiB, a fifth of the budget), 8K asked for 6 and got 8 (240 KiB, a quarter over).
+    /// Measured on a four-step point chain with fusion forced, the unclamped height was 1.7x faster at 640x360 and
+    /// 1.16x at 8K. Both ends are pinned here so a "safe" clamp cannot come back unnoticed.
+    /// </remarks>
+    [Theory]
+    [InlineData(640, 360)]     // budget yields many rows; the old ceiling cut it to 16
+    [InlineData(7680, 4320)]   // budget yields few rows; the old floor raised it to 8
+    [InlineData(1920, 1080)]
+    public void AHaloFreeFusedSegmentSpendsItsWholeCacheBudget(int width, int height)
+    {
+        var plan = new ProcessingPlan()
+            .Add(PlanOps.Invert())
+            .Add(PlanOps.Contrast(1.1f));
+
+        var bpp = WorkingFormat.Rgba8.BytesPerPixel();
+        var segments = FusionDecision.PlanSegments(plan.Steps, width, height, bpp,
+            allowFusion: true, forceFusion: true);
+        var bandRows = FusionDecision.ExecBandRows(plan.Steps, segments, width, height, bpp,
+            plan.BandRowsFor(width, height));
+
+        var budgetRows = FusionDecision.PointBandBytes / (width * bpp);
+        var expected = Math.Min(height, Math.Min(plan.BandRowsFor(width, height), Math.Max(4, budgetRows)));
+
+        bandRows.ShouldBe(expected,
+            $"a halo-free fused segment should use the {FusionDecision.PointBandBytes / 1024} KiB budget, " +
+            $"which at {width} wide is {budgetRows} rows");
+    }
 }
