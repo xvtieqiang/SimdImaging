@@ -131,7 +131,71 @@ public static class ClaheOps
         return destination;
     }
 
-    private static float[] BuildLuts(int[] histograms, int tilesX, int tilesY, int width, int height, float clipLimit)
+    /// <summary>
+    /// Clips one histogram and redistributes the excess, the step that decides what <c>clipLimit</c> means.
+    /// </summary>
+    /// <returns>The limit finally used, which may exceed the requested one when the tile cannot hold its
+    /// mass under any lower ceiling.</returns>
+    /// <remarks>
+    /// Exposed for the test that pins the invariant the old redistribution broke: after this returns, no bin
+    /// exceeds the reported limit, and the counts still sum to <paramref name="area"/>.
+    /// </remarks>
+    internal static int ClipAndRedistribute(Span<int> histogram, int area, float clipLimit)
+    {
+        const int bins = 256;
+        var limit = Math.Max(1, (int)(clipLimit * area / bins));
+
+        var excess = 0;
+        for (var i = 0; i < bins; i++)
+        {
+            if (histogram[i] <= limit)
+                continue;
+
+            excess += histogram[i] - limit;
+            histogram[i] = limit;
+        }
+
+        while (excess > 0)
+        {
+            var below = 0;
+            for (var i = 0; i < bins; i++)
+                if (histogram[i] < limit)
+                    below++;
+
+            if (below == 0)
+            {
+                limit++;
+                continue;
+            }
+
+            var room = 0;
+            for (var i = 0; i < bins; i++)
+                if (histogram[i] < limit)
+                    room += limit - histogram[i];
+
+            var place = Math.Min(excess, room);
+            var each = place / below;
+            var remainder = place % below;
+            for (var i = 0; i < bins; i++)
+            {
+                if (histogram[i] >= limit)
+                    continue;
+
+                var give = Math.Min(limit - histogram[i], each + (remainder > 0 ? 1 : 0));
+                if (give <= 0)
+                    continue;
+
+                if (remainder > 0)
+                    remainder--;
+                histogram[i] += give;
+                excess -= give;
+            }
+        }
+
+        return limit;
+    }
+
+    internal static float[] BuildLuts(int[] histograms, int tilesX, int tilesY, int width, int height, float clipLimit)
     {
         var luts = new float[tilesX * tilesY * 3 * Bins];
 
@@ -168,24 +232,7 @@ public static class ClaheOps
                         continue;
                     }
 
-                    var limit = Math.Max(1, (int)(clipLimit * area / Bins));
-                    var excess = 0;
-                    for (var i = 0; i < Bins; i++)
-                    {
-                        if (histogram[i] <= limit)
-                            continue;
-
-                        excess += histogram[i] - limit;
-                        histogram[i] = limit;
-                    }
-
-                    if (excess > 0)
-                    {
-                        var share = excess / Bins;
-                        var remainder = excess % Bins;
-                        for (var i = 0; i < Bins; i++)
-                            histogram[i] += share + (i < remainder ? 1 : 0);
-                    }
+                    ClipAndRedistribute(histogram, area, clipLimit);
 
                     // The lowest populated bin maps to zero, so the LUT spans the full range without clipping
                     // a flat tile into a white rectangle.
@@ -223,4 +270,5 @@ public static class ClaheOps
         var b = luts[offset + next];
         return a + (b - a) * frac;
     }
+
 }
