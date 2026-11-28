@@ -982,7 +982,7 @@ SIMD 查表先例——`PointLut.ApplyRgba8` 也是标量——所以这不是�
 `h ≥ 8 × halo = 32`（表面积-体积比）和 `h × 1600 × 4 ≤ L2/16 = 64KB` 即 `h ≤ 10`（层条件），两者无解。
 `4000×200` 没暴露是因为只有 7 条带并发，且流式访问能被预取器隐藏。解法是二维分块（`tileW × tileH`，
 把 apron 从 `2r/h` 降到 `2r(1/tileW + 1/tileH)`），代价是跨步访问要 pack。**推导与文献见
-[`banding-theory.md`](banding-theory.md)。**
+[`theory-baseline.md`](theory-baseline.md) §2。**
 
 **仍未覆盖：** 基准的 `sharpen` 单算子不走分带 —— `ImagePipeline.Flush`（`ImagePipeline.cs:526`）对
 `recipe.Count == 1` 直接调 `Kernels.WholeImage`，所以基准 0.69–0.90× 与本次修复无关，需要单独调查。

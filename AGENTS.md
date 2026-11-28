@@ -1,7 +1,8 @@
 # AGENTS.md
 
 Decisions already made for this repository. The design is in [`docs/architecture.md`](docs/architecture.md);
-the operator list is in [`docs/operators.md`](docs/operators.md).
+the operator list is in [`docs/operators.md`](docs/operators.md); the theory each domain answers to is in
+[`docs/theory-baseline.md`](docs/theory-baseline.md).
 
 ## Goal
 
@@ -17,7 +18,9 @@ Not in scope: codecs (SimdCodecs owns them), text rendering, GPU backends.
   GPL/AGPL image library. They may be used as **black-box binaries** through documented APIs — to benchmark,
   compare output, generate test data.
 - Algorithms come from specs, papers and CPU manuals (BT.601/709/2020, sRGB, ICC, PNG/T.81 where relevant),
-  not from another library's code.
+  not from another library's code. This rule governs *provenance*; [`docs/theory-baseline.md`](docs/theory-baseline.md)
+  governs *applicability* — which formula holds in which range, and what happens outside it. Citing a paper is not
+  the same as using it inside its assumptions, and the second failure looks exactly like working code.
 - Test images are Public Domain / CC0, downloaded by URL + SHA-256, never committed.
 - **Licence keys never enter the repository, a report or a log.** The ImageSharp key sits at
   `docs/sixlabors.lic` and is git-ignored; benchmarks reference it by path. If it ever shows up in a diff,
