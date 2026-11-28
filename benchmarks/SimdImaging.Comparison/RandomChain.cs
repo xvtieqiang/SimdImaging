@@ -58,10 +58,114 @@ internal static class RandomChain
 
     public static void Write(Report report, int width, int height)
     {
+        var records = new List<ChainRecord>();
+        WriteCore(report, width, height, records);
+        ChainRecords.Save(records, width, height);
+    }
+
+    /// <summary>
+    /// Runs the three bands at every size in <paramref name="sizes"/>, writing one section per size and one JSON
+    /// file per size so the results can be diffed individually later.
+    /// </summary>
+    /// <remarks>
+    /// Sequential on purpose: two sizes measured at once would contend for the same cores and neither number would
+    /// describe a real run. The pool and JIT are warm after the first size, so later sizes read slightly faster;
+    /// that is why each size is written to its own file rather than summed into one figure.
+    /// </remarks>
+    public static void WriteSizes(Report report, IReadOnlyList<(int W, int H)> sizes)
+    {
+        for (var i = 0; i < sizes.Count; i++)
+        {
+            var (w, h) = sizes[i];
+            Console.WriteLine($"[randomchain] {w}x{h} ({i + 1}/{sizes.Count})...");
+            var records = new List<ChainRecord>();
+            WriteCore(report, w, h, records);
+            ChainRecords.Save(records, w, h);
+        }
+
+        CrossSize(report, sizes);
+    }
+
+    /// <summary>One row per size, so a shape that behaves differently is visible without reading nine tables.</summary>
+    private static void CrossSize(Report report, IReadOnlyList<(int W, int H)> sizes)
+    {
+        report.Heading(2, "跨尺寸 · 我方分配与时间");
+        report.Line("> 每格是全部 36 条链的合计，同一台机器、同一协议、按尺寸顺序串行跑。");
+        report.Line("> 合计分配随像素数增长是正常的；**与像素数不成比例**的那一格才是要找的东西。");
+        report.Line();
+
+        var rows = new List<string[]>();
+        foreach (var (w, h) in sizes)
+        {
+            var path = ChainRecords.LatestPath(w, h);
+            if (path is null)
+                continue;
+
+            var run = ChainRecords.LoadRun(path);
+            var totalAlloc = run.Chains.Sum(c => c.OursAllocBytes);
+            var totalTheirs = run.Chains.Sum(c => c.TheirsAllocBytes);
+            var time = GeometricMean(run.Chains.Select(c => c.TheirsMs / Math.Max(1e-9, c.OursMs)));
+            var alloc = GeometricMean(run.Chains.Select(c =>
+                (double)c.TheirsAllocBytes / Math.Max(1, c.OursAllocBytes)));
+            var mpix = w * h / 1_000_000.0;
+
+            rows.Add([
+                $"{w}×{h}",
+                mpix.ToString("F2", CultureInfo.InvariantCulture),
+                K(totalAlloc),
+                K(totalTheirs),
+                totalAlloc <= 0 ? "n/a" : (totalTheirs / (double)totalAlloc).ToString("F2", CultureInfo.InvariantCulture) + "×",
+                time.ToString("F3", CultureInfo.InvariantCulture) + "×",
+                alloc.ToString("F3", CultureInfo.InvariantCulture) + "×",
+                (totalAlloc / 1024.0 / Math.Max(0.01, mpix)).ToString("F0", CultureInfo.InvariantCulture) + "K/MPix",
+            ]);
+        }
+
+        report.Table(
+            ["尺寸", "MPix", "我方分配", "对手分配", "分配比", "时间几何平均", "分配几何平均", "我方 K/MPix"],
+            rows);
+        report.Line("> `K/MPix` 是归一化后的分配强度：一个只随调用次数增长、不随像素增长的固定开销，"
+                  + "在小图上会让这一列显著偏高。");
+        report.Line();
+    }
+
+    private static double GeometricMean(IEnumerable<double> values)
+    {
+        var log = 0.0;
+        var n = 0;
+        foreach (var v in values)
+        {
+            log += Math.Log(Math.Max(1e-9, v));
+            n++;
+        }
+
+        return n == 0 ? 0 : Math.Exp(log / n);
+    }
+
+    /// <summary>One chain's numbers, in the form a before/after comparison needs.</summary>
+    /// <param name="Band">Band label ("短 2–4" and so on).</param>
+    /// <param name="Index">1-based position within the band, matching the report's # column.</param>
+    /// <param name="Steps">Number of operators in the chain.</param>
+    /// <param name="Label">The chain itself, e.g. <c>inv→sat→gb1</c>. This is the identity used to pair two runs.</param>
+    /// <param name="OursMs">Our steady-state time for one call.</param>
+    /// <param name="TheirsMs">The oracle's.</param>
+    /// <param name="OursAllocBytes">Our net allocation per call, batch-median, process-wide.</param>
+    /// <param name="TheirsAllocBytes">The oracle's.</param>
+    /// <param name="LiveBytes">Our managed heap growth after three runs and a collection.</param>
+    internal readonly record struct ChainRecord(
+        string Band, int Index, int Steps, string Label,
+        double OursMs, double TheirsMs, long OursAllocBytes, long TheirsAllocBytes, long LiveBytes);
+
+    private static void WriteCore(Report report, int width, int height, List<ChainRecord> records)
+    {
         report.Heading(2, $"N 组 · 随机算子链：短 / 中 / 长（{width}×{height}）");
         report.Line($"> 每档 {CasesPerBand} 条链，从同一算子池（10 个，4 个是滤波）按各档种子随机抽取，允许重复；两侧都只产出一张新图。");
         report.Line("> 时间比 = 对手 ÷ 我方，>1 我方快；分配比 = 对手 ÷ 我方，>1 我方更省。");
-        report.Line("> 分配用 `precise:true`、4 次一批 × 5 批取中位（与 `perfpipe` 的随机链同一协议）。"
+        report.Line($"> 采样：{Sampling.Describe()}"
+                  + (Sampling.IsFast ? "（缩减档：结论量级可信，小数点后第二位不作承诺）" : "（完整档）。")
+                  + "可用环境变量 `SIMDIMAGING_TIME_ROUNDS` / `SIMDIMAGING_SAMPLE_MS` / "
+                  + "`SIMDIMAGING_ALLOC_BATCH` / `SIMDIMAGING_ALLOC_SAMPLES` 提高精度。");
+        report.Line("> 分配用 `precise:true` 分批取中位。"
                   + "`常驻+` 是我方连跑 3 次、每次释放结果后强制 GC 的托管堆增量（池保留量），对手侧由它自己的分配器管理，恒为 n/a。");
         report.Line("> 一致性是**报告**而非门槛：滤波算子在两侧的边缘语义本就不同，长链会放大单步差异。");
         report.Line("> 但放大有已知来源：单算子对拍里 `inv` 逐字节一致、`con`/`sep`/`gry` ≤1 LSB、`sat` 约 34 dB、"
@@ -131,11 +235,11 @@ internal static class RandomChain
                     new Runner("theirs", () => { using var r = theirs.Clone(ctx => { foreach (var s in steps) s(ctx); }); GC.KeepAlive(r); }),
                 };
 
-                var times = Timing.Time(runners, rounds: 5, sampleMs: 20);
+                var times = Timing.Time(runners, rounds: Sampling.TimeRounds, sampleMs: Sampling.SampleMs);
                 var timeRatio = times["theirs"] / times["ours"];
 
-                const int allocBatch = 4;
-                const int allocSamples = 5;
+                var allocBatch = Sampling.AllocBatch;
+                var allocSamples = Sampling.AllocSamples;
                 var ourSamples = new long[allocSamples];
                 var theirSamples = new long[allocSamples];
                 for (var s = 0; s < allocSamples; s++)
@@ -182,6 +286,9 @@ internal static class RandomChain
                     Psnr(parity.PsnrRgb),
                     timeRatio > 1 ? "快" : "慢",
                 ]);
+
+                records.Add(new ChainRecord(bandName, c + 1, len, label,
+                    times["ours"], times["theirs"], ourAlloc, theirAlloc, liveGrowth));
             }
 
             report.Table(

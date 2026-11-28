@@ -2,7 +2,8 @@ using System.Globalization;
 using SimdImaging.Comparison;
 
 // Comparison harness. Usage:
-//   dotnet run -c Release --project benchmarks/SimdImaging.Comparison [all|surface|parity|perf|realworld|icc|disposecheck|fusion|batch|chainab|perf32|sizes|mem|seamprofile|matrix|cores|peakmem|memsteady|perf16|perfpipe|randomchain|transcode|fusionab|budget|profile|allocplan|nearest-ablate|records-ablate|trimcost|batchmem|bandcost|pixelate-ablate|singletime|verify-matrix|demo|plan-overhead|chaindiag|one-step|lut-cost|crossover] [WxH]
+//   dotnet run -c Release --project benchmarks/SimdImaging.Comparison [all|surface|parity|perf|realworld|icc|disposecheck|fusion|batch|chainab|perf32|sizes|mem|seamprofile|matrix|cores|peakmem|memsteady|perf16|perfpipe|randomchain|chaindiff|transcode|fusionab|budget|profile|allocplan|nearest-ablate|records-ablate|trimcost|batchmem|bandcost|pixelate-ablate|singletime|verify-matrix|demo|plan-overhead|chaindiag|one-step|lut-cost|crossover] [WxH|size-group]
+//   chaindiff <baseline.json> <current.json>
 // Not part of SimdImaging.slnx on purpose: the shipped solution must stay buildable without the
 // git-ignored Six Labors licence file (AGENTS.md clean-room rules).
 
@@ -165,12 +166,25 @@ if (args.Length > 0 && args[0] == "demo")
 var mode = args.Length > 0 ? args[0] : "all";
 var width = 1920;
 var height = 1080;
-if (args.Length > 1)
+// chaindiff takes two file paths where every other mode takes a size, so it parses its own arguments.
+var sizeGroup = (string?)null;
+if (args.Length > 1 && mode is not "chaindiff")
 {
-    var parts = args[1].Split('x');
-    if (parts.Length != 2 || !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out width) ||
-        !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out height))
-        throw new ArgumentException("Size must look like 1920x1080");
+    var spec = args[1];
+    if (spec.Contains('x') || int.TryParse(spec, out _))
+    {
+        var parts = spec.Split('x');
+        if (parts.Length != 2 || !int.TryParse(parts[0], NumberStyles.Integer, CultureInfo.InvariantCulture, out width) ||
+            !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out height))
+            throw new ArgumentException("Size must look like 1920x1080");
+    }
+    else
+    {
+        // A named group: run every size in it, one process-wide pass per size.
+        sizeGroup = spec;
+        var first = Sizes.Resolve(spec)[0];
+        (width, height) = first;
+    }
 }
 
 var report = new Report();
@@ -356,8 +370,30 @@ try
 
     if (mode is "randomchain")
     {
-        Console.WriteLine($"[randomchain] short/medium/long chains at {width}x{height}...");
-        RandomChain.Write(report, width, height);
+        if (sizeGroup is not null)
+        {
+            var sizes = Sizes.Resolve(sizeGroup);
+            Console.WriteLine($"[randomchain] {sizes.Length} sizes from group '{sizeGroup}'...");
+            RandomChain.WriteSizes(report, sizes);
+        }
+        else
+        {
+            Console.WriteLine($"[randomchain] short/medium/long chains at {width}x{height}...");
+            RandomChain.Write(report, width, height);
+        }
+    }
+
+    if (mode is "chaindiff")
+    {
+        // Two chain-record JSON files, positional: chaindiff <baseline.json> <current.json>.
+        if (args.Length < 3)
+            throw new ArgumentException(
+                "chaindiff needs two files: chaindiff <baseline.json> <current.json>. Write them with " +
+                "`randomchain` and a SIMDIMAGING_COMPARE_TAG on each side.");
+
+        Console.WriteLine($"[chaindiff] {Path.GetFileName(args[1])} vs {Path.GetFileName(args[2])}...");
+        var (grown, shrunk, unpaired) = ChainRecords.Diff(args[1], args[2], report);
+        Console.WriteLine($"[chaindiff] grown={grown} shrunk={shrunk} unpaired={unpaired}");
     }
 
     if (mode is "transcode")

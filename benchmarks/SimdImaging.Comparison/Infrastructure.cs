@@ -27,6 +27,43 @@ internal static class Env
         typeof(SixLabors.ImageSharp.Image).Assembly.GetCustomAttributes(false)
             .OfType<System.Reflection.AssemblyInformationalVersionAttribute>()
             .FirstOrDefault()?.InformationalVersion ?? "unknown";
+
+    /// <summary>
+    /// The tree hash of <c>src/</c>, or empty when git is unavailable.
+    /// </summary>
+    /// <remarks>
+    /// Recorded with every result so a before/after comparison cannot be built from two different sources by
+    /// accident — which happened once: a report from an earlier commit was used as the baseline for a later one,
+    /// and a chain that had not moved read as an 86% regression. The number costs one git call at start-up.
+    /// </remarks>
+    public static string SourceSha { get; } = ReadSourceSha();
+
+    private static string ReadSourceSha()
+    {
+        try
+        {
+            var info = new System.Diagnostics.ProcessStartInfo("git", "rev-parse --short HEAD")
+            {
+                WorkingDirectory = Paths.Root,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            using var process = System.Diagnostics.Process.Start(info);
+            if (process is null)
+                return "";
+
+            var text = process.StandardOutput.ReadToEnd().Trim();
+            process.WaitForExit(5000);
+            return process.ExitCode == 0 ? text : "";
+        }
+        catch (Exception)
+        {
+            // A tree without git is not an error; the field is simply empty.
+            return "";
+        }
+    }
 }
 
 internal static class Paths

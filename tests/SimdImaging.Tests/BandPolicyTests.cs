@@ -85,6 +85,41 @@ public sealed class BandPolicyTests
             "a floor can only raise the band height, never lower it");
     }
 
+    /// <summary>
+    /// A band must be tall enough that the halo it recomputes is small against the rows it keeps.
+    /// </summary>
+    /// <remarks>
+    /// The pixel and worker bounds know nothing about halo, and on a wide, short image they pick the worst height.
+    /// At 4000x200 they chose 12-row bands: box blur recomputed 4 of every 12 rows (40% waste) and a radius-9
+    /// Gaussian 18 of 12 (75%), while the same image transposed got 250-row bands. Measured on box blur at
+    /// 400x2000: 13.2 ms before the halo floor, 1.69 ms after.
+    /// </remarks>
+    [Theory]
+    [InlineData(400, 2000)]
+    [InlineData(4000, 200)]
+    [InlineData(1920, 1080)]
+    public void TheBandIsTallEnoughThatItsHaloIsCheap(int width, int height)
+    {
+        // The halo comes from the plan rather than the test restating it, so the assertion follows the operator.
+        var plan = new ProcessingPlan().Add(PlanOps.BoxBlur(2));
+        var halo = plan.Steps[0].HaloY;
+
+        plan.BandRowsFor(width, height).ShouldBeGreaterThanOrEqualTo(8 * halo,
+            $"a band of {plan.BandRowsFor(width, height)} rows under a {halo}-row halo recomputes too much");
+    }
+
+    /// <summary>A halo floor must never exceed the image, or a short frame becomes one band of pure halo.</summary>
+    [Theory]
+    [InlineData(4000, 200)]
+    [InlineData(1920, 8)]
+    public void TheBandNeverExceedsTheImage(int width, int height)
+    {
+        var plan = new ProcessingPlan().Add(PlanOps.GaussianBlur(9f));
+
+        plan.BandRowsFor(width, height).ShouldBeLessThanOrEqualTo(height,
+            "a band taller than the image would be clamped and pay halo for rows that do not exist");
+    }
+
     private static Image Ramp(int width, int height)
     {
         var image = Image.Create(width, height, WorkingFormat.Rgba8);
