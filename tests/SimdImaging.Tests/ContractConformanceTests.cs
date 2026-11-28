@@ -103,7 +103,8 @@ public sealed class ContractConformanceTests
         new("bilateral", () => PlanOps.Bilateral(2), WorkingFormatMask.All, InputFootprintKind.Halo, 2),
         new("motion", () => PlanOps.MotionBlur(5), WorkingFormatMask.All, InputFootprintKind.Halo, 3),
         new("bokeh", () => PlanOps.BokehBlur(2), WorkingFormatMask.All, InputFootprintKind.Halo, 2),
-        new("guided", () => PlanOps.GuidedFilter(2), WorkingFormatMask.All, InputFootprintKind.Halo, 2),
+        // Two stages of radius r compose to nearly 2r; measured on a ramp the smallest correct halo is 2r-1.
+        new("guided", () => PlanOps.GuidedFilter(2), WorkingFormatMask.All, InputFootprintKind.Halo, 3),
         new("nlm", () => PlanOps.NonLocalMeans(2), WorkingFormatMask.All, InputFootprintKind.Halo, 3),
         new("oilpaint", () => PlanOps.OilPaint(2), WorkingFormatMask.All, InputFootprintKind.Halo, 2),
 

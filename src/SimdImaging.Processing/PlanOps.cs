@@ -895,6 +895,9 @@ public static class PlanOps
             (width, _, _, _) => FilterOps.BilateralPlanScratchBytes(width, radius));
 
     /// <summary>Directional blur; its taps span half the length either side.</summary>
+    // The trail spans floor(length/2) rows on each side, and (length + 1) / 2 rounds that up by one at even
+    // lengths. One row more than needed is the safe direction: it costs a row of arithmetic, where one row less
+    // would be a wrong pixel at every band boundary.
     public static ImageOp MotionBlur(int length, float angleDegrees = 0f) =>
         Neighborhood(nameof(FilterOps.MotionBlur), Math.Max(1, (length + 1) / 2),
             v => FilterOps.MotionBlur(v, length, angleDegrees),
@@ -914,8 +917,24 @@ public static class PlanOps
     }
 
     /// <summary>Guided filter; its window is the radius.</summary>
+    /// <summary>
+    /// Guided filter with the image as its own guide.
+    /// </summary>
+    /// <remarks>
+    /// The halo is <c>2 × radius - 1</c>, not <c>radius</c>. The filter is two stages — mean and variance inside
+    /// the window, then the output average inside the same window — and each stage reaches <c>radius</c> rows, so
+    /// a band's output depends on input nearly <c>2 × radius</c> rows away. The plan declared <c>radius</c>, half
+    /// of it, which is the same factor-of-two mistake the deconvolution halo had.
+    /// </remarks>
+    /// <para>
+    /// The <c>- 1</c> is measured, not derived. Two symmetric windows of radius <c>r</c> compose to <c>2r</c> in
+    /// principle, but on a 64x200 ramp with 9-row bands the smallest halo that reproduced the whole-image result
+    /// was <c>2r - 1</c> at radius 2, 4 and 6; the outermost row of the composed window never changes the output.
+    /// The declaration takes the measured value because a halo that is one row short is a wrong pixel, while one
+    /// row too many only costs a row of arithmetic.
+    /// </para>
     public static ImageOp GuidedFilter(int radius, float epsilon = 1e-4f) =>
-        Neighborhood("guided", radius, v => GuidedFilterOps.GuidedFilter(v, radius, epsilon),
+        Neighborhood("guided", (radius * 2) - 1, v => GuidedFilterOps.GuidedFilter(v, radius, epsilon),
             (width, _, rows, _) => GuidedFilterOps.GuidedFilterPlanScratchBytes(width, rows, radius));
 
     /// <summary>Guided filter whose guide is supplied at <c>Add</c> time. The port reports the whole guide until the

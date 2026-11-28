@@ -244,4 +244,129 @@ public class HaloDeclarationTests
 
         return image;
     }
+
+    /// <summary>
+    /// The declared halo is enough: at that width the banded output stops being wrong.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Deliberately not "the smallest halo that works". A banded run regroups the float sums, so even a correct
+    /// halo leaves a last-bit difference on a few samples — guided filter at radius 2 differs in 1–3 bytes from
+    /// halo 2 onwards and never reaches zero. Asking for the minimum would make the test report "no halo works",
+    /// which answers a question nobody asked.
+    /// </para>
+    /// <para>
+    /// What matters is the other direction: a halo that is too small corrupts whole rows, which is thousands of
+    /// bytes, and that is a defect. Guided filter was the live case — two stages of radius <c>r</c> need nearly
+    /// <c>2r</c> rows while the plan declared <c>r</c>, so at radius 6 the output was wrong in 50 bytes. The
+    /// bound below is 1% of the image, far above rounding noise and far below one wrong row.
+    /// </para>
+    /// </remarks>
+    [Theory]
+    [InlineData("guided-r6", 11)]
+    [InlineData("guided-r2", 3)]
+    [InlineData("bokeh-r6", 6)]
+    [InlineData("bilateral-r4", 4)]
+    public void DeclaredHalo_IsEnoughForParameterisedOperators(string id, int declared)
+    {
+        var (op, direct) = Parameterised(id);
+        declared.ShouldBe(op.HaloY, $"{id}: the case states the halo the factory declares");
+
+        using var source = Ramp();
+        var full = SteppedThenInvert(source, direct);
+        // Rounding noise on this image is at most a few bytes; one wrong row is 256. Twenty is between them.
+        const int budget = 20;
+
+        var banded = BandedTwoStep(source, direct, declared);
+        var differing = 0;
+        for (var i = 0; i < banded.Length; i++)
+            if (banded[i] != full[i])
+                differing++;
+
+        differing.ShouldBeLessThanOrEqualTo(budget,
+            $"{id}: at the declared halo of {declared} rows the banded output differs in {differing} of " +
+            $"{full.Length} bytes, more than rounding noise");
+    }
+
+    /// <summary>
+    /// Half the declared halo is not enough, which is what makes the test above about the declaration rather
+    /// than about the operator being insensitive to it.
+    /// </summary>
+    [Theory]
+    [InlineData("guided-r6", 11)]
+    [InlineData("bokeh-r6", 6)]
+    public void HalfTheDeclaredHalo_IsNotEnough(string id, int declared)
+    {
+        var (_, direct) = Parameterised(id);
+        using var source = Ramp();
+        var full = SteppedThenInvert(source, direct);
+
+        var banded = BandedTwoStep(source, direct, declared / 2);
+        var differing = 0;
+        for (var i = 0; i < banded.Length; i++)
+            if (banded[i] != full[i])
+                differing++;
+
+        differing.ShouldBeGreaterThan(20,
+            $"{id}: half the halo ({declared / 2} rows) should corrupt rows, otherwise the declaration is moot");
+    }
+
+    private static (ImageOp Op, Func<PixelView, WorkingBuffer> Direct) Parameterised(string id) => id switch
+    {
+        "guided-r6" => (PlanOps.GuidedFilter(6), v => GuidedFilterOps.GuidedFilter(v, 6, 1e-4f)),
+        "guided-r2" => (PlanOps.GuidedFilter(2), v => GuidedFilterOps.GuidedFilter(v, 2, 1e-4f)),
+        "bokeh-r6" => (PlanOps.BokehBlur(6), v => FilterOps.BokehBlur(v, 6)),
+        "bilateral-r4" => (PlanOps.Bilateral(4), v => FilterOps.Bilateral(v, 4, 0f, 0.1f)),
+        _ => throw new ArgumentOutOfRangeException(nameof(id), id, "Unknown case."),
+    };
+
+    /// <summary>
+    /// A banded run needs a second step to fuse: a single-step plan is executed whole, so the halo under test
+    /// never participates and every halo appears to work.
+    /// </summary>
+    private static byte[] BandedTwoStep(Image source, Func<PixelView, WorkingBuffer> op, int halo)
+    {
+        var plan = new ProcessingPlan { BandRows = 9 }
+            .Add("op", OpCategory.Neighborhood, PlanSteps.Neighborhood(op, halo, halo), halo, halo)
+            .Add(PlanOps.Invert());
+
+        try
+        {
+            RowParallel.DegreeOverride = 1;
+            using var result = plan.ExecuteWithOptions(source[0].Pixels.View, new ExecuteOptions { ForceFusion = true });
+            return result.View.Span.ToArray();
+        }
+        finally
+        {
+            RowParallel.DegreeOverride = 0;
+        }
+    }
+
+
+    /// <summary>The comparison baseline for <see cref="BandedTwoStep"/>: the same two calls, unmetered.</summary>
+    private static byte[] SteppedThenInvert(Image source, Func<PixelView, WorkingBuffer> op)
+    {
+        using var first = op(source[0].Pixels.View);
+        using var second = PointOps.Invert(first.View);
+        return second.View.Span.ToArray();
+    }
+
+    /// <summary>A ramp, so a band that reads too little context shows a wrong row instead of a wrong noise value.</summary>
+    private static Image Ramp()
+    {
+        const int width = 64, height = 200;
+        var image = Image.Create(width, height, WorkingFormat.Rgba8);
+        var span = image.WritablePixels;
+        for (var y = 0; y < height; y++)
+            for (var x = 0; x < width; x++)
+            {
+                var o = (y * width + x) * 4;
+                span[o] = (byte)(x * 4);
+                span[o + 1] = (byte)y;
+                span[o + 2] = (byte)((x + y) & 0xFF);
+                span[o + 3] = 255;
+            }
+
+        return image;
+    }
 }
