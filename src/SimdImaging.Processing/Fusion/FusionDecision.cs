@@ -71,15 +71,58 @@ internal static class FusionDecision
     /// the steps are expensive: below this the pass is cheap enough that its arithmetic, not its memory traffic,
     /// sets the time.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It is an absolute byte count, so it only ever fires on large images with many steps — 3 steps at 1080p
+    /// avoid 15.8 MiB and never reach it, while 4K reaches it at two. That reads like a defect and is not one:
+    /// the shapes it declines to fuse are the shapes where fusion is slower. Measured on a 3x3 pair, natural
+    /// against forced fusion, time and bytes per call:
+    /// </para>
+    /// <para>
+    /// <code>
+    ///           declines   fused    fused/natural
+    /// 640x360   1.21 ms   1.55 ms   1.28x
+    /// 1280x720  5.59 ms   5.47 ms   0.98x
+    /// 1080p    11.57 ms  12.29 ms   1.06x   (and 147 KiB against 21 KiB)
+    /// </code>
+    /// </para>
+    /// <para>
+    /// What the threshold does <i>not</i> do is distinguish between two small images, which is what an earlier note
+    /// in known-gaps flagged. The distinction it fails to make is between shapes that should not fuse either way,
+    /// so the effect is benign rather than missed — but a reader who sees "no discriminating power on small images"
+    /// should know that the outcome was measured, not assumed.
+    /// </para>
+    /// </remarks>
     internal const long FuseIntermediateBytes = 64L * 1024 * 1024;
 
     /// <summary>
     /// The most halo rows a single fused segment may accumulate. The window is <c>band + 2 × Σhalo</c> and every
     /// band re-runs every step over that overlap, so past this budget the recompute grows with the chain while the
-    /// frames fusion avoids stay one per step. 32 rows is half a 64-row band: at the default band heights the
-    /// window never more than doubles, and <c>2 × Σhalo</c> stays inside the 128-row band the compiler sizes its
-    /// window prediction with.
+    /// frames fusion avoids stay one per step.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// 32 is chosen against a 64-row band, where the window doubles and <c>2 × Σhalo</c> stays inside the 128-row
+    /// prediction the compiler sizes its windows with. It is <b>not</b> true at every band height, and the earlier
+    /// comment here claimed it was. This decision runs before <see cref="ExecBandRows"/> has picked the real band,
+    /// so it only has the policy height to reason about — and the policy height is not 64 everywhere:
+    /// </para>
+    /// <para>
+    /// <code>
+    ///           band   window   window/band
+    /// 1080p      67     131      1.96x
+    /// 640x360    22      86      3.91x
+    /// 4K         20      84      4.20x
+    /// 8K          8      72      9.00x
+    /// </code>
+    /// </para>
+    /// <para>
+    /// The consequence is bounded, which is why the constant stays: measured on a halo-9 chain forced to fuse, 4K
+    /// costs 1.03x and 8K 1.01x against stepwise. The window is a large multiple of a very small band, so there is
+    /// little band work for the overlap to dominate. Moving this test after the band is known would make it exact,
+    /// but it would also make the segmentation depend on a height that segmentation itself feeds into.
+    /// </para>
+    /// </remarks>
     internal const int MaxFusedHaloRows = 32;
 
     /// <summary>Bytes one band may occupy before the ping-pong buffers stop fitting a core's cache. Measured on the

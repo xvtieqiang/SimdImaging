@@ -276,4 +276,63 @@ public sealed class FusionDecisionTests
             $"a halo-free fused segment should use the {FusionDecision.PointBandBytes / 1024} KiB budget, " +
             $"which at {width} wide is {budgetRows} rows");
     }
+
+    /// <summary>
+    /// A halo-carrying chain on a small image is kept stepwise, and that is the right call.
+    /// </summary>
+    /// <remarks>
+    /// This reads like a gap — <c>FuseIntermediateBytes</c> is an absolute count that small images cannot reach —
+    /// so it is worth pinning that the outcome was measured rather than assumed. On a 3x3 pair, fusion against
+    /// stepwise: 640x360 1.55 against 1.21 ms (1.28x slower), 1080p 12.29 against 11.57 (1.06x slower, and 147 KiB
+    /// against 21 KiB). Only 1280x720 breaks even at 0.98x.
+    /// </remarks>
+    [Theory]
+    [InlineData(640, 360)]
+    [InlineData(1280, 720)]
+    [InlineData(1920, 1080)]
+    public void AHaloCarryingChainOnASmallImageIsKeptStepwise(int width, int height)
+    {
+        var plan = new ProcessingPlan()
+            .Add(PlanOps.BoxBlur(1))
+            .Add(PlanOps.BoxBlur(1));
+
+        var bpp = WorkingFormat.Rgba8.BytesPerPixel();
+        FusionDecision.ShouldFuse(plan.Steps, width, height, bpp).ShouldBeFalse(
+            "a halo-carrying chain below 4K has not saved enough traffic to pay for the overlap");
+
+        var segments = FusionDecision.PlanSegments(plan.Steps, width, height, bpp,
+            allowFusion: true, forceFusion: false);
+        segments.Count.ShouldBe(2, "each step runs on its own");
+        segments.ShouldAllBe(segment => segment.Count == 1);
+    }
+
+    /// <summary>
+    /// A stepwise chain and a fused one must produce the same bytes; the decision only changes how.
+    /// </summary>
+    [Theory]
+    [InlineData(640, 360)]
+    public void TheFusionDecisionNeverChangesTheOutput(int width, int height)
+    {
+        using var image = Image.Create(width, height, WorkingFormat.Rgba8);
+        var pixels = image.WritablePixels;
+        for (var i = 0; i < pixels.Length; i++)
+            pixels[i] = (byte)((i * 37 + (i >> 5) * 11) & 0xFF);
+
+        var plan = new ProcessingPlan()
+            .Add(PlanOps.BoxBlur(1))
+            .Add(PlanOps.Invert())
+            .Add(PlanOps.Contrast(1.1f));
+
+        byte[] stepwise;
+        using (var result = plan.ExecuteWithOptions(image[0].Pixels.View,
+            new ExecuteOptions { AllowFusion = false }))
+            stepwise = result.View.Span.ToArray();
+
+        byte[] forced;
+        using (var result = plan.ExecuteWithOptions(image[0].Pixels.View,
+            new ExecuteOptions { ForceFusion = true }))
+            forced = result.View.Span.ToArray();
+
+        forced.ShouldBe(stepwise, "fusing changes the schedule, never the pixels");
+    }
 }
