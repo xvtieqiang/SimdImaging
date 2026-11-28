@@ -932,6 +932,36 @@ SIMD 查表先例——`PointLut.ApplyRgba8` 也是标量——所以这不是�
 实现落在 `TwoInputLut.Apply`（四个像素一组，标量尾循环处理不足一组的部分），对 `PointLut.ApplyRgba8` 同样适用，
 但那处没有改（本次只动两输入表）。实测 `TwoInputLut.Apply` 串行 5.11 ms / 并行 1.17 ms（1080p）。
 
+### 分带策略：三个决策点，只有一个是权威（2026-11-28 修）
+
+前面所有关于「band 数」的尝试都在调数值，最后发现根因是**同一件事被决定了三次**。修完后 1280×720 的
+`sharpen` 从 9.45 ms 降到 3.81 ms（比直调 4.39 ms 还快）。
+
+| 决策点 | 位置 | 问题 |
+|---|---|---|
+| `BandRowsFor` | `ProcessingPlan.cs` | 正确的带高来源（像素预算 ∩ worker 数） |
+| `StepwiseBandCountFor` | 同上 | `BandRows == 0` 时**重新**从 `height / 32` 推 band 数，把 `BandRowsFor` 已含的 `MinBandRows` 完全无视 |
+| `Separable` 内部 | `FilterOps.cs:207` | 被调用时**再切一次**；嵌套下 `Degree` 解析成 1，`height/(1*2)` 兜底到 32 行，于是每个外层 band 又被切两层 |
+
+三者的后果一致：同样的像素，两套形状。实测 auto 路径 16 bands × 45 行（9.45 ms）对显式 `BandRows=64`
+的 12 bands × 60 行（4.68 ms），**差 2.0×**，而 `PlanReport` 里两条路径的 `BandCount` 都是 12 —— 报告看不出来。
+
+**修法（不是调数值，是让决策唯一）：**
+
+1. `OperatorContract` 增加 `ExecutionRequirements.MinBandRows`：算子声明「每 band 有固定开销，别切碎我」。
+   与既有的 `SupportsTiles` 同形态，`init` 可选，默认 0 = 任意带高。
+2. `ProcessingPlan.BandRowsFor` 取所有步骤的最大 floor —— 是下限，不是覆盖值。1080p 普通界限本就给 67 行，
+   所以带上 floor 的 plan 与不带的在 1080p 相同（floor 只抬不降，这点有测试钉住）。
+3. `StepwiseBandCountFor` 从「重新推导」改为「与已给带高取较紧者」，决策只剩一处。
+4. `Separable` 在 `RowParallel.IsNested` 时整窗口一个 band —— 外层已经替它选好了高度。
+
+`PlanOps.Sharpen` 声明 `minBandRows: 64`，取值依据：640×360 下 64 行 1.35 ms 对 16 行 1.88 ms；1280×720
+下 3.95 对 9.46；4K 下 41.97 对 45.94。128 行在两大尺寸更快（3.85 / 34.89）但会让 1080p 只剩 9 bands
+（16 核），所以 64 是「到处都赢且不损并行」的那个高度。
+
+**仍未覆盖：** 基准的 `sharpen` 单算子不走分带 —— `ImagePipeline.Flush`（`ImagePipeline.cs:526`）对
+`recipe.Count == 1` 直接调 `Kernels.WholeImage`，所以基准 0.69–0.90× 与本次修复无关，需要单独调查。
+
 **结果是有改善但没追平。** 多尺寸 `sharpen` 从 0.65/0.87/0.88/0.87/0.90 变为 0.76/0.93/0.95/0.94/1.00，
 1080p 多轮中位 0.975（原 0.95）。4K 已到 1.00×，小尺寸仍差——剩余差距不在合并，而在小图上 blur 与合并的
 固定开销占比。**判定仍写「稳定落后」**，因为均值没有过 1.0。

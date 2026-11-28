@@ -936,7 +936,33 @@ public sealed class ProcessingPlan
         // 1920-wide budget gives 640×360 a single band of 384 rows — one worker for the whole image.
         var byPixels = DefaultBandPixels / Math.Max(1, width);
         var byThreads = Math.Max(8, height / Math.Max(1, RowParallel.Degree));
-        return Math.Clamp(Math.Min(byPixels, byThreads), 8, 1024);
+        var rows = Math.Clamp(Math.Min(byPixels, byThreads), 8, 1024);
+
+        // A step that pays a fixed setup per band raises the floor. The worker bound above assumes a band costs
+        // nothing but its pixels, which holds for a point operator and does not hold for one that runs a whole-image
+        // operator internally: the setup is constant while the work shrinks with the band, so fine bands stop paying.
+        // Only a floor — a step with no such cost leaves it at 0 and keeps the parallelism its fine bands buy.
+        return Math.Max(rows, MinBandRowsOverSteps());
+    }
+
+    /// <summary>
+    /// The tallest band floor among the steps this plan would run, or 0 when none asks for one.
+    /// </summary>
+    /// <remarks>
+    /// The maximum, not the sum: bands are shared by every step in the plan, so the most demanding step sets the
+    /// floor and the others simply get taller bands than they need. Summing would multiply the image into one band.
+    /// </remarks>
+    private int MinBandRowsOverSteps()
+    {
+        var floor = 0;
+        foreach (var step in _steps)
+        {
+            var request = step.Definition.MinBandRows;
+            if (request > floor)
+                floor = request;
+        }
+
+        return floor;
     }
 
     private int BandCountFor(int height, int rows) => (height + rows - 1) / rows;
@@ -965,8 +991,16 @@ public sealed class ProcessingPlan
         if (!useDefaultPolicy)
             return (height + bandRows - 1) / bandRows;
 
+        // The worker-sized split, but the band passed in is not just a starting point: BandRowsFor may already have
+        // raised it because a step in this plan pays a fixed setup per band (ExecutionRequirements.MinBandRows).
+        // Deriving the count from `height / 32` alone re-decided that question here, so an auto plan ran 16 bands of
+        // 45 rows while the identical plan with BandRows = 64 ran 12 bands of 60 — the same pixels, 2.0x apart.
+        // Taking the larger count of the two keeps the parallelism this split exists for and the floor that was
+        // already decided.
         var byRows = Math.Max(1, height / 32);
-        return Math.Max(1, Math.Min(RowParallel.ResolveDegree(degree), byRows));
+        var workerBands = Math.Max(1, Math.Min(RowParallel.ResolveDegree(degree), byRows));
+        var floorBands = Math.Max(1, (height + Math.Max(1, bandRows) - 1) / Math.Max(1, bandRows));
+        return Math.Min(workerBands, floorBands);
     }
 
     private int StepwiseBandCount(int height, int bandRows, int degree) =>

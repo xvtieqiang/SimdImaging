@@ -204,10 +204,18 @@ public static class FilterOps
         // machine ran box-blur on 3.8 cores while the oracle used 8.9 (cores 640x480). Scale the band with the
         // image instead of pinning it, floor 32 rows (a band must still amortise the 2xradius halo), ceiling 128.
         // Bands write disjoint output rows and read shared source rows, so this cannot change a byte.
+        //
+        // Inside a nested scope the split is already made by the caller: `RowParallel.Degree` resolves to 1 there,
+        // which turned the expression below into a hard 32-row floor and cut every outer band into two more. That is
+        // a second, independent band decision — the caller chose a band height knowing this operator's cost, and
+        // splitting it again pays this operator's setup twice for parallelism the caller already provided. One band
+        // for the whole window: the rows are still disjoint, so no byte moves.
         var bandRows = BandRowsOverride > 0
             ? BandRowsOverride
-            : Math.Clamp(height / Math.Max(1, RowParallel.Degree * 2), 32,
-                Math.Min(Math.Max(128, radius * 8), MaxBandRowsForScratch(width)));
+            : RowParallel.IsNested
+                ? height
+                : Math.Clamp(height / Math.Max(1, RowParallel.Degree * 2), 32,
+                    Math.Min(Math.Max(128, radius * 8), MaxBandRowsForScratch(width)));
         var destination = WorkingBuffer.Rent(width, height, source.Format, pool);
         var view = destination.View;
         var bandCount = (height + bandRows - 1) / bandRows;

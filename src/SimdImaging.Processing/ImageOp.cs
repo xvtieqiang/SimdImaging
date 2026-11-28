@@ -67,6 +67,13 @@ public sealed class ImageOp
     public int HaloY => Contract.HaloY;
 
     /// <summary>
+    /// The shortest band worth running this operator in, or 0 when any height works. See
+    /// <see cref="ExecutionRequirements.MinBandRows"/> for why an operator would ask for one: it pays a fixed setup
+    /// per band, so very fine bands cost more than they save.
+    /// </summary>
+    internal int MinBandRows => Contract.Requirements.MinBandRows;
+
+    /// <summary>
     /// The operator as "write these rows into that destination", when it has that form.
     /// </summary>
     /// <remarks>

@@ -89,6 +89,16 @@ internal static class RowParallel
 
     internal static int Degree => ResolveDegree(0);
 
+    /// <summary>
+    /// True when the caller already sits inside a band supplied by an executor or a pump.
+    /// </summary>
+    /// <remarks>
+    /// The band decision belongs to whoever owns the loop. An operator called from a band adapter has already been
+    /// given a height chosen for its own cost, so splitting that window again is a second decision that pays its
+    /// setup twice — and it cannot buy parallelism, because <see cref="ResolveDegree"/> returns 1 here.
+    /// </remarks>
+    internal static bool IsNested => _nesting > 0;
+
     /// <summary>One resolution rule for execution and every workspace estimate. Zero means inherit the active
     /// pump/test override, then fall back to the machine; nested row loops always execute inline.</summary>
     internal static int ResolveDegree(int degreeOverride) =>

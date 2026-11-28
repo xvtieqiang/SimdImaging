@@ -132,6 +132,26 @@ internal readonly record struct ExecutionRequirements(
     internal bool SupportsTiles { get; init; }
 
     /// <summary>
+    /// The shortest band this step is worth running in, or 0 when any height works.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A banded step is invoked once per band, so a step whose kernel runs a whole-image operator internally pays
+    /// that operator's setup — its kernel table, its scratch rental, its own band decision — once per band. The work
+    /// is then proportional to band <i>area</i> while the setup is constant, so cutting the image finer stops helping
+    /// and starts costing. Measured on 1280x720 sharpen: 5 bands of 128 rows ran in 3.85 ms, the default 16 bands of
+    /// 45 rows in 4.69 ms, and 33 bands in 7.49 ms — the same pixels, 1.9x apart.
+    /// </para>
+    /// <para>
+    /// This is a floor on the band, not a request for fewer bands: the executor still sizes bands from the pixel
+    /// budget and the worker count, and takes the largest floor over the steps it is about to run. A step that does
+    /// its own work per pixel — a point operator, a 3x3 convolution writing its window — leaves this at 0 and keeps
+    /// the fine bands it depends on for parallelism.
+    /// </para>
+    /// </remarks>
+    internal int MinBandRows { get; init; }
+
+    /// <summary>
     /// Whether the frame executor must invoke this step once over the complete image rather than dispatching
     /// row bands. Execution and workspace estimation must share this rule.
     /// </summary>

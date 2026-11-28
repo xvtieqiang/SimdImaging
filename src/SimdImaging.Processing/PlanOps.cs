@@ -201,7 +201,8 @@ public static class PlanOps
     /// </summary>
     private static ImageOp Neighborhood(string name, int halo, Func<PixelView, WorkingBuffer> op,
         Func<int, int, int, WorkingFormat, long>? scratch = null, IntoKernel? into = null,
-        PassModel pass = PassModel.Single, PixelSemantics? semantics = null, bool scratchIncludesResult = false)
+        PassModel pass = PassModel.Single, PixelSemantics? semantics = null, bool scratchIncludesResult = false,
+        int minBandRows = 0)
     {
         var footprint = halo == 0
             ? (IInputFootprint)IdentityFootprint.Instance
@@ -216,7 +217,8 @@ public static class PlanOps
         });
         return Create(name, OpCategory.Neighborhood, footprint, workspace,
             new KernelImplementations(PlanSteps.Neighborhood(op, halo, halo, into), op, into),
-            requirements: ExecutionRequirements.RowBands, pass: pass, semantics: semantics);
+            requirements: ExecutionRequirements.RowBands with { MinBandRows = minBandRows },
+            pass: pass, semantics: semantics);
     }
 
     /// <summary>
@@ -348,6 +350,13 @@ public static class PlanOps
     /// The combine table is created here, outside the kernel delegate, so the band executor shares one table across
     /// every band of this step. Building it inside would allocate 64 KiB per band: on a 17-band 1080p sharpen that
     /// measured 1554 KiB allocated per call against 66 KiB for a single band.
+    /// <para>
+    /// The band floor is 64 rows because this step runs a whole Gaussian blur per band, and that blur's setup is
+    /// constant. Cutting finer stops helping: measured at 640x360, 64-row bands took 1.35 ms against 1.88 ms at 16
+    /// rows; at 1280x720, 64 rows took 3.95 ms against 9.46 ms at 16; at 4K, 64 rows took 41.97 ms against 45.94.
+    /// 128 rows is faster still on the two largest (3.85 / 34.89) but leaves 1080p with 9 bands on a 16-core machine,
+    /// so 64 is the height that wins everywhere without costing parallelism.
+    /// </para>
     /// </remarks>
     public static ImageOp Sharpen(float amount = 0.5f, float sigma = 1f)
     {
@@ -356,7 +365,7 @@ public static class PlanOps
             v => FilterOps.SharpenWithTable(v, amount, sigma, table, pool: null),
             (width, _, rows, format) => FilterOps.SeparablePlanWorkspaceBytes(width, rows,
                 Math.Max(1, (int)MathF.Ceiling(sigma * 3f)), format, sharpen: true),
-            pass: PassModel.SeparableRows, scratchIncludesResult: true);
+            pass: PassModel.SeparableRows, scratchIncludesResult: true, minBandRows: 64);
     }
 
     /// <summary>3x3 emboss; one row and one column.</summary>
