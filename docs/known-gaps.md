@@ -974,12 +974,15 @@ SIMD 查表先例——`PointLut.ApplyRgba8` 也是标量——所以这不是�
 | 4000×200 | 12 | 40% | 2.7 ms | 2.83 ms |
 | 200×4000 | 250 | 3% | 12.7 ms | 2.06 ms |
 
-修法：`BandRowsFor` 增加第三条界限 `8 × MaxHaloOverSteps()` —— 把重复计算压在有效工作的 1/8 以内。与已有的
-`MinBandRows` 同为下限，无 halo 的计划不受影响；最后再 clamp 到 `height`，否则短图会变成一整带全是 halo。
+修法：`BandRowsFor` 增加第三条界限 `ceil(2 × MaxHaloY / HaloRedundancyBudget)`，`HaloRedundancyBudget = 0.25`
+—— 即带高至少是 halo 的 8 倍，把重复计算压在 25% 以内。与已有的 `MinBandRows` 同为下限，无 halo 的计划不受
+影响；最后再 clamp 到 `height`，否则短图会变成一整带全是 halo。
 
-**仍未修：** `1600×500` 的 8.10 ms 仍偏高。它的带高和 halo 比例与 `4000×200` 相同，但每带 1600 宽 × 32 行 =
-205 KB，超出 L2；`4000×200` 的带只有 7 个，缓存压力小。这是垂直 pass 的 cache 行为，需要重构分块策略，
-不是调一个常数能解决的。
+**仍未修：** `1600×500` 的 8.10 ms 仍偏高。这不是参数问题，是**一维板分解的不可行区**：它同时要求带高
+`h ≥ 8 × halo = 32`（表面积-体积比）和 `h × 1600 × 4 ≤ L2/16 = 64KB` 即 `h ≤ 10`（层条件），两者无解。
+`4000×200` 没暴露是因为只有 7 条带并发，且流式访问能被预取器隐藏。解法是二维分块（`tileW × tileH`，
+把 apron 从 `2r/h` 降到 `2r(1/tileW + 1/tileH)`），代价是跨步访问要 pack。**推导与文献见
+[`banding-theory.md`](banding-theory.md)。**
 
 **仍未覆盖：** 基准的 `sharpen` 单算子不走分带 —— `ImagePipeline.Flush`（`ImagePipeline.cs:526`）对
 `recipe.Count == 1` 直接调 `Kernels.WholeImage`，所以基准 0.69–0.90× 与本次修复无关，需要单独调查。
