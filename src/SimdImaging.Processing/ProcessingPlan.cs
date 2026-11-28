@@ -190,6 +190,25 @@ public sealed class ProcessingPlan
     /// </remarks>
     public const int DefaultBandPixels = 128 * 1920;
 
+    /// <summary>
+    /// The share of a band's arithmetic that may be spent on the halo it then discards.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A band of <c>h</c> rows reading <c>r</c> rows of context on each side computes <c>h + 2r</c> and keeps
+    /// <c>h</c>, so its redundancy is <c>1 + 2r/h</c>. Budgeting that at <see cref="HaloRedundancyBudget"/> gives
+    /// the floor <c>h >= 2r / budget</c>.
+    /// </para>
+    /// <para>
+    /// A quarter, not an eighth: at <c>h = 8r</c> the redundancy is 1.25x, and the earlier comment here claimed
+    /// 1/8. The behaviour was right and the description was not, which is the kind of error that survives review —
+    /// nothing in the code disagrees with a wrong comment about it. A quarter is also where the measurements put the
+    /// knee: 4000x200 with 12-row bands and a 4-row halo spent 40% on discarded rows, and its transposed twin at
+    /// 3.2% ran 4.7x faster.
+    /// </para>
+    /// </remarks>
+    internal const double HaloRedundancyBudget = 0.25;
+
     private readonly List<PlanStep> _steps = [];
     private int _resizeWidth;
     private int _resizeHeight;
@@ -941,13 +960,19 @@ public sealed class ProcessingPlan
         // A band taller than the halo it repeats is the whole point of a band: every row of context above and below
         // is recomputed, so a 12-row band under an 18-row halo does 2.5x the arithmetic of the rows it keeps. The
         // bound above knows nothing about that, and on a wide, short image it picks the worst possible height —
-        // 4000x200 gave 12-row bands, where box blur wasted 40% and a radius-9 Gaussian wasted 75%. The same image
-        // transposed (200x4000) got 250-row bands and ran 4.7x faster.
+        // 4000x200 gave 12-row bands, where box blur spent 40% of its arithmetic on discarded rows and a radius-9
+        // Gaussian 75%. The same image transposed (200x4000) got 250-row bands and ran 4.7x faster.
         //
-        // Eight times the halo caps the waste at 1/8 of the useful work, which is the point where the arithmetic
-        // stops being dominated by rows that get thrown away. It is a floor, like the step floors below: a plan with
-        // no halo keeps whatever the pixel and worker bounds gave it.
-        var byHalo = 8 * MaxHaloOverSteps();
+        // The rule is the surface-to-volume ratio of domain decomposition: a band of h rows that reads r rows of
+        // context on each side computes h + 2r rows and keeps h, so it does 1 + 2r/h times the useful arithmetic.
+        // Solving for a redundancy budget gives h >= 2r / budget, and at a quarter of the work thrown away that is
+        // 8r — the constant below, derived rather than measured. (The same quantity appears as 6P^(1/3)/N for a 3D
+        // block decomposition and 2P/N for a slab; row bands are the slab case, which is why they degrade fastest
+        // as the band shrinks.)
+        //
+        // It is a floor, like the step floors below: a plan with no halo keeps whatever the pixel and worker bounds
+        // gave it.
+        var byHalo = (int)Math.Ceiling(2.0 * MaxHaloOverSteps() / HaloRedundancyBudget);
         rows = Math.Max(rows, byHalo);
 
         // A step that pays a fixed setup per band raises the floor. The worker bound above assumes a band costs
