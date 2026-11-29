@@ -62,6 +62,21 @@ NativeAOT 与 JIT 逐字节一致、性能回退门禁按机器校正口径设�
 
 0.x 阶段 minor 号可以破坏任何东西。已发布之后的同类变更按 minor 处理，并在发布说明里给出迁移路径。
 
+## 安装
+
+```bash
+dotnet add package SimdImaging --prerelease
+```
+
+当前版本是预发布版 `0.1.0-alpha`，**`--prerelease` 不能省**——NuGet 默认只解析稳定版，不加会报「没有可用的稳定版本」。
+`SimdImaging.Abstractions` 与 `SimdImaging.Processing` 作为依赖自动带上，不需要单独引用。
+
+生产环境请在自己的 `PackageReference` 里写死版本，`--prerelease` 的意思是「取最新的预发布版」，下一个 tag 会跟着变：
+
+```xml
+<PackageReference Include="SimdImaging" Version="0.1.0-alpha" />
+```
+
 ## 构建
 
 ```bash

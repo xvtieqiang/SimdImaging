@@ -2,7 +2,13 @@
 
 `SimdImaging` 的公共契约层：工作格式、池化像素缓冲、算子契约与选项类型。
 
-**通常不需要单独安装**——引用 `SimdImaging` 时会自动带上。只有在你写自定义算子、或需要在不依赖 `SimdImaging` 的情况下操作像素缓冲时，才直接引用本包。
+**通常不需要单独安装**——引用 `SimdImaging` 时会自动带上。只有在你写自定义算子、或需要在不依赖 `SimdImaging` 的情况下操作像素缓冲时，才直接引用本包：
+
+```bash
+dotnet add package SimdImaging.Abstractions --prerelease
+```
+
+`--prerelease` 必需：`0.1.0-alpha` 是预发布版，NuGet 默认不解析。
 
 ## 内容
 

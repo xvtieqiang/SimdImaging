@@ -7,10 +7,18 @@
 ## 安装
 
 ```bash
-dotnet add package SimdImaging
+dotnet add package SimdImaging --prerelease
 ```
 
+`--prerelease` 是必需的：当前版本 `0.1.0-alpha` 是预发布版，NuGet 默认只解析稳定版，不带这个参数会报「没有可用的稳定版本」。
+
 目标框架 `net10.0`。`SimdImaging.Abstractions` 与 `SimdImaging.Processing` 作为依赖自动安装，无需单独引用。
+
+`PackageReference` 里显式写版本更稳，因为 `--prerelease` 只答应「最新的预发布版」，下次打新 tag 会跟着动：
+
+```xml
+<PackageReference Include="SimdImaging" Version="0.1.0-alpha" />
+```
 
 ## 用法
 
