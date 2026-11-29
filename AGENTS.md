@@ -70,6 +70,13 @@ Not in scope: codecs (SimdCodecs owns them), text rendering, GPU backends.
 - A release is a tag `v<version>` plus a package push, both made together, and the numbers that go with it:
   `MAJOR.MINOR.PATCH`. While `0.x`, the minor may break anything — the **public API snapshot** (`docs/public-api.txt`)
   is the real contract, and its diff is what gets reviewed.
+- **Pushing a `v*` tag publishes.** `.github/workflows/release.yml` runs the gates, packs the three packages,
+  checks the `.nuspec` files against the tag, installs them into a scratch project, and pushes in dependency
+  order. Authentication is OIDC (`NuGet/login@v1`), not a stored key: the nuget.org policy binds to the
+  `release.yml` filename and the `release` environment, so renaming the file or the environment breaks the push
+  with a 403 at the login step. `benchmarks/release.sh` does the same locally for a dry run.
+- The workflow refuses to publish when the tag and `Directory.Build.props` disagree. A tag that says `v0.1.0`
+  while the package says `0.1.1` cannot be undone — nuget.org has no delete, only unlist.
 - What counts as a minor, not a patch: a breaking public-API change; a **codec-floor move** (`Sdcb.SimdCodecs`
   2.0.x → 2.1.x), because it changes what a consumer is forced to take even when our source is untouched; a change
   to the meaning of an existing option. Patches are fixes that do not move any of those.

@@ -1,0 +1,180 @@
+name: release
+
+# Publishes the three packages to nuget.org when a v* tag is pushed.
+#
+# Authentication is OIDC (NuGet trusted publishing), not a stored API key: NuGet/login@v1 exchanges a
+# short-lived GitHub identity token for a nuget.org key that expires in an hour. The nuget.org policy binds to
+# this file by name, so `release.yml` must not be renamed without updating the policy — a mismatch fails with
+# 403 at the login step, not at the push.
+#
+# The tag is the version. Nothing here reads a number from the csproj and trusts it: the packed version is
+# checked against the tag first, because a tag that says v0.1.0 while the package says 0.1.1 is a release
+# nobody can undo — nuget.org has no delete, only unlist.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Pack and verify only, do not push'
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    # The environment is what the nuget.org policy can bind to, and it is where required reviewers would go.
+    # Keep the name in sync with the Environment field of the policy.
+    environment: release
+
+    permissions:
+      contents: read
+      # Required for NuGet/login@v1. Without it the login step fails with 403 and nothing else in the job runs.
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Resolve version from the tag
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "::error::Manual runs have no tag to derive a version from; push a v* tag instead."
+            exit 1
+          fi
+          tag="${GITHUB_REF_NAME}"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "resolved version: ${tag#v}"
+
+      - name: Check the tag matches Directory.Build.props
+        shell: bash
+        run: |
+          declared="$(sed -n 's/.*<VersionPrefix>\(.*\)<\/VersionPrefix>.*/\1/p' Directory.Build.props)"
+          suffix="$(sed -n 's/.*<VersionSuffix>\(.*\)<\/VersionSuffix>.*/\1/p' Directory.Build.props)"
+          expected="${{ steps.version.outputs.version }}"
+          actual="${declared}${suffix:+-$suffix}"
+          if [ "$expected" != "$actual" ]; then
+            echo "::error::Tag says $expected but Directory.Build.props says $actual. Bump the props or move the tag."
+            exit 1
+          fi
+          echo "tag and props agree on $actual"
+
+      - name: Gates
+        shell: bash
+        run: bash benchmarks/gates.sh --aot
+
+      - name: Pack
+        shell: bash
+        run: |
+          # --no-build reuses the binaries the AOT gate already produced and verified.
+          for project in SimdImaging.Abstractions SimdImaging.Processing SimdImaging; do
+            dotnet pack "src/$project/$project.csproj" -c Release -o artifacts/packages --no-build
+            echo "packed $project"
+          done
+
+      - name: Verify the .nuspec files
+        shell: bash
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          # windows-latest ships `python`, not `python3`, and GitHub's bash does not alias them.
+          py="$(command -v python3 || command -v python)"
+          "$py" - "$version" <<'PY'
+          import glob, re, sys, zipfile, os
+
+          expected = sys.argv[1]
+          required = {
+              'SimdImaging.Abstractions': {'Sdcb.SimdCodecs.Abstractions'},
+              'SimdImaging.Processing': {'SimdImaging.Abstractions'},
+              'SimdImaging': {'SimdImaging.Abstractions', 'SimdImaging.Processing',
+                              'Sdcb.SimdCodecs', 'Sdcb.SimdCodecs.Tiff'},
+          }
+          problems = []
+          for name, deps_needed in required.items():
+              path = f'artifacts/packages/{name}.{expected}.nupkg'
+              if not os.path.exists(path):
+                  problems.append(f'{name}: missing {path}')
+                  continue
+              with zipfile.ZipFile(path) as z:
+                  spec = z.read(next(n for n in z.namelist() if n.endswith('.nuspec'))).decode('utf-8-sig')
+                  files = z.namelist()
+              m = re.search(r'<version>([^<]+)</version>', spec)
+              if not m or m.group(1) != expected:
+                  problems.append(f'{name}: version {m.group(1) if m else "?"} != {expected}')
+              if '<readme>' not in spec or 'README.md' not in files:
+                  problems.append(f'{name}: readme missing')
+              if 'url="' not in spec.split('<repository', 1)[-1].split('/>', 1)[0]:
+                  problems.append(f'{name}: repository has no url')
+              got = set(re.findall(r'<dependency id="([^"]+)"', spec))
+              if deps_needed - got:
+                  problems.append(f'{name}: missing deps {sorted(deps_needed - got)}')
+              print(f'  {name:26} ok')
+          if problems:
+              print('\n'.join(problems), file=sys.stderr)
+              sys.exit(1)
+          PY
+
+      - name: Install test
+        shell: bash
+        run: |
+          consumer="$RUNNER_TEMP/consumer"
+          dotnet new console -f net10.0 -o "$consumer" --no-restore > /dev/null
+          cat > "$consumer/nuget.config" <<EOF
+          <?xml version="1.0" encoding="utf-8"?>
+          <configuration>
+            <packageSources>
+              <clear />
+              <add key="local" value="$GITHUB_WORKSPACE/artifacts/packages" />
+              <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+            </packageSources>
+          </configuration>
+          EOF
+          cat > "$consumer/Program.cs" <<'EOF'
+          using SimdImaging;
+          using SimdImaging.Abstractions;
+          using SimdImaging.Processing;
+
+          using var image = Image.Create(32, 24, WorkingFormat.Rgba8);
+          using var result = image.Pipe().GaussianBlur(1f).Resize(16, 12).ToImage();
+          using var buffer = FilterOps.BoxBlur(image[0].Pixels.View, 1);
+          using var rented = WorkingBuffer.Rent(8, 8, WorkingFormat.Rgba8);
+          Console.WriteLine($"ok {result.Width}x{result.Height} {buffer.Width}x{buffer.Height}");
+          EOF
+          cd "$consumer"
+          dotnet add package SimdImaging --version "${{ steps.version.outputs.version }}" > /dev/null
+          dotnet run -c Release
+
+      - name: NuGet login
+        id: login
+        if: github.event_name == 'push'
+        uses: NuGet/login@v1
+        with:
+          # The nuget.org profile name, not the email address.
+          user: ${{ secrets.NUGET_USER }}
+
+      - name: Push
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          # Dependency order: a consumer installing SimdImaging while its dependencies are not yet indexed
+          # fails to restore, which reads as a broken package rather than a pending one.
+          for project in SimdImaging.Abstractions SimdImaging.Processing SimdImaging; do
+            echo "pushing $project"
+            dotnet nuget push "artifacts/packages/$project.$version.nupkg" \
+              --api-key "${{ steps.login.outputs.NUGET_API_KEY }}" \
+              --source https://api.nuget.org/v3/index.json \
+              --skip-duplicate
+          done
