@@ -57,7 +57,7 @@ NativeAOT 与 JIT 逐字节一致、性能回退门禁按机器校正口径设�
 
 ### API 兼容
 
-本仓库尚未发布 NuGet 包或 tag，版本是未发布的 `0.1.0-alpha`，[`docs/public-api.txt`](docs/public-api.txt) 是真实契约，
+版本 `0.1.0-alpha` 已于 2026-11-29 发布到 NuGet（tag `v0.1.0-alpha`），[`docs/public-api.txt`](docs/public-api.txt) 是真实契约，
 由 `PublicApiTests` 反射锁定：任何增删改都必须在快照里体现，`SIMDIMAGING_UPDATE_PUBLIC_API=1` 重新生成后审查 diff。
 
 0.x 阶段 minor 号可以破坏任何东西。已发布之后的同类变更按 minor 处理，并在发布说明里给出迁移路径。

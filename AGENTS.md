@@ -64,9 +64,12 @@ Not in scope: codecs (SimdCodecs owns them), text rendering, GPU backends.
 ## Versioning
 
 - **The version moves when a release is cut, not when a change lands.** `VersionPrefix` is `0.1.0` with the
-  `-alpha` suffix while nothing has been published (today: no tags, no GitHub releases, no NuGet packages), so the
-  number is a label for "the current unreleased shape", not a promise to anyone. Bumping it per dependency change
-  or per milestone produces diffs that mean nothing and a changelog nobody can reconstruct.
+  `-alpha` suffix. It was released as `v0.1.0-alpha` on 2026-11-29 (tag pushed, three packages on nuget.org,
+  metadata as of that day: **0 downloads**), so the number now names a shipped shape rather than an unreleased
+  one — but it is still pre-1.0 and unpublished in practice, which is why it does not move for a change that
+  lands. Bumping it per dependency change or per milestone produces diffs that mean nothing and a changelog
+  nobody can reconstruct. **Do not re-tag `v0.1.0-alpha`**: nuget.org has no delete, only unlist, so a version
+  number can never be reused.
 - A release is a tag `v<version>` plus a package push, both made together, and the numbers that go with it:
   `MAJOR.MINOR.PATCH`. While `0.x`, the minor may break anything — the **public API snapshot** (`docs/public-api.txt`)
   is the real contract, and its diff is what gets reviewed.
@@ -80,8 +83,9 @@ Not in scope: codecs (SimdCodecs owns them), text rendering, GPU backends.
 - What counts as a minor, not a patch: a breaking public-API change; a **codec-floor move** (`Sdcb.SimdCodecs`
   2.0.x → 2.1.x), because it changes what a consumer is forced to take even when our source is untouched; a change
   to the meaning of an existing option. Patches are fixes that do not move any of those.
-- The prerelease suffix stays until the first package ships. A version that was never published cannot be
-  "already taken", so there is no reason to skip numbers before then.
+- The prerelease suffix stays while the package has no users. `0.1.0-alpha` is published but has **zero
+  downloads**, so there is no compatibility surface to protect and no reason to skip numbers: the next release
+  is whatever `0.2.0-alpha` describes, and the public-API snapshot is still the only contract that matters.
 
 ## Language
 
