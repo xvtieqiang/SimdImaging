@@ -661,6 +661,11 @@ Apache-2.0 免密钥、全库 NativeAOT 零 P/Invoke、16-bit 全链路不塌精
 | **AVX-512** | 已在 `PlanarConvolve` 实现并用 `ForceVector512` 在软件模拟下验正确性（与标量/256 逐字节一致）；**无硬件可测吞吐**，故不宣称速度 |
 | **LUT 实验（点算子向量化）** | 不做。字节域查表已领先对手 1.4–4×，向量化只加风险 |
 | **ICC 边界** | 只做 matrix/TRC 与 RGB LUT 型 profile；非 RGB 设备空间仍是缺口 |
+| **规划期预算比较** | 不做。`ExecutionPlanner` 按顺序取第一个可行候选，不做代价比较——实测规划开销 < 3.5%（最便宜算子 × 最小图），为它引入成本模型不值 |
+| **粗成本模型** | 不做。原因同上；且基线自己要求「不为架构完整性增加抽象」 |
+| **预测 vs 实测闭环** | 不做。`PlanReport` 与运行时都有数字，但没人需要对比——`MemoryEstimateTests` 已经钉住「预估不得少报实际峰值」，那个闭环的目的已由测试达成 |
+| **稳态分配 0 B/op** | 不追求。见上文「SIMD 档位的口径修正」同节：`WorkingBuffer` 包装与调度无法消除，改为 ≤4 KiB/op |
+| **SIMD 四档一致** | 不再宣称。三档是承诺，AVX-512 是一条未在真硬件验证的加速路径 |
 | **ICC 同图对拍** | **确认不可行（2026-11-16）**：ImageSharp 4.1.3 的 profile→profile 转换在 `ColorProfileConverterExtensionsIcc`，反射显示 `public=False`，而本仓库只比对公开面。改为**自洽验证**（`benchmarks ... icc`）：恒等 ΔE **0.000**、sRGB→P3→sRGB 往返最大 ΔE **0.654**、中性轴 **0.000**，素材是 CC0 的 Compact ICC Profiles |
 
 ## M17 区域执行（2026-11-25）

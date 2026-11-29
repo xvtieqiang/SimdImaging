@@ -2,6 +2,11 @@
 
 > 配套 [`architecture.md`](architecture.md)。共 **算子清单**，按域分组。  
 > 这张表是 M0 之后所有实现的唯一来源：编号进代码、进测试名、进基准用例名。
+>
+> **关于 halo 列**：表里写的是**当前声明值**，而声明是否够用由 `DerivedHaloTests` 推导验证——它把每个
+> 邻域算子按不同 halo 分带跑一遍，与整图结果比差异字节数，断言「声明不小于真实支撑」。**不要以本文档
+> 为准判断 halo 够不够**，那段代码是唯一的裁判。理由：这张表曾经写过 `GuidedFilter` 的 halo 等于
+> `radius`，而它实际是两级滤波需要近 `2×radius`——文档和代码一起错，只有推导能发现。
 
 ## 图例
 
@@ -163,12 +168,12 @@
 | FLT-18 | HistogramEqualization | 全局直方图 → CDF                                                                | 两遍：直方图 → 256 项 LUT → 应用                                                        | D0                | P1 |
 | FLT-19 | Clahe                 | 分块自适应均衡，clip limit                                                         | 分块直方图 → 裁剪重分布 → CDF LUT → tile 间双线性插值                                          | D0                | P2 |
 | FLT-20 | Noise                 | 高斯/均匀噪声                                                                    | xorshift128+ 定种子；高斯用 Box–Muller 或 12 次均匀和近似                                    | D2（固定种子）          | P2 |
-| FLT-21 | GuidedFilter          | 保边平滑（可选 cross guide）                                                        | 箱均值的列和 + 前缀和，O(1)/px；自导向与 cross guide 两条内核（guide 与源同内存时回落自导向）       | D1                | P2 |
+| FLT-21 | GuidedFilter          | 保边平滑（可选 cross guide）                                                        | 箱均值的列和 + 前缀和，O(1)/px；自导向与 cross guide 两条内核（guide 与源同内存时回落自导向）。**作计划步时 halo = `2 × radius - 1`**——两级滤波（窗口内均值方差 → 同窗口求输出均值）各跨 `radius`，声明成 `radius` 会在 band 边界写错行（实测 radius 6 时错 50 字节）       | D1                | P2 |
 | FLT-22 | NonLocalMeans         | 非局部均值去噪：patch 相似度加权平均，**精确求和、无剪枝** | 搜索窗 `(2S+1)²` × patch `(2P+1)²`；Rgba8 整数 SSD（int32，可结合 ⇒ AVX2 与标量同值）/ Rgba16+Rgba32F double SSD；候选 dy→dx 升序、double 累加、一次 f32 截断；每 worker 行环，halo = `S+P`（可切带、可融合）。**默认 S=3/P=1：1080p 实测 5.8 s；S=5/P=2 实测 16.1 s**（`benchmarks/SimdImaging.Benchmarks`，本机 2026-11-14） | D1 | P2 |
 | FLT-25 | ExposureFusion        | 多帧曝光融合（Mertens 2007）：按「局部对比度 × 饱和度 × 曝光适中度」为每帧每像素打分，归一化后在 **Laplacian 金字塔**里逐层混合 | 打分用 luma 的拉普拉斯幅值 + 通道离散度 + `exp(−(l−0.5)²/2σ²)`（σ=0.2）；分数按帧归一化（总权重可忽略时退化等权，**不是**继续缩放，否则平坦区被压成黑）；**金字塔混合**：每帧解交织成 4 个通道平面 → Laplacian 金字塔，权重建 Gaussian 金字塔，逐层加权后 collapse（`out_l = blend_l + U(out_{l+1})`），通道串行处理以省内存；`MathF.Pow` 在权重 0/1 时跳过；每帧每行只解码一次。**接缝实测**：胜者切换处相邻像素最大台阶 **37 级**，逐像素混合为 **~153 级**。合成验收：零裁剪像素、暗部纹理 ≥0.7× 最佳单帧、同帧融合回原图、两次调用同字节。1080p×3 实测 **593 ms** | D1 | P2 |
 | FLT-24 | Dehaze                | 单图去雾：暗通道先验（He et al. 2009）。暗通道 → 大气光（最亮 0.1% 的均值）→ 透射率 `1−ω·dark(I/A)` → 盒式细化 → `J=(I−A)/max(t,t0)+A` | 方形 patch 最小值按「行最小值再列最小值」精确分解，`2r+1` 行环复用；大气光用 256 桶直方图定阈（不排序，确定性）；透射率细化用**导向滤波**（guide = 雾图 luma）；暗通道 >0.70 的像素透射率不低于 0.6（天空保护，否则亮天空被放大成噪点）；alpha 直通；**不向量化**，固定运算序 ⇒ 三档逐字节一致。默认 `r=7, ω=0.95, t0=0.1, refine=20`；合成雾还原误差 0.02–0.04（随 `1/t` 放大），**1080p 实测 301 ms、分配 16.4 MiB**（含导向细化与天空保护）（`dehaze 1080p r=7 refine=20`） | D0 | P2 |
 | FLT-23 | LocalLaplacian        | 局部拉普拉斯金字塔：保边局部对比增强（Paris et al.） | Burt–Adcock 5-tap `[1,4,6,4,1]/16` 金字塔；**按层选样**（用输入 G 金字塔第 l 层挑最近强度）；**基带用原始 G_{L-1}**（不是 remap 残差，否则常数图被最近样本拖走）；每样本 code-value LUT（8/16-bit，索引按 code 而非归一化浮点）/ Rgba32F 逐像素 `Math.Pow`；层原生存储；collapse `out_l = L_l + U(out_{l+1})`。**细节增益由「采样间距/σr」决定：默认 32 样本、σr=0.15、α=0.3 实测 1.5×**；1080p 实测 1.81 s / 分配 139.7 MB；样本间线性插值未做 | D1 | P2 |
-| FLT-24 | RichardsonLucy        | 高斯 PSF 反卷积（Richardson–Lucy），固定迭代次数                    | 每迭代 `c=e⊛K`、`r=(I+ε)/(c+ε)`、`e←e·(r⊛K)`；K 对称故镜像即自身；Rgba8/16/32F 平面卷积（向量轴为像素、tap 升序 ⇒ 与标量孪生逐字节）；**straight RGB、alpha 原样**（乘性更新不是线性组合）；Rgba32F 不钳上界；1080p σ=1.5 十次迭代实测 **254 ms**。**作计划步时 halo = `iterations × PSF 半径`**（`RequiredHalo`）——支撑随迭代线性增长，写成一个半径会在 band 边界留 1 LSB 差 | D1 | P2 |
+| FLT-24 | RichardsonLucy        | 高斯 PSF 反卷积（Richardson–Lucy），固定迭代次数                    | 每迭代 `c=e⊛K`、`r=(I+ε)/(c+ε)`、`e←e·(r⊛K)`；K 对称故镜像即自身；Rgba8/16/32F 平面卷积（向量轴为像素、tap 升序 ⇒ 与标量孪生逐字节）；**straight RGB、alpha 原样**（乘性更新不是线性组合）；Rgba32F 不钳上界；1080p σ=1.5 十次迭代实测 **254 ms**。**作计划步时 halo = `2 × iterations × PSF 半径`**（`RequiredHalo`）——一迭代里先卷积估计、再卷积比值，两次各跨一个半径，所以每迭代加 `2r`；写成 `r × iterations` 会在 band 边界留 1 LSB 差（这个错误犯过一次，`RichardsonLucyOps` 的注释记着） | D1 | P2 |
 | FLT-25 | RichardsonLucyMotion  | 运动 PSF 反卷积：`MotionBlur(length, angle)` 的逆                  | PSF 取 `MotionBlur` **同一套整数偏移**（`MathF.Round` + 重复计数归一），因此两者是真逆对而非近似；稀疏 tap 表（长度 15 → 15 tap，稠密需 225）；1080p len=15 十次迭代实测 **347 ms** | D1 | P2 |
 
 ## E. 合成与绘制（13）
