@@ -15,14 +15,27 @@
 
 | 方向 | 目标 | 现状 |
 |---|---|---|
-| **1. 基础图像处理** | 性能、精度、完整性超过普通 .NET 图片库 | 算子清单见 `docs/operators.md`、三工作格式、**16 个重采样器**（15 个独立核，`Triangle`≡`Bilinear`、`CatmullRom`≡`Bicubic`；见 `docs/operators.md`）。重滤波与缩放明显领先（box-blur 1.30×、gaussian-blur 1.41×、Resize 4K→1080p 1.8–2.3×）；**但有 5 类场景落后**——sharpen 0.68×、grayscale 0.78–0.91×、sepia 0.84–0.93×、saturation 0.90×、crop 0.88×，逐项数字见 `docs/measurements.md` |
+| **1. 基础图像处理** | 性能、精度、完整性超过普通 .NET 图片库 | 算子清单见 `docs/operators.md`、三工作格式、**16 个重采样器**（15 个独立核，`Triangle`≡`Bilinear`、`CatmullRom`≡`Bicubic`；见 `docs/operators.md`）。21 项端到端对拍的总加速比 **1.73×（640×360）/ 2.15×（1080p）/ 1.95×（4K）/ 1.87×（8K）** |
 | **2. 高级计算摄影** | 去模糊、去噪、去雾、HDR、多帧融合、频域处理 | 去模糊（Richardson-Lucy 高斯/运动 PSF）、去噪（NLM / 局部拉普拉斯 / 双边 / 导向）、HDR（5 种色调映射 + 增益图 + Ultra HDR 读写）、去雾（暗通道先验，1080p 187 ms；FLT-24）、多帧曝光融合（Laplacian 金字塔混合，1080p×3 593 ms；FLT-25）、频域处理**评估后不落地**（评估记录见 `docs/known-gaps.md`） |
 | **3. 计算架构** | 纯托管 SIMD、融合执行、内存预算、NativeAOT | 纯托管零原生依赖；三档 SIMD 逐字节一致，AVX-512 已进卷积内核；`ProcessingPlan` 分段融合；`MemoryBudget` + `MemoryEstimator`；NativeAOT 作为构建门禁 |
 | **4. 图像数据保真** | 16-bit、32-bit float、HDR、Alpha、色彩管理 | 全链路 Rgba16 不塌 8 位；Rgba32F 的 HDR>1 不钳位；直通 alpha 与预乘语义分离；ICC matrix/TRC **与 RGB LUT** + CIEDE2000 |
 
-性能口径：**不是每个算子都领先**。领先在重滤波与几何缩放（算术密集、可充分向量化），落后在
-点算子与小核锐化（ImageSharp 在这些路径上用的是成熟的字节域查表与更早的 SIMD 覆盖）。这张表写的是
-实测，不是承诺；判定方法见 `docs/measurements.md` 的「测量口径」。
+性能口径：**不是每个算子、每个尺寸都领先**。21 项端到端对拍的成绩按尺寸分开看：
+
+| 尺寸 | 总加速比 | 领先 / 持平 / 落后 |
+|---|---|---|
+| 640×360 | 1.73× | 15 / 1 / **5** |
+| 1920×1080 | **2.15×** | 20 / 1 / **0** |
+| 3840×2160 | 1.95× | 20 / 1 / **0** |
+| 7680×4320 | 1.87× | 18 / 1 / **2** |
+
+**落后集中在两个极端**，中间尺寸干净：
+
+- **小图（640×360）**：`crop` 0.88×、`sharpen` 0.76×、`grayscale` 0.94×、`saturation` 0.95×、`pixelate` 0.94×——小图上固定开销占比高
+- **8K**：`sharpen` 0.62×、`box-blur` 0.90×——缓存与带宽开始主导
+- **`sharpen` 是唯一在两端都落后的**（0.76× / 0.99× / 0.99× / 0.62×，按尺寸序），中间靠持平；这是明确的待修项
+
+这张表写的是实测，不是承诺；判定方法见 `docs/measurements.md` 的「测量口径」。
 
 ## 状态
 
