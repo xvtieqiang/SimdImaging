@@ -6,7 +6,8 @@
 
 依赖：`Sdcb.SimdCodecs`（解码 / 编码 / 容器 / 元数据 / 像素布局转换）。
 
-目标：功能对标 ImageSharp 4.1.x 并超越；NativeAOT 一等公民；跨 SIMD 档位输出逐字节一致（**AVX2 / Vector128 / 标量三档全库覆盖，AVX-512 已在卷积内核落地**——正确性经软件模拟逐字节验证，性能本机无硬件可测）。
+目标：功能对标 ImageSharp 4.1.x；NativeAOT 一等公民；跨 SIMD 档位输出逐字节一致（**AVX2 / Vector128 / 标量三档全库覆盖并强制验证**）。
+**AVX-512 不是第四档**：只在 `PlanarConvolve` 一条路径上实现，正确性经 `Vector512<T>` 软件模拟验证，**但本机无 AVX-512 硬件，从未出过吞吐数字**，因此不计入确定性承诺。
 
 ## 定位
 
@@ -14,18 +15,37 @@
 
 | 方向 | 目标 | 现状 |
 |---|---|---|
-| **1. 基础图像处理** | 性能、精度、完整性超过普通 .NET 图片库 | 算子清单见 `docs/operators.md`、三工作格式、**16 个重采样器**（15 个核，`Triangle`≡`Bilinear`、`CatmullRom`≡`Bicubic`；见 `docs/operators.md`）；Resize 4K→1080p 比 ImageSharp 快 1.8–2.3×（同参数对拍） |
+| **1. 基础图像处理** | 性能、精度、完整性超过普通 .NET 图片库 | 算子清单见 `docs/operators.md`、三工作格式、**16 个重采样器**（15 个独立核，`Triangle`≡`Bilinear`、`CatmullRom`≡`Bicubic`；见 `docs/operators.md`）。重滤波与缩放明显领先（box-blur 1.30×、gaussian-blur 1.41×、Resize 4K→1080p 1.8–2.3×）；**但有 5 类场景落后**——sharpen 0.68×、grayscale 0.78–0.91×、sepia 0.84–0.93×、saturation 0.90×、crop 0.88×，逐项数字见 `docs/measurements.md` |
 | **2. 高级计算摄影** | 去模糊、去噪、去雾、HDR、多帧融合、频域处理 | 去模糊（Richardson-Lucy 高斯/运动 PSF）、去噪（NLM / 局部拉普拉斯 / 双边 / 导向）、HDR（5 种色调映射 + 增益图 + Ultra HDR 读写）、去雾（暗通道先验，1080p 187 ms；FLT-24）、多帧曝光融合（Laplacian 金字塔混合，1080p×3 593 ms；FLT-25）、频域处理**评估后不落地**（评估记录见 `docs/known-gaps.md`） |
 | **3. 计算架构** | 纯托管 SIMD、融合执行、内存预算、NativeAOT | 纯托管零原生依赖；三档 SIMD 逐字节一致，AVX-512 已进卷积内核；`ProcessingPlan` 分段融合；`MemoryBudget` + `MemoryEstimator`；NativeAOT 作为构建门禁 |
 | **4. 图像数据保真** | 16-bit、32-bit float、HDR、Alpha、色彩管理 | 全链路 Rgba16 不塌 8 位；Rgba32F 的 HDR>1 不钳位；直通 alpha 与预乘语义分离；ICC matrix/TRC **与 RGB LUT** + CIEDE2000 |
 
+性能口径：**不是每个算子都领先**。领先在重滤波与几何缩放（算术密集、可充分向量化），落后在
+点算子与小核锐化（ImageSharp 在这些路径上用的是成熟的字节域查表与更早的 SIMD 覆盖）。这张表写的是
+实测，不是承诺；判定方法见 `docs/measurements.md` 的「测量口径」。
+
 ## 状态
 
-**M0、M1、M5、M6–M14 已完成并验收；M15（SIMD 收口 / 门禁 / 契约）进行中；M16（文件级流式）、M17（区域执行）与
-M18（几何进入执行模型）已完成；
-M2–M4 功能已落地、出口条件已于 2026-11-26 关闭**——M2 的「融合后分配 = 0」重定义为单 worker 下 ≤4 KiB/op（实测 256 B/op，
-`AllocationBoundTests` 守护）；M3 抗锯齿覆盖率定义为 45° 三角形面积 ±2% 且每边行部分像素 ≤2（`PathOpsTests` 守护）；
-M4 的 8K `gaussian-blur` 仍超 7.1%，保留为已记录偏差；HEIF 10-bit 端点明确超出本库边界（Heif 是独立包，不注册）。
+**全部里程碑已完成并验收**：M0、M1、M5–M14、M16–M18 收口，**M15（SIMD / 门禁 / 契约）也已收口**——
+性能回退门禁做成机器校正口径（18 条设闸，`--perf` 最差 +1.4%），契约表 30 条逐条关联测试，AotSmoke 77 条 hash 核对无悬空。
+
+M2–M4 功能已落地、出口条件于 2026-11-26 关闭，其中**两条被重新定义而不是被达成**，见下：
+
+| 原目标 | 处置 | 现状 |
+|---|---|---|
+| 稳态分配 **0 B/op** | **不再追求** | 残余是缓冲包装与并行调度，不是可以消掉的分配。出口条件改为「融合点链单 worker ≤4 KiB/op」，实测 256 B/op，`AllocationBoundTests` 守护 |
+| 8K `gaussian-blur` 追平 | **接受偏差** | 仍超 7.1%，记录在 `known-gaps.md` |
+| 抗锯齿覆盖率 | 达成 | 45° 三角形面积 ±2% 且每边行部分像素 ≤2，`PathOpsTests` 守护 |
+| HEIF 10-bit 端点 | **超出边界** | HEIF 是独立包，本库不注册；不承诺 |
+
+`0 B/op` 这条值得单独说明：它在项目早期写进了 §1.3 的判定口径，后来实测证明**不可达**——因为
+`WorkingBuffer` 要包装成 `IMemoryOwner<byte>` 交给编码器，而 `PlanReport` 的字符串与并行调度的闭包
+都在每一调用上产生对象。把目标改成「≤4 KiB/op」不是降低标准，是承认原来的数字是对托管运行时的误解。
+
+**SIMD 也有一条类似的修正**：早期口径写「四个 SIMD 档位逐字节相同」，把 AVX-512 与另外三档并列。
+实际上 `Vector512` 只出现在一个文件（`PlanarConvolve.cs`），本机 `avx512=False`，从未跑过真硬件。
+正确说法是**三档承诺 + 一条未验证的加速路径**——这个区别不是措辞问题，把未测路径算进承诺，等于让
+「逐字节一致」这句话失去可验证性。
 逐项状态见 [`docs/architecture.md` §11](docs/architecture.md) 与 [`docs/known-gaps.md`](docs/known-gaps.md)。
 全量测试通过、`Release` 构建 0 警告、public API 由快照锁定。
 
@@ -198,8 +218,8 @@ photo.Mutate(p => p.Resize(800, 600).Saturation(1.2f));
 | 目标框架 | net8.0 | net10.0 |
 | NativeAOT | 4.1 起为部分格式补 AOT 种子 | 全库构建门禁，零 trim/AOT 警告 |
 | 位深 | 由像素类型决定 | 全链路 `Rgba16`，16 位不被 8 位中间层吞掉 |
-| 确定性 | 无跨 SIMD 档位承诺 | **三档**（AVX2 / V128 / 标量）全库逐字节一致；**AVX-512** 在卷积内核有实现，`Vector512<T>` 软件模拟下与另三档逐字节相同，硬件上未跑过 |
-| 内存 | 整图 `MemoryAllocator` | 池化 + ping-pong + 行带；实测 7–39 KiB/op，`0 B/op` 目标未达成 |
+| 确定性 | 无跨 SIMD 档位承诺 | **三档**（AVX2 / V128 / 标量）全库逐字节一致并由 CI 强制。**AVX-512 不在此列**——只在卷积内核一条路径上实现，软件模拟下与三档相同，但无硬件数据 |
+| 内存 | 整图 `MemoryAllocator` | 池化 + ping-pong + 行带；稳态 7–39 KiB/op，融合点链单 worker 256 B/op。**`0 B/op` 曾是目标，已判定不可达并撤销**（见「状态」） |
 | 格式面 | 多 EXR / TGA / CgBI PNG / ANI | 多 JPEG 2000 / JBIG2 / PNM 全族 / Ultra HDR（读 + 写，含增益图与底图的同步几何）；HEIF/HEIC 需自行引用 `Sdcb.SimdCodecs.Heif` 并注册 |
 
 格式面的差异由底层 `Sdcb.SimdCodecs` 决定，不是应用层的取舍。
@@ -212,17 +232,31 @@ photo.Mutate(p => p.Resize(800, 600).Saturation(1.2f));
 |---|---|
 | [`docs/architecture.md`](docs/architecture.md) | 分层、边界、SIMD 策略、AOT、里程碑 |
 | [`docs/operators.md`](docs/operators.md) | 算子清单 + 进不进流水线的判据 |
+| [`docs/theory-baseline.md`](docs/theory-baseline.md) | **每个领域服从哪条理论、适用范围、失效条件** |
 | [`docs/known-gaps.md`](docs/known-gaps.md) | 未达标项、已否决方向、评估记录、方法论 |
 | [`docs/measurements.md`](docs/measurements.md) | 各基准模式的结论与数字 |
-| [`docs/contracts.md`](docs/contracts.md) | 对外契约 |
+| [`docs/contracts.md`](docs/contracts.md) | 对外契约 30 条与各自锚点测试 |
+| [`docs/engine-positioning-audit.md`](docs/engine-positioning-audit.md) | 六项定位的源码与实测核对 |
 | [`benchmarks/README.md`](benchmarks/README.md) | 基准怎么跑 |
 
 > **文档只保留现状，过程进提交历史**——两份东西写同一件事，早晚对不齐。
 
+五份文档的分工，按「回答什么问题」划：
+
+- `architecture.md` —— **设计是什么**（契约与实施记录，含未兑现的设计）
+- `theory-baseline.md` —— **为什么是这样**（公式、适用范围、失效边界）
+- `measurements.md` —— **实测是多少**（数字、口径、机器）
+- `known-gaps.md` —— **哪里不够、哪些不做**（缺口、否决、评估）
+- `engine-positioning-audit.md` —— **声明站不站得住**（逐条对照源码与实测）
+
+一份声明如果站不住，改的是 `engine-positioning-audit.md` 的结论和 README 的表述，**不是把数字悄悄删掉**。
+
 ## 一句话设计
 
 - **三个工作格式**：`Rgba8` / `Rgba16` / `Rgba32F`。布局翻译只在边界发生一次，由 SimdCodecs 的 `PixelConverter` 完成。
-- **两个缓冲，来回倒**：`WorkingBuffer`（实现 `IMemoryOwner<byte>`，可零拷贝交给编码器）+ 池；稳态分配实测 7–39 KiB/op（§1.3 的 `0 B/op` 目标**未达成**）。2026-11-15 在融合路径上把执行形状缓存后降到 **2493 B/op**（单线程 256 B/op），仍未到 0，残余是缓冲包装与并行调度（见 `known-gaps.md`）。
+- **两个缓冲，来回倒**：`WorkingBuffer`（实现 `IMemoryOwner<byte>`，可零拷贝交给编码器）+ 池；稳态分配实测
+  **7–39 KiB/op**，融合路径上把执行形状缓存后降到 **2493 B/op**（单 worker 256 B/op）。**`0 B/op` 不是目标了**——
+  残余是缓冲包装与并行调度，见 `known-gaps.md` 的判定记录。
 - **计划先于执行**：点算子链可用 `AddPointLut` 折叠成一张 4×256 表单遍跑；连续可切带步骤由 M10 的窗口递归融合执行（halo 沿链累积，输出与逐步骤逐字节相同）；`Region`/`ScaleDenominator` 下推给解码器。`PlanObserver` 存在时回退逐步骤（见 `architecture.md` §5.5 与 `known-gaps.md`）。
 - **确定性**：整数路径跨平台逐字节；浮点路径固定运算序 + 单次舍入 FMA，跨档位逐字节。
 

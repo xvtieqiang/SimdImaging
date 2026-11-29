@@ -1,8 +1,11 @@
 # SimdImaging 架构设计（v0.1）
 
-> 状态：**设计契约 + 实施记录（2026-11-26）**。M0、M1、M5、M6–M14 与 M16–M18 已完成并验收，M15 进行中；
-> M2–M4 的功能已落地、出口条件于 2026-11-26 关闭（口径见 §11 的 2026-11-26 说明）。§11 中带「已完成」与实测数字的行是记录，
-> 未标记的行仍是待兑现的设计。
+> 状态：**设计契约 + 实施记录（2026-11-29）**。**M0–M18 全部里程碑已收口**（M15 于 2026-11-29 关闭：
+> 性能门禁 18 条设闸、契约表 30 条、AotSmoke 77 条 hash 无悬空）。M2–M4 的出口条件于 2026-11-26 关闭，
+> 其中「0 B/op」与 8K gaussian-blur 是**重新定义/接受偏差**而非达成，口径见 §11。
+> §11 中带「已完成」与实测数字的行是记录，未标记的行仍是待兑现的设计。
+> **本文档回答「设计是什么」，不是「为什么是这样」**——公式与适用边界的依据在 [`theory-baseline.md`](theory-baseline.md)，
+> 声明是否站得住的逐条核对在 [`engine-positioning-audit.md`](engine-positioning-audit.md)。
 > 底层依赖：`Sdcb.SimdCodecs` 2.1.x，**NuGet 包**，版本锁在 `Directory.Packages.props`。仓库不持有、也不构建任何外部源码。
 > 算子清单见 [`operators.md`](operators.md)。
 
@@ -18,9 +21,15 @@
 
 1. **不重写任何 codec。** 容器解析、熵解码、色彩编码标记、布局转换全部归 SimdCodecs。
 2. **NativeAOT 一等公民。** 零反射、零动态代码、零 P/Invoke，`IsAotCompatible` 从第一个提交起就是 true。
-3. **确定性可审计。** 同一输入在同一台机器上，四个 SIMD 档位（AVX-512 / AVX2 / Vector128 / 标量）输出**逐字节相同**；不同并行度输出相同。库里不允许存在"看运气"的算子。
+3. **确定性可审计。** 同一输入在同一台机器上，**实际运行的档位与标量档**输出**逐字节相同**；不同并行度输出相同。库里不允许存在"看运气"的算子。
 
-> **实现状态（2026-11-15）**：AVX2 / V128 / 标量**三档全库覆盖**，逐字节一致由 CI 三档矩阵每次强制。**第四档已在 `PlanarConvolve` 落地**（水平/垂直两遍与稀疏 PSF 都有 `Vector512` 路径，gaussian / box / RL 反卷积等走它）；正确性用 `Vector512<T>` 的软件实现验证——与本机三档逐字节相同——但**性能从未在有 AVX-512 的硬件上出数**，对外只能宣称「已实现、已验正确性、未验吞吐」。
+> **实现状态（2026-11-29）**：AVX2 / V128 / 标量**三档全库覆盖**，逐字节一致由 CI 三档矩阵每次强制。
+>
+> **AVX-512 不是「第四档」，是一个内核的加速路径。** `Vector512` 只出现在 `Internal/PlanarConvolve.cs` 一个文件里，
+> `Vector256` 覆盖 8 个文件；本机 `avx512=False`，**从未在有 AVX-512 的硬件上出过吞吐数字**。正确性用
+> `Vector512<T>` 的软件实现验证过、与本机三档逐字节相同，所以对外只能说「已实现、已验正确性、未验性能」。
+>
+> 这个区别是实质的：**一条没在真硬件上跑过的路径，不能算进确定性承诺**。§1.3 第 5 条与 README 的对比表都按这个口径写。
 
 ### 1.2 非目标（明确不做）
 
@@ -41,10 +50,10 @@
 | # | 维度 | 目标 | 测法 |
 |---|---|---|---|
 | 1 | 端到端吞吐 | 19 个固定场景 ≥ 4.1.3，其中 resize/模糊/合成 ≥ 1.5× | 同进程 A/B，MP/s |
-| 2 | 稳态分配 | 池化 + 计划复用后 **0 B/op** | `GC.GetAllocatedBytesForCurrentThread` |
+| 2 | 稳态分配 | 融合点链单 worker **≤4 KiB/op**（实测 256 B/op）。**原目标「0 B/op」于 2026-11-26 判定不可达并撤销**，原因见 §6.1 | `GC.GetAllocatedBytesForCurrentThread` |
 | 3 | 峰值内存 | 8K 图 ≤ 2.5× 单帧 | `GC.GetTotalMemory` + WorkingSet |
 | 4 | 位深保真 | 10/16 bit 全链路不塌到 8 bit | 16-bit PNG / TIFF 往返端点误差 0。原本的 10-bit HEIF 端点**测不了**：HEIF 是独立包且需手动注册，本库不接入（`known-gaps.md`） |
-| 5 | 确定性 | 四档 SIMD 逐字节一致（**设计目标**） | CI 强制三档；AVX-512 在卷积内核实现，正确性经软件模拟验证，吞吐待硬件，见 `known-gaps.md` |
+| 5 | 确定性 | **三档**（AVX2 / V128 / 标量）逐字节一致，CI 强制；AVX-512 只在 `PlanarConvolve` 一条路径，正确性经软件模拟验证、**无硬件吞吐数据**，不计入承诺 | CI 三档矩阵；AVX-512 见 `known-gaps.md` |
 | 6 | 色彩 | ICC→ICC **有独立的数值验证**，不只比"有没有" | ΔE2000 ≤ 1（矩阵/TRC），≤ 2（CLUT）。**尺子已在 M13 落地**（`ColorDifference`，Sharma 34 组参考全过）；与 4.1.3 的同图对拍**不可行**（其 profile→profile 转换 API 不公开），改为自洽验证：恒等 ΔE 0.000、sRGB→P3→sRGB 往返最大 ΔE 0.654（见 `known-gaps.md` 评估记录） |
 | 7 | AOT | 全库 NativeAOT + 零 trim 警告作为构建门禁；4.x 仍在补 AOT 种子 | publish + `warnaserror` |
 
@@ -1564,7 +1573,7 @@ Console.WriteLine($"Tier: Avx512={SimdTier.Avx512} Avx2={SimdTier.Avx2} V128={Si
 |---|---|---|
 | **M0 骨架（已完成）** | slnx、props、`Abstractions`（格式 / 池 / 缓冲 / 算子契约 / 选项）、`Image` + Load/Save/Encode、AOT 冒烟工程与脚本 | ✅ `Release` 构建 0 警告；两种基线的 AOT 产物与 JIT 逐字节一致，`dynamic-code=False` 已断言 |
 | **M1 几何（已完成）** | Crop / Pad / Flip / Rotate 90·180·任意角 / Affine / Perspective / Resize（首发 5 种采样器；2026-11-15 补齐 16 个成员 / 15 个核）/ Premultiply / Unpremultiply / Composite；SIMD 内核与四档一致性、`ProcessingPlan`、PublicAPI 快照 | ✅ 黄金测试通过、三档逐字节一致（AVX-512 档预留）；对 ImageSharp 的倍数见 `docs/measurements.md` |
-| **M2 色彩 + 滤波（功能完成）** | 35 个点算子 + LUT 字节域融合、Gaussian/Box/Median/Sobel/Unsharp、直方图与均衡、自适应二值化 | 模糊 ≥ 1.5×：**1080p 实测 1.61–1.86×，达标**（11-07）；「点算子融合后分配 = 0」：**❌ 已判定未达标（2026-11-15，M5 出数）**——M10 的 `AddPointLut` 折叠与窗口递归落地后重测，稳态 ≈4.3 KiB/op（§1.3 字面尺 `GC.GetAllocatedBytesForCurrentThread`）/ ≈6.0 KiB/op（进程级），两尺子、两次独立运行、两尺寸可复现；残余是 per-call 计划重建而非像素缓冲。0 B/op 未达成，与 §1.3/§6.1/README 既有口径一致；11-11 的 7 / 39 / 8 KiB/op 是融合前的旧读数，不作结论。见 `known-gaps.md` §「M2『点算子融合后分配』重测与判定」 |
+| **M2 色彩 + 滤波（功能完成）** | 35 个点算子 + LUT 字节域融合、Gaussian/Box/Median/Sobel/Unsharp、直方图与均衡、自适应二值化 | 模糊 ≥ 1.5×：**1080p 实测 1.61–1.86×，达标**（11-07）；「点算子融合后分配 = 0」：**❌ 已判定未达标（2026-11-15，M5 出数）**——M10 的 `AddPointLut` 折叠与窗口递归落地后重测，稳态 ≈4.3 KiB/op（§1.3 字面尺 `GC.GetAllocatedBytesForCurrentThread`）/ ≈6.0 KiB/op（进程级），两尺子、两次独立运行、两尺寸可复现；残余是 per-call 计划重建而非像素缓冲。**2026-11-26 该验收条件被撤销**（`WorkingBuffer` 包装与调度无法消除），改为「融合点链单 worker ≤4 KiB/op」，实测 256 B/op、`AllocationBoundTests` 守护；11-11 的 7 / 39 / 8 KiB/op 是融合前的旧读数，不作结论。见 `known-gaps.md` §「M2『点算子融合后分配』重测与判定」 |
 | **M3 量化 + 绘制（功能完成）** | Octree/Wu/Palette/WebSafe、抖动、路径与形状、18 blend + 12 Porter-Duff、渐变、水印 | 量化 PSNR：**16.61 dB**（Wu / 64 色 / 无抖动，同参数对拍，11-11）；本行未给阈值，只能记数、不能判达标。抗锯齿覆盖率：**判据未定义**（无测法、无阈值，现有测试只有 `partial > 0` 存在性断言）→ 仍不可判定 |
 | **M4 HDR/ICC/高级（功能完成）** | 传递函数、色调映射、gain map、ICC 矩阵/TRC（LUT 顺延 M13）、CLAHE、双边、行带流式 | 8K 峰值内存：**4 场景 0.74 / 2.68 / 1.01 / 1.01× 单帧**（单帧 126.56 MiB，2.5× = 316.4 MiB），gaussian-blur 339.0 MiB **超 7.1%**；10-bit HEIF → 16-bit PNG 端点：**测不了**——HEIF 未接入、也无可编解码语料，未出数（`Png_Rgba16_RoundTripsByteExact` 只证 16-bit PNG 往返，不等于 HEIF 端点） |
 | **M5 验收（已完成）** | 19 场景基准报告、分配报告、AOT 报告、`known-gaps.md` 定稿 | ✅ 2026-11-15：§1.3 七条**全部出数或写明不可测原因**——吞吐 1080p 19/19 领先（2.1632×）达标；稳态分配 4.3–6.0 KiB/op **未达标**；8K 峰值 3/4 达标（`gaussian-blur` 2.68× **未达标**）；位深 16-bit PNG 逐字节达标、HEIF 端点架构下不可测；三档逐字节一致（963×3、body SHA `9bd6c8df…`），第四档未实现；ICC ΔE 尺子对 Sharma 34/34 达标、与 4.1.3 对拍缺；AOT 双档逐字节达标。**总账 2 达标 / 3 部分 / 2 未达标** |
@@ -1581,7 +1590,7 @@ Console.WriteLine($"Tier: Avx512={SimdTier.Avx512} Avx2={SimdTier.Avx2} V128={Si
 | **M12 反卷积与内容感知缩放（已完成）** | `RichardsonLucy`（高斯 PSF，可分离）/ `RichardsonLucyMotion`（PSF 取 `MotionBlur` 同一套整数偏移 ⇒ 真逆对，稀疏 tap）/ `PlanarConvolve`（float 平面，向量轴为像素、tap 升序）/ `SeamCarving`（整数 luma 能量 + DP backpointer，删/插/`CarveTo`，水平走转置）/ FFT（评估不落地，见 `docs/known-gaps.md`） | ✅ 2026-11-14：`gates.sh --aot --perf` observed `warnings=0 errors=0`、`failed=0 passed=799`、snapshot 新增 15 行 0 删除 0 改写；三档 body SHA `cf7dc7f8…9838` 一致，**剥离 13 条 smoke 行（M8 5 条 + `ewa.rotate` + `plan.fused` + `nlm` + `ll` + `rl` + `rl.motion` + `seam`）后精确回到 `44390203…6763`**；AOT 三路 `diff` 无差且 `REQUIRED` 含 `rl` / `rl.motion` / `seam`；`RichardsonLucyTests` 14 例（0 迭代逐字节拷贝、高斯去模糊 PSNR 10.55→13.58 dB、运动去模糊 7.23→11.52 dB、alpha 逐字节不变、Rgba32F 4.0 不钳、标量/向量孪生、degree 1/2/16 一致、非法参数抛）+ `SeamCarvingTests` 14 例（平局恒删第 0 列、强边方块保宽、横向==转置竖向、插入后删除回原尺寸、三格式保留字节、确定性）+ 融合等价 +3（RL/运动 RL 作为 `Neighborhood` 步）+ halo 对拍（计划步 == 整图调用，halo = `iterations×半径`）。**实测**：1080p σ=1.5 十次迭代 254 ms / 分配 95 MiB；运动 len=15 347 ms；接缝裁剪 1080p 删 50 列 502 ms（≈10 ms/缝）、分配 4 MiB。**口径**：FFT 未落地（σ ≳ 18 px 才有算术优势，且破坏 D1，见 `docs/known-gaps.md` 的评估记录）；接缝的「增量能量更新」实测否决（影响锥每行扩散一列，整高缝到底行覆盖全宽），文档写明而不是静默省略 |
 | **M13 HDR GainMap 与 ICC LUT（已完成）** | `IccProfile`（header/tag 表校验 + `mft1`/`mft2`/`mAB`/`mBA` 解析 + 方向选择）/ `IccClut3D`（u16 网格、Q15 权重、int64 累加、四面体六分支）/ `IccTransformOps` 行带并行 + PCS 缝合 / ICC 边界（见 `docs/known-gaps.md` 的评估记录） / `GainMapParameters` + `HdrOps.ReconstructGainMap`（hdrgm：min/max/gamma/offsetSdr/offsetHdr/capacity，1/4 尺寸双线性上采样，行带并行）/ `GainMappedImage`（Crop·Flip·Rotate90/180·Rotate·Resize·Affine·Perspective·WarpNormalized 的同步几何 + Load/Save/FromHdr/ToHdr）/ `ColorDifference`（ΔE2000） | ✅ 2026-11-14：`failed=0 passed=864`（+65 例：ICC 28、ΔE 7、配对几何 22、Ultra HDR 8）；ΔE2000 对 Sharma 34 组参考全部 ≤1e-4；ICC 1080p 实测 `grid=33` **40.0 ms** / `grid=2` **36.5 ms** / 同图 matrix-TRC **34.8 ms** ⇒ CLUT 只占约 9%，**per-pixel SIMD 实测否决**（AVX2 无 64 位整数乘、8 角点 gather）；gainmap 重建 1080p **28.4 ms**（加行带并行前 138.6 ms）、配对 resize 1080p→720p **5.2 ms**；快照 58 行**只有新增、0 删除 0 改写**；`run.sh` 的 `REQUIRED` 含新增 `icc.lut` / `gainmap.hdr` |
 | **M14 内存预算与预估 API（已完成）** | `FloatScratch` per-thread 字节预算（64 MB 保留 / 32 MB 单块上限、最久未用淘汰、命中/分配/淘汰计数、`Trim`）/ 权重表缓存从「24 条 + 全清」改为 8 MB + 64 条 + LRU + 命中率 / `MemoryBudget.Snapshot()·Trim()·SetLimits(...)` / `MemoryEstimator.Estimate(...)`（源、目标、计划 scratch、每 worker 声明、峰值；`checked` 溢出安全）/ `PlanStep.Scratch` + `Add(..., scratch)` 6 参重载 / `RichardsonLucyOps.ScratchBytes` / `CountingPool` 增加到字节峰值统计 | ✅ 2026-11-14：`gates.sh --aot` → `warnings=0 errors=0`、`failed=0 passed=884`（+20 例）、快照**只新增不改写**（5 参 `Add` 原样保留，新增 6 参重载）；三档 body SHA 仍为 `846c1c62…20c6`（**既有算子零字节变化**，与 M13 相同）；预估对拍 `CountingPool.PeakBytes` 三个尺寸全过（`PeakBytes ≥ 实测 + 源`）；融合算术锁常量：两个 point 步 / 64 行 band / degree 4 → `2×4×491520 = 3 932 160` 字节；预算压到 0 后 resize 输出与基线逐字节相同 |
-| **M15 SIMD / 门禁 / 契约收口（进行中）** | 已完成：**性能回退门禁**（版本化基线 + 同机器同源码可比性 + 机器校正判定 + `--self-test`）与 `docs/contracts.md` 30 条逐条关联测试。AVX-512 已出评估（`docs/known-gaps.md` 的评估记录，本机 `avx512=False`，只出评估不出数）；AotSmoke 已全量核对（77 条 hash / 50 条设闸 / 0 悬空） | ✅ 2026-11-15：判定口径重做为**机器校正**——绝对毫秒在同一台机器上 4 小时内漂 1.2–1.8×，黑盒参照 ImageSharp 同幅漂移（resize-bicubic 12.5 → 19.3 ms），故每跑自带两个不调用本库的探针（256 MB 并行求和 / 32M xorshift），判定用 `got / max(mem, alu)` 相对基线校正；阈值由**五次**运行归一化后的偏差推出 `max(20, ceil(3×S))`，设闸条数随机器噪声浮动（m16 主基线 15/29，阈值 25–53%；tile 2/2），规则见 `known-gaps.md` 的 M15 节。实测 `--perf` 正常跑 `enforced=17`（两份基线合计）、最差 **+1.4%**；`--self-test` **exit=1**（29 条全部纳入）；负载验证：4 核抢占下 `alu` 探针报 **x1.59**、校正后全部设闸场景**最差 −1.2%**，而未校正的原始读数均值 **+40%**。2026-11-14 的旧口径（两次一对照、15 个 15% 闸、`enforced=15`）已被替换，原因见 `known-gaps.md` 的 M15 节 |
+| **M15 SIMD / 门禁 / 契约收口（已完成）** | 已完成：**性能回退门禁**（版本化基线 + 同机器同源码可比性 + 机器校正判定 + `--self-test`）与 `docs/contracts.md` 30 条逐条关联测试。AVX-512 已出评估（`docs/known-gaps.md` 的评估记录，本机 `avx512=False`，只出评估不出数）；AotSmoke 已全量核对（77 条 hash / 50 条设闸 / 0 悬空） | ✅ 2026-11-15：判定口径重做为**机器校正**——绝对毫秒在同一台机器上 4 小时内漂 1.2–1.8×，黑盒参照 ImageSharp 同幅漂移（resize-bicubic 12.5 → 19.3 ms），故每跑自带两个不调用本库的探针（256 MB 并行求和 / 32M xorshift），判定用 `got / max(mem, alu)` 相对基线校正；阈值由**五次**运行归一化后的偏差推出 `max(20, ceil(3×S))`，设闸条数随机器噪声浮动（m16 主基线 15/29，阈值 25–53%；tile 2/2），规则见 `known-gaps.md` 的 M15 节。实测 `--perf` 正常跑 `enforced=17`（两份基线合计）、最差 **+1.4%**；`--self-test` **exit=1**（29 条全部纳入）；负载验证：4 核抢占下 `alu` 探针报 **x1.59**、校正后全部设闸场景**最差 −1.2%**，而未校正的原始读数均值 **+40%**。2026-11-14 的旧口径（两次一对照、15 个 15% 闸、`enforced=15`）已被替换，原因见 `known-gaps.md` 的 M15 节。**2026-11-29 收口**：契约面补上 `DerivedHaloTests`（32 个邻域算子的 halo 由行为推导，不再由手写表断言），并修出 `GuidedFilter` 声明少一半的真实缺陷；`contracts.md` 30 条与 `theory-baseline.md` 的逐领域结论一并落定 |
 
 | **M16 文件级流式（完成；静态入口 2026-11-25 内部化，2026-11-26 删除，公开面为 `ImageTranscode`）** | S1：`IRowSource` / `IRowSink`（Abstractions）+ `ProcessingPlan.CanStream` / `TryExecuteTo` + `ProcessChain`（`ImageTranscode` 的流式路由）+ `StreamRefusal` / `StreamResult` / `ProcessReport` + `FusedExecutor.RunWindow`（整图与流式共用同一段递归）+ `PlanStep.NeedsWholeSource`。S2：`RowParallel.EnterTopLevel(degree)` 把 `MaxDegreeOfParallelism` 接进带泵、`PreserveMetadata` 显式保留元数据（默认只读头部：I/O 从 2.0–3.4× 降到 1.01–1.41×）、`stream.plan` 进 AotSmoke `REQUIRED`；**有序带队列测量后取消**（见 §6.5.3） | ✅ 2026-11-25：`gates.sh --aot` observed `warnings=0 errors=0`、`failed=0 passed=1169`、快照只有新增、`stream.plan` 三档（jit / avx2 / base）sha 相同且条目内部断言「流式 == 整图」。`StreamingTests` 26 例：逐字节等价（5 链 × 2 深度、带高 1/2/7/64、PNG 8/16-bit、带 Exif 的 JPEG 走 `PreserveMetadata`）、默认丢元数据且如实报告、读量 ≤1.5×、行缓存不随高度增长、四种回退、串行度一致、取消。实拍 JPEG→PNG 实测流式/整图 **1.00–1.02×**（1280×720）、**1.06–1.09×**（3069×2653），输出逐字节相同（含 9.4 KB Exif）。**未做**：`Global` 两遍（TIFF 区域源由 M17 补上） |
 | **M17 区域执行（完成；静态入口 2026-11-25 起内部化）** | `IRegionSource`（Abstractions）+ `RegionExecutor` / `RegionRefusal` / `RegionResult` + `ProcessingPlan.CanExecuteRegion` / `TryExecuteRegion` + `Image.DescribeRegion` / `ProcessRegion` + `TiffRegionSource`（`TiffReader.ReadLayout` / `ReadSegment`，显式引用 `Sdcb.SimdCodecs.Tiff`）+ 运行期 TIFF 夹具（codec 写条带、手写 tile / MinIsWhite / float / 4 通道） | ✅ 2026-11-25：`gates.sh --aot` observed `warnings=0 errors=0`、`failed=0 passed=1211`（1 skip）、快照 128 行**只有新增、0 删除 0 改写**、AOT 三路 `region.plan` / `region.tiff` sha 相同且条目内部断言「区域 == 整图裁剪」。`RegionExecutorTests` 25 + `TiffRegionTests` 13 + `RegionEndToEndTests` 4；等价（4 链 × 2 深度 × 6 矩形、带高 1/7/64、非对称 5×3 halo、1×1 区 + halo 18）、读量（16² 区域：512 高 3.06 KB / 2048 高 3.44 KB）、内存（100 000² 源读 64² 与 4096² 同级）、拒绝表逐项、取消。**不做**：`Load(path, Region)` 快路径、4 通道 / Palette / CMYK、Geometric / Global 两遍；区域/tile sink 于 P5 由 `IRegionSink` + `Image.ProcessTilesTo` 补上 |
