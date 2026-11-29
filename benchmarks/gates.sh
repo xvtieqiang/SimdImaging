@@ -56,10 +56,20 @@ if [ "$err" = "0" ] && [ "$warn" = "0" ]; then
     # The sample bench is outside the solution, so nothing compiled it and it rotted: it still called an internal
     # PlanSteps and an Add overload that had become internal, and had been unbuildable for long enough that the
     # operator catalogue it served was missing every operator added since. Building it here costs a second.
-    if lab_log="$(dotnet build samples/SimdImaging.Lab -c Release --nologo -t:Rebuild 2>&1)"; then
+    #
+    # It needs the Six Labors licence file, which is git-ignored by design (brand new clones and CI do not have
+    # one), so this is skipped rather than failed when the file is absent. Skipping is honest: the check exists
+    # to catch the sample drifting from the API, and a machine without the licence cannot answer that question
+    # either way. Reporting it as a failure made CI red for a reason unrelated to the code under test.
+    lab_licence="docs/sixlabors.lic"
+    if [ ! -f "$lab_licence" ]; then
+        printf '\n(skipping sample bench: %s is absent — it is git-ignored, so clean clones and CI do not have it)\n' \
+            "$lab_licence"
+    elif lab_log="$(dotnet build samples/SimdImaging.Lab -c Release --nologo -t:Rebuild 2>&1)"; then
         lab_warn=$(printf '%s' "$lab_log" | grep -c "warning" || true)
         pass "sample bench builds (${lab_warn} warnings)"
     else
+        printf '%s\n' "$lab_log" | grep -E 'error ' | head -10
         nope "the sample bench does not build"
     fi
 else
