@@ -15,7 +15,11 @@
     <VersionSuffix>alpha</VersionSuffix>
     <Authors>Wall</Authors>
     <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <!-- Without RepositoryUrl the .nuspec carries only type and commit, so the NuGet page shows no source
+         link at all. The URL is what makes the "Source repository" link appear. -->
+    <RepositoryUrl>https://github.com/xvtieqiang/SimdImaging</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
+    <PackageProjectUrl>https://github.com/xvtieqiang/SimdImaging</PackageProjectUrl>
     <PackageTags>image processing simd aot raster resize filter</PackageTags>
     <DebugType>embedded</DebugType>
     <!-- The commit SHA otherwise lands in AssemblyInformationalVersion, which makes the DLL's bytes a
@@ -33,6 +37,17 @@
          are build-time errors for the shipped packages, not a later audit. -->
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
+
+  <!-- Every shipped package carries a README that NuGet renders on its page. Each project supplies its own
+       at src/<project>/README.md; the root README explains the whole library and is too broad for a
+       dependency assembly. Markdown only — NuGet does not render HTML or relative links outside the package. -->
+  <PropertyGroup Condition="!$(MSBuildProjectName.EndsWith('.Tests')) and !$(MSBuildProjectName.EndsWith('.AotSmoke'))">
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <ItemGroup Condition="!$(MSBuildProjectName.EndsWith('.Tests')) and !$(MSBuildProjectName.EndsWith('.AotSmoke'))">
+    <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
 
   <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests'))">
     <IsPackable>false</IsPackable>
