@@ -415,6 +415,25 @@ gather（LL、ICC CLUT）。它们不是"没来得及写"，是**按现有契约
 |---|---|---|
 | **golden v2 / 定点化未立项** | 720p 上 `grayscale` / `sepia` 仍 0.83–0.84×；浮点重排的空间在收敛，但迟早要面对"锁字节 vs 定点化"的选择 | 决定这两个算子还能不能继续提速 |
 
+## 外部像素契约：2.1.0 实际可用面（2026-12-02）
+
+`SimdImaging.Abstractions` 现在有一套独立于 codec 的像素契约（`PixelSurface` / `ImageDescriptor` /
+`MediaColorInfo` / `PixelLease`），导入边界 `ImageImporter` 与 YUV 转换 `YuvConversion` 也已落地。但这一轮
+把 codec 侧的真实可用面测出来之后，有三条事实必须记下来，否则下一个人会以为"接口在就一定能用"：
+
+| 事实 | 证据 | 后果 |
+|---|---|---|
+| **没有注册的平面解码器** | `ImageCodecs.TryReadPlanarInfo` 对 JPEG 与 PNG 都返回 `false` | `ImageImporter.TryImportPlanar` 今天恒返回 `false`；平面导入与 YUV 转换**只有解析色单元测试**，没有真实文件覆盖 |
+| **没有注册的 AVIF 编码器** | `Image.Encode(..., ImageFormat.Avif)` 抛 `NotSupportedException: No registered encoder writes Avif` | 方向文件 P3「AVIF 真实验证」**无法在进程内自造夹具**，必须用外部 AVIF 文件或换一个带编码器的 codec 构建 |
+| `IPlanarImageDecoder` 在抽象层存在 | `TryReadPlanarInfo` / `TryDecodePlanes` 是公开接口 | 契约可以先就位，但**不能声称已可用**；`PlanarImportTests` 用 `Assert.Skip` 并写明原因，不伪造通过 |
+
+**没有做的事，和没做是两回事**：`TryImportPlanar` 返回 `false` 是它的文档化契约（调用方退回
+`ToBuffer(IDecodedImage, ...)`），不是失败。等到 codec 注册了平面解码器，同一条路径不需要改调用方。
+
+还有一处**门面层无法表达**的事实：`Image.ColorEncoding` 是 codec 的类型，没有「假定 vs 已声明」的区分；
+契约的 `MediaColorInfo` 有。所以 `ImageRegion.cs` 的区域路径仍写 `AssumedSrgb`——它字面就是「假定」，
+在契约落到 `Image` 之前无法更准确。这一条留给把 `MediaColorInfo` 接到 `Image` 的那一步，不在本轮假装修好。
+
 ## 测量口径（实践中遇到的问题）
 
 | 问题 | 事实 |

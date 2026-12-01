@@ -1,6 +1,9 @@
+using System.Runtime.InteropServices;
+using Sdcb.SimdCodecs;
 using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Internal;
+using SimdImaging.Processing.Color;
 
 namespace SimdImaging;
 
@@ -128,4 +131,149 @@ public static class ImageImporter
             throw;
         }
     }
+
+    /// <summary>
+    /// Decodes a planar YCbCr image into a surface, without converting it to RGB.
+    /// <para>
+    /// The codec writes the three planes as 16-bit samples whatever the depth is, so the surface describes
+    /// them as 16-bit containers with the reported number of valid bits. The colour info carries the matrix,
+    /// range and siting the decoder stated — those are exactly what the conversion needs and exactly what is
+    /// lost when a decoder is asked for RGBA instead.
+    /// </para>
+    /// </summary>
+    /// <param name="encoded">The whole encoded file. Planar decoding takes the bytes, not a stream.</param>
+    /// <param name="pool">The pool to rent the plane buffer from; null uses the shared pool.</param>
+    /// <param name="surface">The decoded surface, when the codec offers a planar path for this format.</param>
+    /// <returns>False when this format has no planar decoder; the caller should fall back to
+    /// <see cref="ToBuffer(IDecodedImage, WorkingFormat, IPixelPool?)"/>.</returns>
+    /// <exception cref="InvalidDataException">The layout was read but the planes could not be decoded.</exception>
+    public static bool TryImportPlanar(ReadOnlySpan<byte> encoded, IPixelPool? pool, out PixelSurface? surface)
+    {
+        surface = null;
+        if (!ImageCodecs.TryReadPlanarInfo(encoded, out var info))
+            return false;
+
+        var lumaSamples = info.LumaLength;
+        var chromaSamples = info.ChromaLength;
+        var totalBytes = checked((lumaSamples + 2L * chromaSamples) * 2);
+        if (totalBytes > int.MaxValue)
+            throw new InvalidDataException($"A planar surface of {totalBytes} B does not fit one buffer.");
+
+        var lease = PixelLease.Own((pool ?? ArrayPixelPool.Shared).Rent((int)totalBytes));
+        try
+        {
+            var samples = MemoryMarshal.Cast<byte, ushort>(lease.WritableMemory.Span);
+            var luma = samples[..lumaSamples];
+            var cb = samples.Slice(lumaSamples, chromaSamples);
+            var cr = samples.Slice(lumaSamples + chromaSamples, chromaSamples);
+
+            if (!ImageCodecs.TryDecodePlanes(encoded, luma, cb, cr, CancellationToken.None))
+                throw new InvalidDataException("The planar layout was read but the planes could not be decoded.");
+
+            var validBits = Math.Clamp(info.BitDepth, 1, 16);
+            var format = new PixelFormatDescriptor(
+                ColorModel.YCbCr, ComponentOrder.Gray, SampleType.UInt16, 16, validBits);
+
+            var lumaBytes = (long)lumaSamples * 2;
+            var chromaBytes = (long)chromaSamples * 2;
+            var sx = info.ChromaSubsamplingX;
+            var sy = info.ChromaSubsamplingY;
+
+            var descriptor = new ImageDescriptor(
+                info.Width, info.Height, ImageLayout.Planar, format,
+                [
+                    new PlaneDescriptor(PlaneRole.Luma, format, info.Width, info.Height),
+                    new PlaneDescriptor(PlaneRole.ChromaCb, format, info.ChromaWidth, info.ChromaHeight,
+                        offset: lumaBytes, subsamplingX: sx, subsamplingY: sy),
+                    new PlaneDescriptor(PlaneRole.ChromaCr, format, info.ChromaWidth, info.ChromaHeight,
+                        offset: lumaBytes + chromaBytes, subsamplingX: sx, subsamplingY: sy),
+                ],
+                new MediaColorInfo(
+                    ColorSignalling.Signalled,
+                    MediaColorPrimaries.Unspecified,
+                    SampleTransferCurve.Srgb,
+                    MapMatrix(info.Matrix),
+                    info.FullRange,
+                    MapChromaLocation(info.ChromaLocation)));
+
+            surface = PixelSurface.Create(descriptor, lease);
+            return true;
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Converts a planar YCbCr surface into a working buffer.</summary>
+    /// <param name="surface">The surface to convert.</param>
+    /// <param name="format">The working format to produce: <see cref="WorkingFormat.Rgba8"/> or
+    /// <see cref="WorkingFormat.Rgba16"/>.</param>
+    /// <param name="pool">The pool to rent from; null uses the shared pool.</param>
+    /// <param name="policy">What the caller authorised losing.</param>
+    /// <param name="report">What the conversion gave up.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="surface"/> is null.</exception>
+    /// <exception cref="NotSupportedException">The surface is not planar YCbCr, or its matrix is not implemented.</exception>
+    /// <exception cref="ConversionNotAllowedException">The conversion would lose something the policy does not
+    /// authorise.</exception>
+    public static WorkingBuffer ToBuffer(
+        PixelSurface surface, WorkingFormat format, IPixelPool? pool, ConversionPolicy policy,
+        out ConversionReport report)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        var descriptor = surface.Descriptor;
+        if (descriptor.Layout != ImageLayout.Planar || descriptor.PrimaryFormat.Model != ColorModel.YCbCr)
+            throw new NotSupportedException(
+                "Only planar YCbCr surfaces convert here; a packed surface arrives through IDecodedImage.");
+
+        var luma = MemoryMarshal.Cast<byte, ushort>(surface.Planes[0].Span);
+        var cb = MemoryMarshal.Cast<byte, ushort>(surface.Planes[1].Span);
+        var cr = MemoryMarshal.Cast<byte, ushort>(surface.Planes[2].Span);
+        var chroma = descriptor.Planes[1];
+
+        var layout = new YuvLayout(
+            descriptor.Width, descriptor.Height, chroma.Width, chroma.Height,
+            chroma.SubsamplingX, chroma.SubsamplingY, descriptor.PrimaryFormat.ValidBits,
+            descriptor.Color.Matrix, descriptor.Color.FullRange, descriptor.Color.Chroma);
+
+        var buffer = WorkingBuffer.Rent(descriptor.Width, descriptor.Height, format, pool);
+        try
+        {
+            report = YuvConversion.ToRgba(luma, cb, cr, layout, buffer.View, policy);
+            return buffer;
+        }
+        catch
+        {
+            buffer.Dispose();
+            throw;
+        }
+    }
+
+    private static MediaMatrixCoefficients MapMatrix(MatrixCoefficients matrix) => matrix switch
+    {
+        MatrixCoefficients.Identity => MediaMatrixCoefficients.Identity,
+        MatrixCoefficients.BT709 => MediaMatrixCoefficients.Bt709,
+        MatrixCoefficients.Fcc => MediaMatrixCoefficients.Fcc,
+        MatrixCoefficients.BT470BG => MediaMatrixCoefficients.Bt470BG,
+        MatrixCoefficients.SMPTE170M => MediaMatrixCoefficients.Smpte170M,
+        MatrixCoefficients.SMPTE240M => MediaMatrixCoefficients.Smpte240M,
+        MatrixCoefficients.YCgCo => MediaMatrixCoefficients.YCgCo,
+        MatrixCoefficients.BT2020NCL => MediaMatrixCoefficients.Bt2020Ncl,
+        MatrixCoefficients.BT2020CL => MediaMatrixCoefficients.Bt2020Cl,
+        MatrixCoefficients.SMPTE2085 => MediaMatrixCoefficients.Smpte2085,
+        MatrixCoefficients.Ictcp => MediaMatrixCoefficients.Ictcp,
+        _ => MediaMatrixCoefficients.Unspecified,
+    };
+
+    private static MediaChromaLocation MapChromaLocation(ChromaLocation location) => location switch
+    {
+        ChromaLocation.Left => MediaChromaLocation.Left,
+        ChromaLocation.Center => MediaChromaLocation.Center,
+        ChromaLocation.TopLeft => MediaChromaLocation.TopLeft,
+        ChromaLocation.Top => MediaChromaLocation.Top,
+        ChromaLocation.BottomLeft => MediaChromaLocation.BottomLeft,
+        ChromaLocation.Bottom => MediaChromaLocation.Bottom,
+        _ => MediaChromaLocation.Unspecified,
+    };
 }

@@ -33,6 +33,40 @@
   SimdImaging.Abstractions.ComponentOrder.GrayAlpha = 1
   SimdImaging.Abstractions.ComponentOrder.Rgb = 2
   SimdImaging.Abstractions.ComponentOrder.Rgba = 4
+  SimdImaging.Abstractions.ConversionLoss.#ctor(SimdImaging.Abstractions.ConversionLossKind Kind, System.Int32 From, System.Int32 To, System.String Detail)
+  SimdImaging.Abstractions.ConversionLoss.Deconstruct(SimdImaging.Abstractions.ConversionLossKind& Kind, System.Int32& From, System.Int32& To, System.String& Detail) -> System.Void
+  SimdImaging.Abstractions.ConversionLoss.Detail : System.String { get; set; }
+  SimdImaging.Abstractions.ConversionLoss.Equals(SimdImaging.Abstractions.ConversionLoss other) -> System.Boolean
+  SimdImaging.Abstractions.ConversionLoss.Equals(System.Object obj) -> System.Boolean
+  SimdImaging.Abstractions.ConversionLoss.From : System.Int32 { get; set; }
+  SimdImaging.Abstractions.ConversionLoss.GetHashCode() -> System.Int32
+  SimdImaging.Abstractions.ConversionLoss.Kind : SimdImaging.Abstractions.ConversionLossKind { get; set; }
+  SimdImaging.Abstractions.ConversionLoss.To : System.Int32 { get; set; }
+  SimdImaging.Abstractions.ConversionLoss.ToString() -> System.String
+  SimdImaging.Abstractions.ConversionLoss.op_Equality(SimdImaging.Abstractions.ConversionLoss left, SimdImaging.Abstractions.ConversionLoss right) -> System.Boolean
+  SimdImaging.Abstractions.ConversionLoss.op_Inequality(SimdImaging.Abstractions.ConversionLoss left, SimdImaging.Abstractions.ConversionLoss right) -> System.Boolean
+  SimdImaging.Abstractions.ConversionLossKind.AlphaSemantics = 2
+  SimdImaging.Abstractions.ConversionLossKind.BitDepth = 0
+  SimdImaging.Abstractions.ConversionLossKind.ChromaResample = 1
+  SimdImaging.Abstractions.ConversionLossKind.ColorAssumption = 4
+  SimdImaging.Abstractions.ConversionLossKind.ColorTransform = 3
+  SimdImaging.Abstractions.ConversionLossKind.Range = 5
+  SimdImaging.Abstractions.ConversionNotAllowedException.#ctor(SimdImaging.Abstractions.ConversionLoss loss, SimdImaging.Abstractions.ConversionPolicy policy)
+  SimdImaging.Abstractions.ConversionNotAllowedException.Loss : SimdImaging.Abstractions.ConversionLoss { get; }
+  SimdImaging.Abstractions.ConversionNotAllowedException.Policy : SimdImaging.Abstractions.ConversionPolicy { get; }
+  SimdImaging.Abstractions.ConversionPolicy.AllowAlphaReinterpretation = 4
+  SimdImaging.Abstractions.ConversionPolicy.AllowBitDepthReduction = 1
+  SimdImaging.Abstractions.ConversionPolicy.AllowChromaResample = 2
+  SimdImaging.Abstractions.ConversionPolicy.AllowColorTransform = 8
+  SimdImaging.Abstractions.ConversionPolicy.AllowUnknownColor = 16
+  SimdImaging.Abstractions.ConversionPolicy.BestEffort = 15
+  SimdImaging.Abstractions.ConversionPolicy.Strict = 0
+  SimdImaging.Abstractions.ConversionReport.#ctor(System.Collections.Generic.IReadOnlyList<SimdImaging.Abstractions.ConversionLoss> losses)
+  SimdImaging.Abstractions.ConversionReport.Contains(SimdImaging.Abstractions.ConversionLossKind kind) -> System.Boolean
+  SimdImaging.Abstractions.ConversionReport.Empty : SimdImaging.Abstractions.ConversionReport { get; }
+  SimdImaging.Abstractions.ConversionReport.IsLossless : System.Boolean { get; }
+  SimdImaging.Abstractions.ConversionReport.Losses : System.Collections.Generic.IReadOnlyList<SimdImaging.Abstractions.ConversionLoss> { get; }
+  SimdImaging.Abstractions.ConversionReport.ToString() -> System.String
   SimdImaging.Abstractions.EdgeMode.Background = 1
   SimdImaging.Abstractions.EdgeMode.Clamp = 0
   SimdImaging.Abstractions.ExecuteOptions.#ctor()
@@ -316,6 +350,7 @@
   SimdImaging.Abstractions.PixelPlane.RequiredLength : System.Int64 { get; }
   SimdImaging.Abstractions.PixelPlane.Role : SimdImaging.Abstractions.PlaneRole { get; }
   SimdImaging.Abstractions.PixelPlane.Row(System.Int32 y) -> System.ReadOnlySpan<System.Byte>
+  SimdImaging.Abstractions.PixelPlane.Span : System.ReadOnlySpan<System.Byte> { get; }
   SimdImaging.Abstractions.PixelPlane.ToString() -> System.String
   SimdImaging.Abstractions.PixelPlane.Width : System.Int32 { get; }
   SimdImaging.Abstractions.PixelPlane.WritableRow(System.Int32 y) -> System.Span<System.Byte>
@@ -558,6 +593,8 @@
   SimdImaging.ImageImporter.Describe(Sdcb.SimdCodecs.Abstractions.IDecodedImage decoded) -> SimdImaging.Abstractions.ImageDescriptor
   SimdImaging.ImageImporter.Import(Sdcb.SimdCodecs.Abstractions.IDecodedImage decoded) -> SimdImaging.ImportedImage
   SimdImaging.ImageImporter.ToBuffer(Sdcb.SimdCodecs.Abstractions.IDecodedImage decoded, SimdImaging.Abstractions.WorkingFormat format, SimdImaging.Abstractions.IPixelPool? pool) -> SimdImaging.Abstractions.WorkingBuffer
+  SimdImaging.ImageImporter.ToBuffer(SimdImaging.Abstractions.PixelSurface surface, SimdImaging.Abstractions.WorkingFormat format, SimdImaging.Abstractions.IPixelPool? pool, SimdImaging.Abstractions.ConversionPolicy policy, SimdImaging.Abstractions.ConversionReport& report) -> SimdImaging.Abstractions.WorkingBuffer
+  SimdImaging.ImageImporter.TryImportPlanar(System.ReadOnlySpan<System.Byte> encoded, SimdImaging.Abstractions.IPixelPool? pool, SimdImaging.Abstractions.PixelSurface& surface) -> System.Boolean
   SimdImaging.ImageOpPipeline`1.AdaptiveThreshold(System.Int32 radius, System.Single offset) -> TSelf
   SimdImaging.ImageOpPipeline`1.BokehBlur(System.Int32 radius) -> TSelf
   SimdImaging.ImageOpPipeline`1.BoxBlur(System.Int32 radius) -> TSelf
@@ -971,6 +1008,19 @@
   SimdImaging.Processing.ChromaticAdaptation.Bradford = 0
   SimdImaging.Processing.ChromaticAdaptation.VonKries = 1
   SimdImaging.Processing.ClaheOps.Clahe(SimdImaging.Abstractions.PixelView source, System.Int32 tilesX, System.Int32 tilesY, System.Single clipLimit, SimdImaging.Abstractions.IPixelPool? pool) -> SimdImaging.Abstractions.WorkingBuffer
+  SimdImaging.Processing.Color.YuvConversion.ToRgba(System.ReadOnlySpan<System.UInt16> y, System.ReadOnlySpan<System.UInt16> cb, System.ReadOnlySpan<System.UInt16> cr, SimdImaging.Processing.Color.YuvLayout& layout, SimdImaging.Abstractions.PixelView destination, SimdImaging.Abstractions.ConversionPolicy policy) -> SimdImaging.Abstractions.ConversionReport
+  SimdImaging.Processing.Color.YuvLayout.#ctor(System.Int32 width, System.Int32 height, System.Int32 chromaWidth, System.Int32 chromaHeight, System.Int32 chromaSubsamplingX, System.Int32 chromaSubsamplingY, System.Int32 bitDepth, SimdImaging.Abstractions.MediaMatrixCoefficients matrix, System.Boolean fullRange, SimdImaging.Abstractions.MediaChromaLocation chroma)
+  SimdImaging.Processing.Color.YuvLayout.BitDepth : System.Int32 { get; }
+  SimdImaging.Processing.Color.YuvLayout.Chroma : SimdImaging.Abstractions.MediaChromaLocation { get; }
+  SimdImaging.Processing.Color.YuvLayout.ChromaHeight : System.Int32 { get; }
+  SimdImaging.Processing.Color.YuvLayout.ChromaSubsamplingX : System.Int32 { get; }
+  SimdImaging.Processing.Color.YuvLayout.ChromaSubsamplingY : System.Int32 { get; }
+  SimdImaging.Processing.Color.YuvLayout.ChromaWidth : System.Int32 { get; }
+  SimdImaging.Processing.Color.YuvLayout.FullRange : System.Boolean { get; }
+  SimdImaging.Processing.Color.YuvLayout.Height : System.Int32 { get; }
+  SimdImaging.Processing.Color.YuvLayout.IsSubsampled : System.Boolean { get; }
+  SimdImaging.Processing.Color.YuvLayout.Matrix : SimdImaging.Abstractions.MediaMatrixCoefficients { get; }
+  SimdImaging.Processing.Color.YuvLayout.Width : System.Int32 { get; }
   SimdImaging.Processing.ColorBalanceShifts.#ctor(System.Single R, System.Single G, System.Single B)
   SimdImaging.Processing.ColorBalanceShifts.B : System.Single { get; set; }
   SimdImaging.Processing.ColorBalanceShifts.Deconstruct(System.Single& R, System.Single& G, System.Single& B) -> System.Void
@@ -1698,6 +1748,8 @@
   SimdImaging.WatermarkPosition.TopRight = 1
 class SimdImaging.Abstractions.ArrayPixelPool
 class SimdImaging.Abstractions.ColorPalette
+class SimdImaging.Abstractions.ConversionNotAllowedException
+class SimdImaging.Abstractions.ConversionReport
 class SimdImaging.Abstractions.ExecuteOptions
 class SimdImaging.Abstractions.ExecutionReport
 class SimdImaging.Abstractions.ImageDescriptor
@@ -1733,6 +1785,7 @@ class SimdImaging.Processing.AnalysisOps
 class SimdImaging.Processing.BackgroundOps
 class SimdImaging.Processing.Blend
 class SimdImaging.Processing.ClaheOps
+class SimdImaging.Processing.Color.YuvConversion
 class SimdImaging.Processing.ColorBlindnessOps
 class SimdImaging.Processing.ColorConversionOps
 class SimdImaging.Processing.ColorDifference
@@ -1793,6 +1846,8 @@ enum SimdImaging.Abstractions.BorderMode
 enum SimdImaging.Abstractions.ColorModel
 enum SimdImaging.Abstractions.ColorSignalling
 enum SimdImaging.Abstractions.ComponentOrder
+enum SimdImaging.Abstractions.ConversionLossKind
+enum SimdImaging.Abstractions.ConversionPolicy
 enum SimdImaging.Abstractions.EdgeMode
 enum SimdImaging.Abstractions.ExecutionFallbackReason
 enum SimdImaging.Abstractions.ExecutionMode
@@ -1858,6 +1913,7 @@ interface SimdImaging.Abstractions.IRegionSink
 interface SimdImaging.Abstractions.IRegionSource
 interface SimdImaging.Abstractions.IRowSink
 interface SimdImaging.Abstractions.IRowSource
+struct SimdImaging.Abstractions.ConversionLoss
 struct SimdImaging.Abstractions.GainMapParameters
 struct SimdImaging.Abstractions.ImageRect
 struct SimdImaging.Abstractions.MediaColorInfo
@@ -1875,6 +1931,7 @@ struct SimdImaging.ProcessReport
 struct SimdImaging.Processing.BandContext
 struct SimdImaging.Processing.ChannelRange
 struct SimdImaging.Processing.ChannelStatistics
+struct SimdImaging.Processing.Color.YuvLayout
 struct SimdImaging.Processing.ColorBalanceShifts
 struct SimdImaging.Processing.Contracts.PixelSemantics
 struct SimdImaging.Processing.CurvePoint

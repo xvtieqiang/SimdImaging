@@ -43,6 +43,23 @@ public readonly struct PixelPlane
     /// <summary>False once the surface has been disposed.</summary>
     public bool IsValid => _lease is not null && _lease.IsValid;
 
+    /// <summary>The whole plane, when its rows are contiguous.</summary>
+    /// <exception cref="InvalidOperationException">The plane is strided; read it row by row instead.</exception>
+    /// <exception cref="ObjectDisposedException">The surface has been disposed.</exception>
+    public ReadOnlySpan<byte> Span
+    {
+        get
+        {
+            if (_lease is null)
+                throw new InvalidOperationException("This plane was not bound to a lease.");
+            if (Descriptor.RowStride != Descriptor.RowBytes)
+                throw new InvalidOperationException(
+                    "The plane is strided; a contiguous span would read padding as pixels. Use Row(y).");
+            var start = checked((int)Descriptor.Offset);
+            return _lease.Memory.Span.Slice(start, checked((int)(Descriptor.RowBytes * Descriptor.Height)));
+        }
+    }
+
     /// <summary>One row, excluding stride padding.</summary>
     /// <param name="y">Row index, zero-based.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="y"/> is outside the plane.</exception>
