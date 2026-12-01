@@ -43,6 +43,10 @@ public class ContractsTests
         (28, nameof(PublicApiTests)),
         (29, nameof(MetadataOpsTests)),
         (30, nameof(DistanceTransformTests)),
+        (31, nameof(ImportContractTests)),
+        (32, nameof(ConversionPolicyTests)),
+        (33, nameof(PixelLeaseTests)),
+        (34, nameof(ExportBoundaryTests)),
     ];
 
     [Fact]
@@ -59,10 +63,10 @@ public class ContractsTests
     }
 
     [Fact]
-    public void ThereAreThirtyContractsAndNoneIsUnanchored()
+    public void ContractIdsAreDenseAndNoneIsUnanchored()
     {
-        Contracts.Length.ShouldBe(30, "docs/contracts.md lists 30; update both together");
-        Contracts.Select(c => c.Id).ShouldBe(Enumerable.Range(1, 30));
+        Contracts.Length.ShouldBe(34, "docs/contracts.md lists 34; update both together");
+        Contracts.Select(c => c.Id).ShouldBe(Enumerable.Range(1, 34));
         Contracts.ShouldAllBe(c => !string.IsNullOrWhiteSpace(c.Anchor));
     }
 }

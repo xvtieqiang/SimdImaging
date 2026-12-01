@@ -452,6 +452,27 @@ public sealed record LoadOptions
 
 库内不出现 `try { } catch { }` 吞异常，不出现 `Debug.Assert` 当契约。
 
+### 5.7 外部像素契约：Native 与 Working 分离
+
+`WorkingFormat` 只有三个，且**不打算扩张**——它不是「所有外部格式」的并集。外部数据与工作核心之间现在有一套独立的契约：
+
+| 层 | 类型 | 回答的问题 |
+|---|---|---|
+| Native 表示 | `PixelFormatDescriptor` / `PlaneDescriptor` / `ImageDescriptor` | 数据**实际**怎么存：packed / planar / semi-planar、分量顺序、有效位与对齐、平面子采样 |
+| 色彩语义 | `MediaColorInfo` / `MediaMetadata` | 数字**意味着**什么：Primaries / Transfer / Matrix / Range / Chroma siting / ICC / EXIF / XMP |
+| 资源 | `PixelLease` / `PixelSurface` / `PixelPlane` | 内存归谁、活多久、谁释放；多平面共享一个 owner，不重复释放 |
+| 转换 | `ConversionPolicy` / `ConversionReport` / `YuvConversion` | 从 Native 到 Working 允许损失什么、实际损失了什么 |
+
+三条规矩：
+
+1. **契约不依赖 codec 类型。** `ImageRect` 是新契约自己的矩形；旧公开面里的 codec `PixelRect` 保持原样（37 处，移除即破坏 additive-only），两者通过门面的转换方法桥接。`ImageImporter` 是唯一允许点名 codec 的适配层，它产出的类型不点名。
+2. **信息损失必须显式。** 默认 `ConversionPolicy.Strict`：降位深、色度重采样、Alpha 重解释、色彩变换、假定未声明的色彩，逐项授权。允许某损失不代表它没发生——`ConversionReport` 照记，且能回答「这次转换损失了什么」。YCbCr 遇到未实现的矩阵直接拒绝，不套一个「差不多的」矩阵——那会产出看起来正常的错色图。
+3. **有界内存和逐字节一致仍是执行器的规矩。** 新契约只负责把数据**接进来**；进入 `WorkingBuffer` 之后，行带、融合、拒绝与报告规则一个字没改。
+
+导入边界：`ImageImporter.ToBuffer(IDecodedImage, …)` 是四个解码入口共用的唯一转换实现；`TryImportPlanar` 保留 codec 的 Y/Cb/Cr 三平面与它声明的矩阵、Range、siting。导出边界：`ImageExporter.Encode` 是唯一的编码实现，`Image.Save` / `Image.Encode` / 行式与 tile 写入都走它，编码器选项只在那里构造一次。
+
+2026-12-02 实测记在 [`known-gaps.md`](known-gaps.md)：当前 `Sdcb.SimdCodecs` 2.1.0 没有注册平面解码器、也没有注册 AVIF 编码器，所以平面路径虽然实现并有解析色单元测试，但**不能声称已被真实文件验证**；`PlanarImportTests` 按事实跳过，不伪造通过。
+
 ---
 
 ## 6. 内存与执行模型

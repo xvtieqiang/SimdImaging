@@ -191,7 +191,7 @@ public sealed partial class Image
 
             // The encoder session is opened only after both output geometry and the engine-managed working set have
             // been validated. Codec-owned encoder buffers remain outside WorkspaceManager.
-            var encodeOptions = BuildEncodeOptions(format, save);
+            var encodeOptions = ImageExporter.BuildEncodeOptions(format, save);
             using var session = ImageCodecs.CreateEncoder(format, destination, encodeOptions, leaveOpen: true);
             // Colour encoding always travels (it is in the header the reader already parsed). Metadata blocks do not,
             // unless the caller asked for them or supplied their own: reading them means walking the whole file.

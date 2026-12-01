@@ -260,7 +260,7 @@ public sealed partial class Image
         using (var sink = new TileEncoderSink(source.Width, source.Height, source.Format,
                    Math.Min(tileHeight, source.Height), pool, execute, cancellationToken))
         {
-            var encodeOptions = BuildEncodeOptions(format, save);
+            var encodeOptions = ImageExporter.BuildEncodeOptions(format, save);
             using var session = ImageCodecs.CreateEncoder(format, destination, encodeOptions, leaveOpen: true);
             var metadata = save.Metadata ?? ImageMetadata.Empty;
             var frame = session.AddFrame(source.Width, source.Height, source.Format.ToPixelFormat(),
@@ -294,7 +294,7 @@ public sealed partial class Image
         var resultBytes = checked((long)result.Width * result.Height * result.Format.BytesPerPixel());
         using var resultLease = execute.Workspace?.Reserve(resultBytes, "whole-image fallback result");
         var computedPredicted = decision.ToReport(OutputStrategy.Banded).PredictedWorkingBytes;
-        var encodeOptions = BuildEncodeOptions(format, save);
+        var encodeOptions = ImageExporter.BuildEncodeOptions(format, save);
         using var session = ImageCodecs.CreateEncoder(format, destination, encodeOptions, leaveOpen: true);
         using var sink = new TileEncoderSink(result.Width, result.Height, result.Format,
             Math.Max(1, Math.Min(bandRows, result.Height)), pool, execute, cancellationToken);

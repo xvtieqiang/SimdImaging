@@ -430,6 +430,9 @@ gather（LL、ICC CLUT）。它们不是"没来得及写"，是**按现有契约
 **没有做的事，和没做是两回事**：`TryImportPlanar` 返回 `false` 是它的文档化契约（调用方退回
 `ToBuffer(IDecodedImage, ...)`），不是失败。等到 codec 注册了平面解码器，同一条路径不需要改调用方。
 
+因此 **AotSmoke 不新增 `import.planar` 哈希**：这条路径在 2.1.0 恒走「不可用」分支，钉住它的哈希只会是
+一个永远绿的假门禁。等平面解码器注册后再加，届时它是真的在 ILC 下跑过一次像素转换。
+
 还有一处**门面层无法表达**的事实：`Image.ColorEncoding` 是 codec 的类型，没有「假定 vs 已声明」的区分；
 契约的 `MediaColorInfo` 有。所以 `ImageRegion.cs` 的区域路径仍写 `AssumedSrgb`——它字面就是「假定」，
 在契约落到 `Image` 之前无法更准确。这一条留给把 `MediaColorInfo` 接到 `Image` 的那一步，不在本轮假装修好。

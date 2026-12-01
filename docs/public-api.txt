@@ -587,6 +587,7 @@
   SimdImaging.Image.Width : System.Int32 { get; }
   SimdImaging.Image.WithMetadata(Sdcb.SimdCodecs.Abstractions.ImageMetadata metadata, SimdImaging.Abstractions.IPixelPool? pool) -> SimdImaging.Image
   SimdImaging.Image.WritablePixels : System.Span<System.Byte> { get; }
+  SimdImaging.ImageExporter.Encode(SimdImaging.Image image, Sdcb.SimdCodecs.Abstractions.ImageFormat format, SimdImaging.Abstractions.SaveOptions? options, System.Threading.CancellationToken cancellationToken) -> System.Byte[]
   SimdImaging.ImageFrame.Dispose() -> System.Void
   SimdImaging.ImageFrame.Duration : System.TimeSpan? { get; }
   SimdImaging.ImageFrame.Pixels : SimdImaging.Abstractions.WorkingBuffer { get; }
@@ -1762,6 +1763,7 @@ class SimdImaging.Abstractions.WorkingFormatExtensions
 class SimdImaging.Abstractions.WorkspaceManager
 class SimdImaging.GainMappedImage
 class SimdImaging.Image
+class SimdImaging.ImageExporter
 class SimdImaging.ImageFrame
 class SimdImaging.ImageImporter
 class SimdImaging.ImageOpPipeline`1

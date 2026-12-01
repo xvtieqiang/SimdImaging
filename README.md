@@ -54,6 +54,10 @@ NativeAOT 与 JIT 逐字节一致、性能回退门禁按机器校正口径设�
 - **内存治理**：每线程 scratch 预算、权重表缓存 + LRU、`MemoryBudget` 统计与 Trim、`MemoryEstimator.Estimate` 预估峰值
 - **文件级**：`ImageTranscode`（解码→计划→缩放→编码一条流水线，常驻内存不随高度增长；TIFF 可只处理一个矩形）、
   `Image.DescribeRegion`、`Image.ProcessTiles` / `ProcessTilesTo`
+- **外部像素契约**：`PixelSurface` / `ImageDescriptor` / `PixelFormatDescriptor` / `MediaColorInfo` /
+  `PixelLease` 描述 packed / planar / semi-planar 布局、位深、色彩语义和借用/拥有边界；`ImageImporter`
+  与 `ImageExporter` 是唯一的进出通道；`ConversionPolicy` 逐项授权信息损失，`ConversionReport` 记录实际损失。
+  当前 codec 构建未提供平面解码器与 AVIF 编码器，实际可用面见 [`docs/known-gaps.md`](docs/known-gaps.md)
 
 ### API 兼容
 
