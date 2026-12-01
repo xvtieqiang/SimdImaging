@@ -100,8 +100,8 @@ public static class YuvConversion
         if (layout.Width > destination.Width || layout.Height > destination.Height)
             throw new ArgumentException("The destination is smaller than the luma plane.", nameof(destination));
 
-        var (kr, kb) = Coefficients(layout.Matrix);
-        var losses = new List<ConversionLoss>(3);
+        var losses = new List<ConversionLoss>(4);
+        var (kr, kb) = ResolveMatrix(layout.Matrix, policy, losses);
 
         if (layout.IsSubsampled)
         {
@@ -192,7 +192,7 @@ public static class YuvConversion
         row[offset + 1] = (byte)(sample >> 8);
     }
 
-    /// <summary>The H.273 luma coefficients for a matrix, or a refusal.</summary>
+    /// <summary>The H.273 luma coefficients for a stated matrix, or a refusal.</summary>
     /// <exception cref="NotSupportedException">The matrix is not implemented.</exception>
     private static (double Kr, double Kb) Coefficients(MediaMatrixCoefficients matrix) => matrix switch
     {
@@ -205,4 +205,34 @@ public static class YuvConversion
             $"The {matrix} matrix is not implemented. Refusing rather than applying a different one, which would " +
             "produce plausible pixels with the wrong colours."),
     };
+
+    /// <summary>Resolves the matrix, treating "not stated" as an assumption the caller must authorise.</summary>
+    /// <remarks>
+    /// An unstated matrix cannot be inferred from the samples: the same bytes under BT.601 and BT.709 produce
+    /// different colours, and both look plausible. So the code refuses by default and, when the caller opts in
+    /// with <see cref="ConversionPolicy.AllowUnknownColor"/>, assumes BT.601 and records the assumption as a
+    /// loss. The flag exists precisely so this decision is visible rather than buried in a decoder default.
+    /// <para>
+    /// BT.601 is a measurement, not a convention chosen for convenience: with the codec's own AVIF planar
+    /// decoder, five unstated-matrix files at 540p, 720p and 4K (4:2:0 and 4:4:4) reproduce the codec's RGBA
+    /// bytes exactly under BT.601, while BT.709 leaves a mean error of 2.5/255. See known-gaps.md.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="NotSupportedException">The matrix is stated but not implemented, or is unstated and the
+    /// caller did not authorise an assumption.</exception>
+    private static (double Kr, double Kb) ResolveMatrix(
+        MediaMatrixCoefficients matrix, ConversionPolicy policy, List<ConversionLoss> losses)
+    {
+        if (matrix != MediaMatrixCoefficients.Unspecified)
+            return Coefficients(matrix);
+
+        if ((policy & ConversionPolicy.AllowUnknownColor) == 0)
+            throw new NotSupportedException(
+                "The source did not state a YCbCr matrix. AllowUnknownColor authorises assuming BT.709 and " +
+                "records the assumption; refusing is the default because several matrices fit the same bytes.");
+
+        losses.Add(new ConversionLoss(ConversionLossKind.ColorAssumption, 0, (int)MediaMatrixCoefficients.Smpte170M,
+            "unstated YCbCr matrix assumed to be BT.601"));
+        return Coefficients(MediaMatrixCoefficients.Smpte170M);
+    }
 }

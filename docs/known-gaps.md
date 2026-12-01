@@ -423,15 +423,33 @@ gather（LL、ICC CLUT）。它们不是"没来得及写"，是**按现有契约
 
 | 事实 | 证据 | 后果 |
 |---|---|---|
-| **没有注册的平面解码器** | `ImageCodecs.TryReadPlanarInfo` 对 JPEG 与 PNG 都返回 `false` | `ImageImporter.TryImportPlanar` 今天恒返回 `false`；平面导入与 YUV 转换**只有解析色单元测试**，没有真实文件覆盖 |
-| **没有注册的 AVIF 编码器** | `Image.Encode(..., ImageFormat.Avif)` 抛 `NotSupportedException: No registered encoder writes Avif` | 方向文件 P3「AVIF 真实验证」**无法在进程内自造夹具**，必须用外部 AVIF 文件或换一个带编码器的 codec 构建 |
-| `IPlanarImageDecoder` 在抽象层存在 | `TryReadPlanarInfo` / `TryDecodePlanes` 是公开接口 | 契约可以先就位，但**不能声称已可用**；`PlanarImportTests` 用 `Assert.Skip` 并写明原因，不伪造通过 |
+| **NuGet 2.1.0 没有注册的平面解码器** | 该包里 `ImageCodecs.TryReadPlanarInfo` 对 JPEG 与 PNG 都返回 `false` | 仓库默认依赖下 `ImageImporter.TryImportPlanar` 返回 `false`（文档化回退到 `ToBuffer(IDecodedImage, ...)`）；`PlanarImportTests` 用 `Assert.Skip` 写明原因，不伪造通过 |
+| **codec main 有 AVIF 平面解码器** | main 分支注册 `AvifImageDecoder`，`TryReadPlanarInfo` 对 5 张 AVIF 返回 `true`；程序集版本仍是 2.1.0.0 | 平面路径已用真实文件验证，见下表。**仓库依赖不变**——本地构建只在仓库外的探针里用直接引用加载 |
+| **没有注册的 AVIF 编码器**（NuGet 与 main 都是） | `Image.Encode(..., ImageFormat.Avif)` 抛 `No registered encoder writes Avif` | P3「AVIF 真实验证」无法在进程内自造夹具；测试用的是 AOMediaCodec 的公开样本，按仓库规则不入库 |
 
-**没有做的事，和没做是两回事**：`TryImportPlanar` 返回 `false` 是它的文档化契约（调用方退回
-`ToBuffer(IDecodedImage, ...)`），不是失败。等到 codec 注册了平面解码器，同一条路径不需要改调用方。
+### 用 codec main 做的真实 AVIF 验证（2026-12-02）
 
-因此 **AotSmoke 不新增 `import.planar` 哈希**：这条路径在 2.1.0 恒走「不可用」分支，钉住它的哈希只会是
-一个永远绿的假门禁。等平面解码器注册后再加，届时它是真的在 ILC 下跑过一次像素转换。
+在仓库外建了一个直接引用本地 codec main 与已构建 SimdImaging 的探针（`E:/AiWork/_probe/PlanarHarness`），
+跑 AOMediaCodec `av1-avif` 的公开样本。9 张里 5 张提供平面数据；**5 张全部与 codec 自身 RGBA 解码逐字节相同**
+（每张取 800 个采样点，RGB 三通道 mean 与 max 都是 0.00/255）：
+
+| 样本 | 几何 | 采样/范围 | 矩阵 | 差异 |
+|---|---|---|---|---|
+| `Mexico_YUV444` | 960×540 | 4:4:4 / full | 未声明 | 0.00 / 0.00 |
+| `kids_720p` | 1280×720 | 4:2:0 / full | 未声明 | 0.00 / 0.00 |
+| `bbb_4k` | 3840×2160 | 4:2:0 / full | 未声明 | 0.00 / 0.00 |
+| `reduced_still_picture_header` | 1280×720 | 4:2:0 / limited | BT.709 | 0.00 / 0.00 |
+| `still_picture` | 1280×720 | 4:2:0 / limited | BT.709 | 0.00 / 0.00 |
+
+这条结果同时标定了**未声明矩阵**：BT.601 假设得到逐字节一致，BT.709 的 mean 误差是 2.5/255。
+所以 `AllowUnknownColor` 授权后采用 BT.601，并把假设记进 `ConversionReport.ColorAssumption`；
+**不授权则拒绝**，不悄悄套一个矩阵。这是实测标定，不是「SD 用 601、HD 用 709」的惯例——4K 样本同样支持 601。
+
+样本来自 `AOMediaCodec/av1-avif` 的 `testFiles/Microsoft`，只放在仓库外并记录了 SHA-256；许可证不是 CC0，
+按 `AGENTS.md` 的测试图规则不入库。因此这是**一次性的架构验证**，不是日常门禁。
+
+**AotSmoke 仍不新增 `import.planar` 哈希**：默认依赖下这条路径恒走「不可用」分支，钉住它的哈希只会是
+一个永远绿的假门禁；等 NuGet 包注册了平面解码器再加，届时它才是真的在 ILC 下跑过一次像素转换。
 
 还有一处**门面层无法表达**的事实：`Image.ColorEncoding` 是 codec 的类型，没有「假定 vs 已声明」的区分；
 契约的 `MediaColorInfo` 有。所以 `ImageRegion.cs` 的区域路径仍写 `AssumedSrgb`——它字面就是「假定」，

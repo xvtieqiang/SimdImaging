@@ -89,6 +89,25 @@ public class YuvConversionTests
     }
 
     [Fact]
+    public void UnstatedMatrix_UnderExplicitAuthorisation_AssumesBt601AndRecordsIt()
+    {
+        var (y, cb, cr) = Flat(4, 4, 1, 1, 140, 132);
+        using var assumed = WorkingBuffer.Rent(4, 4, WorkingFormat.Rgba8);
+        using var stated = WorkingBuffer.Rent(4, 4, WorkingFormat.Rgba8);
+
+        var report = YuvConversion.ToRgba(
+            y, cb, cr, Layout(4, 4, matrix: MediaMatrixCoefficients.Unspecified), assumed.View,
+            ConversionPolicy.BestEffort | ConversionPolicy.AllowUnknownColor);
+        YuvConversion.ToRgba(
+            y, cb, cr, Layout(4, 4, matrix: MediaMatrixCoefficients.Smpte170M), stated.View,
+            ConversionPolicy.BestEffort);
+
+        report.Contains(ConversionLossKind.ColorAssumption).ShouldBeTrue();
+        assumed.View.Span.SequenceEqual(stated.View.Span).ShouldBeTrue(
+            "the calibrated assumption must produce exactly the bytes of an explicitly stated BT.601 source");
+    }
+
+    [Fact]
     public void NarrowingToEightBits_IsALossThePolicyMustAuthorise()
     {
         var (y, cb, cr) = Flat(2, 2, 1, 1, 940, 512);
