@@ -555,6 +555,9 @@
   SimdImaging.ImageFrame.Dispose() -> System.Void
   SimdImaging.ImageFrame.Duration : System.TimeSpan? { get; }
   SimdImaging.ImageFrame.Pixels : SimdImaging.Abstractions.WorkingBuffer { get; }
+  SimdImaging.ImageImporter.Describe(Sdcb.SimdCodecs.Abstractions.IDecodedImage decoded) -> SimdImaging.Abstractions.ImageDescriptor
+  SimdImaging.ImageImporter.Import(Sdcb.SimdCodecs.Abstractions.IDecodedImage decoded) -> SimdImaging.ImportedImage
+  SimdImaging.ImageImporter.ToBuffer(Sdcb.SimdCodecs.Abstractions.IDecodedImage decoded, SimdImaging.Abstractions.WorkingFormat format, SimdImaging.Abstractions.IPixelPool? pool) -> SimdImaging.Abstractions.WorkingBuffer
   SimdImaging.ImageOpPipeline`1.AdaptiveThreshold(System.Int32 radius, System.Single offset) -> TSelf
   SimdImaging.ImageOpPipeline`1.BokehBlur(System.Int32 radius) -> TSelf
   SimdImaging.ImageOpPipeline`1.BoxBlur(System.Int32 radius) -> TSelf
@@ -700,6 +703,9 @@
   SimdImaging.ImageTranscode.ToImage(System.Threading.CancellationToken cancellationToken) -> SimdImaging.Image
   SimdImaging.ImageTranscode.ToImageAsync(System.Threading.CancellationToken cancellationToken) -> System.Threading.Tasks.Task<SimdImaging.Image>
   SimdImaging.ImageTranscode.WithOptions(SimdImaging.TranscodeOptions options) -> SimdImaging.ImageTranscode
+  SimdImaging.ImportedImage.Descriptor : SimdImaging.Abstractions.ImageDescriptor { get; }
+  SimdImaging.ImportedImage.Metadata : SimdImaging.Abstractions.MediaMetadata { get; }
+  SimdImaging.ImportedImage.ToBuffer(SimdImaging.Abstractions.WorkingFormat format, SimdImaging.Abstractions.IPixelPool? pool) -> SimdImaging.Abstractions.WorkingBuffer
   SimdImaging.NormalizedWarp.#ctor(System.Object object, System.IntPtr method)
   SimdImaging.NormalizedWarp.BeginInvoke(System.Single u, System.Single v, System.Single& sourceU, System.Single& sourceV, System.AsyncCallback callback, System.Object object) -> System.IAsyncResult
   SimdImaging.NormalizedWarp.EndInvoke(System.Single& sourceU, System.Single& sourceV, System.IAsyncResult result) -> System.Void
@@ -1705,11 +1711,13 @@ class SimdImaging.Abstractions.WorkspaceManager
 class SimdImaging.GainMappedImage
 class SimdImaging.Image
 class SimdImaging.ImageFrame
+class SimdImaging.ImageImporter
 class SimdImaging.ImageOpPipeline`1
 class SimdImaging.ImagePipeline
 class SimdImaging.ImagePipelineExtensions
 class SimdImaging.ImageRegionSource
 class SimdImaging.ImageTranscode
+class SimdImaging.ImportedImage
 class SimdImaging.PlanExplanation
 class SimdImaging.PlanOutputGeometry
 class SimdImaging.PlanRefusals

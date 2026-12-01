@@ -127,16 +127,7 @@ public sealed partial class Image
         using (decoded)
         {
             var format = WorkingFormatExtensions.FromSampleFormat(decoded.SampleFormat);
-            var buffer = WorkingBuffer.Rent(decoded.Width, decoded.Height, format, null);
-            try
-            {
-                CopyDecoded(decoded, buffer.View);
-            }
-            catch
-            {
-                buffer.Dispose();
-                throw;
-            }
+            var buffer = ImageImporter.ToBuffer(decoded, format);
 
             var info = new ImageInfo(decoded.Width, decoded.Height, 4, format.ToSampleFormat())
             {
