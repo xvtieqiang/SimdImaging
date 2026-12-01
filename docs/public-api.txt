@@ -1,19 +1,38 @@
   SimdImaging.Abstractions.AlphaMode.Premultiplied = 1
   SimdImaging.Abstractions.AlphaMode.Straight = 0
+  SimdImaging.Abstractions.AlphaSemantics.None = 0
+  SimdImaging.Abstractions.AlphaSemantics.Premultiplied = 2
+  SimdImaging.Abstractions.AlphaSemantics.Straight = 1
   SimdImaging.Abstractions.ArrayPixelPool.#ctor(System.Buffers.ArrayPool<System.Byte>? pool)
   SimdImaging.Abstractions.ArrayPixelPool.ExactThreshold : System.Int32
   SimdImaging.Abstractions.ArrayPixelPool.MaxPerSize : System.Int32
   SimdImaging.Abstractions.ArrayPixelPool.Rent(System.Int32 length) -> System.Buffers.IMemoryOwner<System.Byte>
   SimdImaging.Abstractions.ArrayPixelPool.Shared : SimdImaging.Abstractions.ArrayPixelPool { get; }
   SimdImaging.Abstractions.ArrayPixelPool.Trim() -> System.Void
+  SimdImaging.Abstractions.BitAlignment.LeastSignificant = 0
+  SimdImaging.Abstractions.BitAlignment.MostSignificant = 1
   SimdImaging.Abstractions.BorderMode.Clamp = 0
   SimdImaging.Abstractions.BorderMode.Constant = 3
   SimdImaging.Abstractions.BorderMode.Mirror = 1
   SimdImaging.Abstractions.BorderMode.Wrap = 2
+  SimdImaging.Abstractions.ColorModel.Gray = 0
+  SimdImaging.Abstractions.ColorModel.Rgb = 1
+  SimdImaging.Abstractions.ColorModel.YCbCr = 2
   SimdImaging.Abstractions.ColorPalette.#ctor(System.ReadOnlySpan<SimdImaging.Abstractions.RgbaColor> colors)
   SimdImaging.Abstractions.ColorPalette.Colors : System.ReadOnlySpan<SimdImaging.Abstractions.RgbaColor> { get; }
   SimdImaging.Abstractions.ColorPalette.Count : System.Int32 { get; }
   SimdImaging.Abstractions.ColorPalette.Item : SimdImaging.Abstractions.RgbaColor { get; }
+  SimdImaging.Abstractions.ColorSignalling.Assumed = 1
+  SimdImaging.Abstractions.ColorSignalling.Signalled = 2
+  SimdImaging.Abstractions.ColorSignalling.Unknown = 0
+  SimdImaging.Abstractions.ComponentOrder.Bgr = 3
+  SimdImaging.Abstractions.ComponentOrder.Bgra = 5
+  SimdImaging.Abstractions.ComponentOrder.CbCr = 6
+  SimdImaging.Abstractions.ComponentOrder.CrCb = 7
+  SimdImaging.Abstractions.ComponentOrder.Gray = 0
+  SimdImaging.Abstractions.ComponentOrder.GrayAlpha = 1
+  SimdImaging.Abstractions.ComponentOrder.Rgb = 2
+  SimdImaging.Abstractions.ComponentOrder.Rgba = 4
   SimdImaging.Abstractions.EdgeMode.Background = 1
   SimdImaging.Abstractions.EdgeMode.Clamp = 0
   SimdImaging.Abstractions.ExecuteOptions.#ctor()
@@ -101,6 +120,34 @@
   SimdImaging.Abstractions.IRowSource.Height : System.Int32 { get; }
   SimdImaging.Abstractions.IRowSource.ReadRows(System.Span<System.Byte> destination, System.Int32 stride, System.Int32 maxRows) -> System.Int32
   SimdImaging.Abstractions.IRowSource.Width : System.Int32 { get; }
+  SimdImaging.Abstractions.ImageDescriptor.#ctor(System.Int32 width, System.Int32 height, SimdImaging.Abstractions.ImageLayout layout, SimdImaging.Abstractions.PixelFormatDescriptor primaryFormat, System.Collections.Generic.IReadOnlyList<SimdImaging.Abstractions.PlaneDescriptor> planes, SimdImaging.Abstractions.MediaColorInfo color)
+  SimdImaging.Abstractions.ImageDescriptor.ChromaSubsampling : System.ValueTuple<System.Int32, System.Int32> { get; }
+  SimdImaging.Abstractions.ImageDescriptor.Color : SimdImaging.Abstractions.MediaColorInfo { get; }
+  SimdImaging.Abstractions.ImageDescriptor.Height : System.Int32 { get; }
+  SimdImaging.Abstractions.ImageDescriptor.IsSubsampled : System.Boolean { get; }
+  SimdImaging.Abstractions.ImageDescriptor.Layout : SimdImaging.Abstractions.ImageLayout { get; }
+  SimdImaging.Abstractions.ImageDescriptor.Planes : System.Collections.Generic.IReadOnlyList<SimdImaging.Abstractions.PlaneDescriptor> { get; }
+  SimdImaging.Abstractions.ImageDescriptor.PrimaryFormat : SimdImaging.Abstractions.PixelFormatDescriptor { get; }
+  SimdImaging.Abstractions.ImageDescriptor.ToString() -> System.String
+  SimdImaging.Abstractions.ImageDescriptor.Width : System.Int32 { get; }
+  SimdImaging.Abstractions.ImageLayout.Packed = 0
+  SimdImaging.Abstractions.ImageLayout.Planar = 1
+  SimdImaging.Abstractions.ImageLayout.SemiPlanar = 2
+  SimdImaging.Abstractions.ImageRect.#ctor(System.Int32 x, System.Int32 y, System.Int32 width, System.Int32 height)
+  SimdImaging.Abstractions.ImageRect.Bottom : System.Int32 { get; }
+  SimdImaging.Abstractions.ImageRect.Equals(SimdImaging.Abstractions.ImageRect other) -> System.Boolean
+  SimdImaging.Abstractions.ImageRect.Equals(System.Object? obj) -> System.Boolean
+  SimdImaging.Abstractions.ImageRect.FitsIn(System.Int32 width, System.Int32 height) -> System.Boolean
+  SimdImaging.Abstractions.ImageRect.GetHashCode() -> System.Int32
+  SimdImaging.Abstractions.ImageRect.Height : System.Int32 { get; }
+  SimdImaging.Abstractions.ImageRect.IsEmpty : System.Boolean { get; }
+  SimdImaging.Abstractions.ImageRect.Right : System.Int32 { get; }
+  SimdImaging.Abstractions.ImageRect.ToString() -> System.String
+  SimdImaging.Abstractions.ImageRect.Width : System.Int32 { get; }
+  SimdImaging.Abstractions.ImageRect.X : System.Int32 { get; }
+  SimdImaging.Abstractions.ImageRect.Y : System.Int32 { get; }
+  SimdImaging.Abstractions.ImageRect.op_Equality(SimdImaging.Abstractions.ImageRect left, SimdImaging.Abstractions.ImageRect right) -> System.Boolean
+  SimdImaging.Abstractions.ImageRect.op_Inequality(SimdImaging.Abstractions.ImageRect left, SimdImaging.Abstractions.ImageRect right) -> System.Boolean
   SimdImaging.Abstractions.LoadOptions.#ctor()
   SimdImaging.Abstractions.LoadOptions.ApplyOrientation : System.Boolean { get; set; }
   SimdImaging.Abstractions.LoadOptions.Default : SimdImaging.Abstractions.LoadOptions { get; }
@@ -116,6 +163,72 @@
   SimdImaging.Abstractions.LoadOptions.ToString() -> System.String
   SimdImaging.Abstractions.LoadOptions.op_Equality(SimdImaging.Abstractions.LoadOptions? left, SimdImaging.Abstractions.LoadOptions? right) -> System.Boolean
   SimdImaging.Abstractions.LoadOptions.op_Inequality(SimdImaging.Abstractions.LoadOptions? left, SimdImaging.Abstractions.LoadOptions? right) -> System.Boolean
+  SimdImaging.Abstractions.MediaChromaLocation.Bottom = 6
+  SimdImaging.Abstractions.MediaChromaLocation.BottomLeft = 5
+  SimdImaging.Abstractions.MediaChromaLocation.Center = 2
+  SimdImaging.Abstractions.MediaChromaLocation.Left = 1
+  SimdImaging.Abstractions.MediaChromaLocation.Top = 4
+  SimdImaging.Abstractions.MediaChromaLocation.TopLeft = 3
+  SimdImaging.Abstractions.MediaChromaLocation.Unspecified = 0
+  SimdImaging.Abstractions.MediaColorInfo.#ctor(SimdImaging.Abstractions.ColorSignalling signalling, SimdImaging.Abstractions.MediaColorPrimaries primaries, SimdImaging.Abstractions.SampleTransferCurve transfer, SimdImaging.Abstractions.MediaMatrixCoefficients matrix, System.Boolean fullRange, SimdImaging.Abstractions.MediaChromaLocation chroma, SimdImaging.Abstractions.MediaFloatSemantics floatSemantics, System.ReadOnlyMemory<System.Byte> icc)
+  SimdImaging.Abstractions.MediaColorInfo.AssumedSrgb : SimdImaging.Abstractions.MediaColorInfo { get; }
+  SimdImaging.Abstractions.MediaColorInfo.Chroma : SimdImaging.Abstractions.MediaChromaLocation { get; }
+  SimdImaging.Abstractions.MediaColorInfo.Equals(SimdImaging.Abstractions.MediaColorInfo other) -> System.Boolean
+  SimdImaging.Abstractions.MediaColorInfo.Equals(System.Object? obj) -> System.Boolean
+  SimdImaging.Abstractions.MediaColorInfo.FloatSemantics : SimdImaging.Abstractions.MediaFloatSemantics { get; }
+  SimdImaging.Abstractions.MediaColorInfo.FullRange : System.Boolean { get; }
+  SimdImaging.Abstractions.MediaColorInfo.GetHashCode() -> System.Int32
+  SimdImaging.Abstractions.MediaColorInfo.HasIcc : System.Boolean { get; }
+  SimdImaging.Abstractions.MediaColorInfo.Icc : System.ReadOnlyMemory<System.Byte> { get; }
+  SimdImaging.Abstractions.MediaColorInfo.IsSignalled : System.Boolean { get; }
+  SimdImaging.Abstractions.MediaColorInfo.IsUnknown : System.Boolean { get; }
+  SimdImaging.Abstractions.MediaColorInfo.Matrix : SimdImaging.Abstractions.MediaMatrixCoefficients { get; }
+  SimdImaging.Abstractions.MediaColorInfo.Primaries : SimdImaging.Abstractions.MediaColorPrimaries { get; }
+  SimdImaging.Abstractions.MediaColorInfo.Signalling : SimdImaging.Abstractions.ColorSignalling { get; }
+  SimdImaging.Abstractions.MediaColorInfo.Srgb : SimdImaging.Abstractions.MediaColorInfo { get; }
+  SimdImaging.Abstractions.MediaColorInfo.ToString() -> System.String
+  SimdImaging.Abstractions.MediaColorInfo.Transfer : SimdImaging.Abstractions.SampleTransferCurve { get; }
+  SimdImaging.Abstractions.MediaColorInfo.Unknown : SimdImaging.Abstractions.MediaColorInfo { get; }
+  SimdImaging.Abstractions.MediaColorInfo.op_Equality(SimdImaging.Abstractions.MediaColorInfo left, SimdImaging.Abstractions.MediaColorInfo right) -> System.Boolean
+  SimdImaging.Abstractions.MediaColorInfo.op_Inequality(SimdImaging.Abstractions.MediaColorInfo left, SimdImaging.Abstractions.MediaColorInfo right) -> System.Boolean
+  SimdImaging.Abstractions.MediaColorPrimaries.Bt2020 = 7
+  SimdImaging.Abstractions.MediaColorPrimaries.Bt470BG = 3
+  SimdImaging.Abstractions.MediaColorPrimaries.Bt470M = 2
+  SimdImaging.Abstractions.MediaColorPrimaries.Bt709 = 1
+  SimdImaging.Abstractions.MediaColorPrimaries.DciP3 = 9
+  SimdImaging.Abstractions.MediaColorPrimaries.DisplayP3 = 10
+  SimdImaging.Abstractions.MediaColorPrimaries.Ebu3213 = 11
+  SimdImaging.Abstractions.MediaColorPrimaries.GenericFilm = 6
+  SimdImaging.Abstractions.MediaColorPrimaries.Smpte170M = 4
+  SimdImaging.Abstractions.MediaColorPrimaries.Smpte240M = 5
+  SimdImaging.Abstractions.MediaColorPrimaries.Smpte428 = 8
+  SimdImaging.Abstractions.MediaColorPrimaries.Unspecified = 0
+  SimdImaging.Abstractions.MediaFloatSemantics.DisplayReferred = 1
+  SimdImaging.Abstractions.MediaFloatSemantics.NotApplicable = 0
+  SimdImaging.Abstractions.MediaFloatSemantics.SceneReferred = 2
+  SimdImaging.Abstractions.MediaMatrixCoefficients.Bt2020Cl = 9
+  SimdImaging.Abstractions.MediaMatrixCoefficients.Bt2020Ncl = 8
+  SimdImaging.Abstractions.MediaMatrixCoefficients.Bt470BG = 4
+  SimdImaging.Abstractions.MediaMatrixCoefficients.Bt709 = 2
+  SimdImaging.Abstractions.MediaMatrixCoefficients.Fcc = 3
+  SimdImaging.Abstractions.MediaMatrixCoefficients.Ictcp = 11
+  SimdImaging.Abstractions.MediaMatrixCoefficients.Identity = 1
+  SimdImaging.Abstractions.MediaMatrixCoefficients.Smpte170M = 5
+  SimdImaging.Abstractions.MediaMatrixCoefficients.Smpte2085 = 10
+  SimdImaging.Abstractions.MediaMatrixCoefficients.Smpte240M = 6
+  SimdImaging.Abstractions.MediaMatrixCoefficients.Unspecified = 0
+  SimdImaging.Abstractions.MediaMatrixCoefficients.YCgCo = 7
+  SimdImaging.Abstractions.MediaMetadata.#ctor(System.ReadOnlyMemory<System.Byte> exif, System.ReadOnlyMemory<System.Byte> xmp)
+  SimdImaging.Abstractions.MediaMetadata.Empty : SimdImaging.Abstractions.MediaMetadata { get; }
+  SimdImaging.Abstractions.MediaMetadata.Equals(SimdImaging.Abstractions.MediaMetadata other) -> System.Boolean
+  SimdImaging.Abstractions.MediaMetadata.Equals(System.Object? obj) -> System.Boolean
+  SimdImaging.Abstractions.MediaMetadata.Exif : System.ReadOnlyMemory<System.Byte> { get; }
+  SimdImaging.Abstractions.MediaMetadata.GetHashCode() -> System.Int32
+  SimdImaging.Abstractions.MediaMetadata.IsEmpty : System.Boolean { get; }
+  SimdImaging.Abstractions.MediaMetadata.ToString() -> System.String
+  SimdImaging.Abstractions.MediaMetadata.Xmp : System.ReadOnlyMemory<System.Byte> { get; }
+  SimdImaging.Abstractions.MediaMetadata.op_Equality(SimdImaging.Abstractions.MediaMetadata left, SimdImaging.Abstractions.MediaMetadata right) -> System.Boolean
+  SimdImaging.Abstractions.MediaMetadata.op_Inequality(SimdImaging.Abstractions.MediaMetadata left, SimdImaging.Abstractions.MediaMetadata right) -> System.Boolean
   SimdImaging.Abstractions.MemoryEstimate.#ctor(System.Int64 InputBytes, System.Int64 OutputBytes, System.Int64 PlanScratchBytes, System.Int64 PerWorkerBytes, System.Int32 Workers, System.Int64 PeakBytes)
   SimdImaging.Abstractions.MemoryEstimate.BufferBytes : System.Int64 { get; }
   SimdImaging.Abstractions.MemoryEstimate.Deconstruct(System.Int64& InputBytes, System.Int64& OutputBytes, System.Int64& PlanScratchBytes, System.Int64& PerWorkerBytes, System.Int32& Workers, System.Int64& PeakBytes) -> System.Void
@@ -156,6 +269,56 @@
   SimdImaging.Abstractions.OutputStrategy.Buffered = 0
   SimdImaging.Abstractions.OutputStrategy.Direct = 3
   SimdImaging.Abstractions.OutputStrategy.Region = 2
+  SimdImaging.Abstractions.PixelAccess.Read = 0
+  SimdImaging.Abstractions.PixelAccess.Write = 1
+  SimdImaging.Abstractions.PixelFormatDescriptor.#ctor(SimdImaging.Abstractions.ColorModel model, SimdImaging.Abstractions.ComponentOrder order, SimdImaging.Abstractions.SampleType sample, System.Int32 containerBits, System.Int32 validBits, SimdImaging.Abstractions.BitAlignment alignment, SimdImaging.Abstractions.AlphaSemantics alpha)
+  SimdImaging.Abstractions.PixelFormatDescriptor.Alignment : SimdImaging.Abstractions.BitAlignment { get; }
+  SimdImaging.Abstractions.PixelFormatDescriptor.Alpha : SimdImaging.Abstractions.AlphaSemantics { get; }
+  SimdImaging.Abstractions.PixelFormatDescriptor.BytesPerComponent : System.Int32 { get; }
+  SimdImaging.Abstractions.PixelFormatDescriptor.BytesPerPixel : System.Int32 { get; }
+  SimdImaging.Abstractions.PixelFormatDescriptor.Components : System.Int32 { get; }
+  SimdImaging.Abstractions.PixelFormatDescriptor.ContainerBits : System.Int32 { get; }
+  SimdImaging.Abstractions.PixelFormatDescriptor.Equals(SimdImaging.Abstractions.PixelFormatDescriptor other) -> System.Boolean
+  SimdImaging.Abstractions.PixelFormatDescriptor.Equals(System.Object? obj) -> System.Boolean
+  SimdImaging.Abstractions.PixelFormatDescriptor.GetHashCode() -> System.Int32
+  SimdImaging.Abstractions.PixelFormatDescriptor.Gray16 : SimdImaging.Abstractions.PixelFormatDescriptor { get; }
+  SimdImaging.Abstractions.PixelFormatDescriptor.Gray8 : SimdImaging.Abstractions.PixelFormatDescriptor { get; }
+  SimdImaging.Abstractions.PixelFormatDescriptor.IsNarrowOrFloat : System.Boolean { get; }
+  SimdImaging.Abstractions.PixelFormatDescriptor.Model : SimdImaging.Abstractions.ColorModel { get; }
+  SimdImaging.Abstractions.PixelFormatDescriptor.Order : SimdImaging.Abstractions.ComponentOrder { get; }
+  SimdImaging.Abstractions.PixelFormatDescriptor.Rgba16 : SimdImaging.Abstractions.PixelFormatDescriptor { get; }
+  SimdImaging.Abstractions.PixelFormatDescriptor.Rgba32F : SimdImaging.Abstractions.PixelFormatDescriptor { get; }
+  SimdImaging.Abstractions.PixelFormatDescriptor.Rgba8 : SimdImaging.Abstractions.PixelFormatDescriptor { get; }
+  SimdImaging.Abstractions.PixelFormatDescriptor.Sample : SimdImaging.Abstractions.SampleType { get; }
+  SimdImaging.Abstractions.PixelFormatDescriptor.ToString() -> System.String
+  SimdImaging.Abstractions.PixelFormatDescriptor.ValidBits : System.Int32 { get; }
+  SimdImaging.Abstractions.PixelFormatDescriptor.Validate() -> System.Void
+  SimdImaging.Abstractions.PixelFormatDescriptor.YCbCr(System.Int32 validBits) -> SimdImaging.Abstractions.PixelFormatDescriptor
+  SimdImaging.Abstractions.PixelFormatDescriptor.op_Equality(SimdImaging.Abstractions.PixelFormatDescriptor left, SimdImaging.Abstractions.PixelFormatDescriptor right) -> System.Boolean
+  SimdImaging.Abstractions.PixelFormatDescriptor.op_Inequality(SimdImaging.Abstractions.PixelFormatDescriptor left, SimdImaging.Abstractions.PixelFormatDescriptor right) -> System.Boolean
+  SimdImaging.Abstractions.PixelLease.Access : SimdImaging.Abstractions.PixelAccess { get; }
+  SimdImaging.Abstractions.PixelLease.Borrow(System.Memory<System.Byte> memory, System.Object? keepAlive) -> SimdImaging.Abstractions.PixelLease
+  SimdImaging.Abstractions.PixelLease.Borrow(System.ReadOnlyMemory<System.Byte> memory, System.Object? keepAlive) -> SimdImaging.Abstractions.PixelLease
+  SimdImaging.Abstractions.PixelLease.Dispose() -> System.Void
+  SimdImaging.Abstractions.PixelLease.IsValid : System.Boolean { get; }
+  SimdImaging.Abstractions.PixelLease.Length : System.Int64 { get; }
+  SimdImaging.Abstractions.PixelLease.Memory : System.ReadOnlyMemory<System.Byte> { get; }
+  SimdImaging.Abstractions.PixelLease.Own(System.Buffers.IMemoryOwner<System.Byte> owner, SimdImaging.Abstractions.PixelAccess access) -> SimdImaging.Abstractions.PixelLease
+  SimdImaging.Abstractions.PixelLease.Ownership : SimdImaging.Abstractions.PixelOwnership { get; }
+  SimdImaging.Abstractions.PixelLease.ToString() -> System.String
+  SimdImaging.Abstractions.PixelLease.WritableMemory : System.Memory<System.Byte> { get; }
+  SimdImaging.Abstractions.PixelOwnership.Borrowed = 0
+  SimdImaging.Abstractions.PixelOwnership.Owned = 1
+  SimdImaging.Abstractions.PixelPlane.#ctor(SimdImaging.Abstractions.PixelLease lease, SimdImaging.Abstractions.PlaneDescriptor descriptor)
+  SimdImaging.Abstractions.PixelPlane.Descriptor : SimdImaging.Abstractions.PlaneDescriptor { get; }
+  SimdImaging.Abstractions.PixelPlane.Height : System.Int32 { get; }
+  SimdImaging.Abstractions.PixelPlane.IsValid : System.Boolean { get; }
+  SimdImaging.Abstractions.PixelPlane.RequiredLength : System.Int64 { get; }
+  SimdImaging.Abstractions.PixelPlane.Role : SimdImaging.Abstractions.PlaneRole { get; }
+  SimdImaging.Abstractions.PixelPlane.Row(System.Int32 y) -> System.ReadOnlySpan<System.Byte>
+  SimdImaging.Abstractions.PixelPlane.ToString() -> System.String
+  SimdImaging.Abstractions.PixelPlane.Width : System.Int32 { get; }
+  SimdImaging.Abstractions.PixelPlane.WritableRow(System.Int32 y) -> System.Span<System.Byte>
   SimdImaging.Abstractions.PixelPoint.#ctor(System.Int32 X, System.Int32 Y)
   SimdImaging.Abstractions.PixelPoint.Deconstruct(System.Int32& X, System.Int32& Y) -> System.Void
   SimdImaging.Abstractions.PixelPoint.Equals(SimdImaging.Abstractions.PixelPoint other) -> System.Boolean
@@ -166,6 +329,14 @@
   SimdImaging.Abstractions.PixelPoint.Y : System.Int32 { get; set; }
   SimdImaging.Abstractions.PixelPoint.op_Equality(SimdImaging.Abstractions.PixelPoint left, SimdImaging.Abstractions.PixelPoint right) -> System.Boolean
   SimdImaging.Abstractions.PixelPoint.op_Inequality(SimdImaging.Abstractions.PixelPoint left, SimdImaging.Abstractions.PixelPoint right) -> System.Boolean
+  SimdImaging.Abstractions.PixelSurface.Create(SimdImaging.Abstractions.ImageDescriptor descriptor, SimdImaging.Abstractions.PixelLease lease, SimdImaging.Abstractions.MediaMetadata metadata) -> SimdImaging.Abstractions.PixelSurface
+  SimdImaging.Abstractions.PixelSurface.Descriptor : SimdImaging.Abstractions.ImageDescriptor { get; }
+  SimdImaging.Abstractions.PixelSurface.Dispose() -> System.Void
+  SimdImaging.Abstractions.PixelSurface.IsValid : System.Boolean { get; }
+  SimdImaging.Abstractions.PixelSurface.Length : System.Int64 { get; }
+  SimdImaging.Abstractions.PixelSurface.Metadata : SimdImaging.Abstractions.MediaMetadata { get; }
+  SimdImaging.Abstractions.PixelSurface.Planes : System.Collections.Generic.IReadOnlyList<SimdImaging.Abstractions.PixelPlane> { get; }
+  SimdImaging.Abstractions.PixelSurface.ToString() -> System.String
   SimdImaging.Abstractions.PixelView.#ctor(System.Memory<System.Byte> memory, System.Int32 offset, System.Int32 width, System.Int32 height, System.Int32 stride, SimdImaging.Abstractions.WorkingFormat format)
   SimdImaging.Abstractions.PixelView.Format : SimdImaging.Abstractions.WorkingFormat { get; }
   SimdImaging.Abstractions.PixelView.Height : System.Int32 { get; }
@@ -176,6 +347,30 @@
   SimdImaging.Abstractions.PixelView.Span : System.Span<System.Byte> { get; }
   SimdImaging.Abstractions.PixelView.Stride : System.Int32 { get; }
   SimdImaging.Abstractions.PixelView.Width : System.Int32 { get; }
+  SimdImaging.Abstractions.PlaneDescriptor.#ctor(SimdImaging.Abstractions.PlaneRole role, SimdImaging.Abstractions.PixelFormatDescriptor format, System.Int32 width, System.Int32 height, System.Int64 offset, System.Int32 rowStride, System.Int32 pixelStride, System.Int32 subsamplingX, System.Int32 subsamplingY)
+  SimdImaging.Abstractions.PlaneDescriptor.Equals(SimdImaging.Abstractions.PlaneDescriptor other) -> System.Boolean
+  SimdImaging.Abstractions.PlaneDescriptor.Equals(System.Object? obj) -> System.Boolean
+  SimdImaging.Abstractions.PlaneDescriptor.Format : SimdImaging.Abstractions.PixelFormatDescriptor { get; }
+  SimdImaging.Abstractions.PlaneDescriptor.GetHashCode() -> System.Int32
+  SimdImaging.Abstractions.PlaneDescriptor.Height : System.Int32 { get; }
+  SimdImaging.Abstractions.PlaneDescriptor.IsFullResolution : System.Boolean { get; }
+  SimdImaging.Abstractions.PlaneDescriptor.Offset : System.Int64 { get; }
+  SimdImaging.Abstractions.PlaneDescriptor.PixelStride : System.Int32 { get; }
+  SimdImaging.Abstractions.PlaneDescriptor.RequiredLength : System.Int64 { get; }
+  SimdImaging.Abstractions.PlaneDescriptor.Role : SimdImaging.Abstractions.PlaneRole { get; }
+  SimdImaging.Abstractions.PlaneDescriptor.RowBytes : System.Int64 { get; }
+  SimdImaging.Abstractions.PlaneDescriptor.RowStride : System.Int32 { get; }
+  SimdImaging.Abstractions.PlaneDescriptor.SubsamplingX : System.Int32 { get; }
+  SimdImaging.Abstractions.PlaneDescriptor.SubsamplingY : System.Int32 { get; }
+  SimdImaging.Abstractions.PlaneDescriptor.ToString() -> System.String
+  SimdImaging.Abstractions.PlaneDescriptor.Width : System.Int32 { get; }
+  SimdImaging.Abstractions.PlaneDescriptor.op_Equality(SimdImaging.Abstractions.PlaneDescriptor left, SimdImaging.Abstractions.PlaneDescriptor right) -> System.Boolean
+  SimdImaging.Abstractions.PlaneDescriptor.op_Inequality(SimdImaging.Abstractions.PlaneDescriptor left, SimdImaging.Abstractions.PlaneDescriptor right) -> System.Boolean
+  SimdImaging.Abstractions.PlaneRole.Alpha = 4
+  SimdImaging.Abstractions.PlaneRole.ChromaCb = 2
+  SimdImaging.Abstractions.PlaneRole.ChromaCr = 3
+  SimdImaging.Abstractions.PlaneRole.Color = 0
+  SimdImaging.Abstractions.PlaneRole.Luma = 1
   SimdImaging.Abstractions.RgbaColor.#ctor(System.Byte R, System.Byte G, System.Byte B, System.Byte A)
   SimdImaging.Abstractions.RgbaColor.A : System.Byte { get; set; }
   SimdImaging.Abstractions.RgbaColor.B : System.Byte { get; set; }
@@ -214,6 +409,11 @@
   SimdImaging.Abstractions.SampleTransferCurve.Pq = 4
   SimdImaging.Abstractions.SampleTransferCurve.Rec709 = 3
   SimdImaging.Abstractions.SampleTransferCurve.Srgb = 0
+  SimdImaging.Abstractions.SampleType.Float16 = 3
+  SimdImaging.Abstractions.SampleType.Float32 = 4
+  SimdImaging.Abstractions.SampleType.UInt16 = 1
+  SimdImaging.Abstractions.SampleType.UInt32 = 2
+  SimdImaging.Abstractions.SampleType.UInt8 = 0
   SimdImaging.Abstractions.SaveOptions.#ctor()
   SimdImaging.Abstractions.SaveOptions.Default : SimdImaging.Abstractions.SaveOptions { get; }
   SimdImaging.Abstractions.SaveOptions.Equals(SimdImaging.Abstractions.SaveOptions? other) -> System.Boolean
@@ -1494,7 +1694,10 @@ class SimdImaging.Abstractions.ArrayPixelPool
 class SimdImaging.Abstractions.ColorPalette
 class SimdImaging.Abstractions.ExecuteOptions
 class SimdImaging.Abstractions.ExecutionReport
+class SimdImaging.Abstractions.ImageDescriptor
 class SimdImaging.Abstractions.LoadOptions
+class SimdImaging.Abstractions.PixelLease
+class SimdImaging.Abstractions.PixelSurface
 class SimdImaging.Abstractions.SaveOptions
 class SimdImaging.Abstractions.WorkingBuffer
 class SimdImaging.Abstractions.WorkingFormatExtensions
@@ -1576,18 +1779,32 @@ delegate SimdImaging.Processing.OpKernel2
 delegate SimdImaging.Processing.PlanObserver
 delegate SimdImaging.Processing.PointOps.RowTransform
 enum SimdImaging.Abstractions.AlphaMode
+enum SimdImaging.Abstractions.AlphaSemantics
+enum SimdImaging.Abstractions.BitAlignment
 enum SimdImaging.Abstractions.BorderMode
+enum SimdImaging.Abstractions.ColorModel
+enum SimdImaging.Abstractions.ColorSignalling
+enum SimdImaging.Abstractions.ComponentOrder
 enum SimdImaging.Abstractions.EdgeMode
 enum SimdImaging.Abstractions.ExecutionFallbackReason
 enum SimdImaging.Abstractions.ExecutionMode
 enum SimdImaging.Abstractions.ExecutionPolicy
+enum SimdImaging.Abstractions.ImageLayout
+enum SimdImaging.Abstractions.MediaChromaLocation
+enum SimdImaging.Abstractions.MediaColorPrimaries
+enum SimdImaging.Abstractions.MediaFloatSemantics
+enum SimdImaging.Abstractions.MediaMatrixCoefficients
 enum SimdImaging.Abstractions.Morphology
 enum SimdImaging.Abstractions.OpCategory
 enum SimdImaging.Abstractions.OutOfGamutPolicy
 enum SimdImaging.Abstractions.OutputStrategy
+enum SimdImaging.Abstractions.PixelAccess
+enum SimdImaging.Abstractions.PixelOwnership
+enum SimdImaging.Abstractions.PlaneRole
 enum SimdImaging.Abstractions.SampleAaMode
 enum SimdImaging.Abstractions.SampleDomain
 enum SimdImaging.Abstractions.SampleTransferCurve
+enum SimdImaging.Abstractions.SampleType
 enum SimdImaging.Abstractions.SeamAxis
 enum SimdImaging.Abstractions.WorkingFormat
 enum SimdImaging.Abstractions.WorkingFormatMask
@@ -1634,9 +1851,15 @@ interface SimdImaging.Abstractions.IRegionSource
 interface SimdImaging.Abstractions.IRowSink
 interface SimdImaging.Abstractions.IRowSource
 struct SimdImaging.Abstractions.GainMapParameters
+struct SimdImaging.Abstractions.ImageRect
+struct SimdImaging.Abstractions.MediaColorInfo
+struct SimdImaging.Abstractions.MediaMetadata
 struct SimdImaging.Abstractions.MemoryEstimate
+struct SimdImaging.Abstractions.PixelFormatDescriptor
+struct SimdImaging.Abstractions.PixelPlane
 struct SimdImaging.Abstractions.PixelPoint
 struct SimdImaging.Abstractions.PixelView
+struct SimdImaging.Abstractions.PlaneDescriptor
 struct SimdImaging.Abstractions.RgbaColor
 struct SimdImaging.Abstractions.SampleOptions
 struct SimdImaging.PlanSourceRegion
