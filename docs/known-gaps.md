@@ -423,37 +423,228 @@ gather（LL、ICC CLUT）。它们不是"没来得及写"，是**按现有契约
 
 | 事实 | 证据 | 后果 |
 |---|---|---|
-| **NuGet 2.1.0 没有注册的平面解码器** | 该包里 `ImageCodecs.TryReadPlanarInfo` 对 JPEG 与 PNG 都返回 `false` | 仓库默认依赖下 `ImageImporter.TryImportPlanar` 返回 `false`（文档化回退到 `ToBuffer(IDecodedImage, ...)`）；`PlanarImportTests` 用 `Assert.Skip` 写明原因，不伪造通过 |
-| **codec main 有 AVIF 平面解码器** | main 分支注册 `AvifImageDecoder`，`TryReadPlanarInfo` 对 5 张 AVIF 返回 `true`；程序集版本仍是 2.1.0.0 | 平面路径已用真实文件验证，见下表。**仓库依赖不变**——本地构建只在仓库外的探针里用直接引用加载 |
-| **没有注册的 AVIF 编码器**（NuGet 与 main 都是） | `Image.Encode(..., ImageFormat.Avif)` 抛 `No registered encoder writes Avif` | P3「AVIF 真实验证」无法在进程内自造夹具；测试用的是 AOMediaCodec 的公开样本，按仓库规则不入库 |
+| **NuGet 2.1.0 没有注册的平面解码器** | 该包里 `ImageCodecs.TryReadPlanarInfo` 对 JPEG 与 PNG 都返回 `false` | 仓库默认依赖下 `ImageImporter.TryImportPlanar` 返回 `false`（文档化回退到 `ToBuffer(DecodedImage, ...)`）；`PlanarImportTests` 用 `Assert.Skip` 写明原因，不伪造通过 |
+| **codec main 有 AVIF 平面解码器** | main 分支注册 `AvifImageDecoder`，`TryReadPlanarInfo` 对语料里 8 张 AVIF 返回 `true`（另 4 张因变换/单色返回 `false`）；程序集版本仍是 2.1.0.0 | 平面路径已用真实文件验证，见下表。**仓库依赖不变**：`-p:CodecSource=local-main` 让 `Directory.Build.props` 直接 `Reference` 本地构建的 DLL，默认仍是 `PackageReference` |
+| **没有注册的 AVIF 编码器**（NuGet 与 main 都是） | `Image.Encode(..., ContainerFormat.Avif)` 抛 `No registered encoder writes Avif` | P3「AVIF 真实验证」无法在进程内自造夹具；测试用的是 AOMediaCodec 的公开样本，按仓库规则不入库 |
+| **codec 不暴露 HDR 静态元数据** | `Sdcb.SimdCodecs.Abstractions` 2.1.0 的 `ColorEncoding` 只有 primaries / transfer / matrix / range，没有 ST 2086 主控显示或 CTA-861.3 内容光级 | `MediaColorInfo.Hdr` 契约已就位（`HdrMetadata` 有单元测试），但门面暂时无法从 codec 填充；在 codec 提供这些字段前保持 null，不伪造 |
 
-### 用 codec main 做的真实 AVIF 验证（2026-12-02）
+### P4：原生平面按 stride 就地转换（2026-12-02）
 
-在仓库外建了一个直接引用本地 codec main 与已构建 SimdImaging 的探针（`E:/AiWork/_probe/PlanarHarness`），
-跑 AOMediaCodec `av1-avif` 的公开样本。9 张里 5 张提供平面数据；**5 张全部与 codec 自身 RGBA 解码逐字节相同**
-（每张取 800 个采样点，RGB 三通道 mean 与 max 都是 0.00/255）：
+P4 的「更丰富的外部缓冲区操作」这一项，落在一个真实缺口上：解码器的平面通常是**带对齐 padding 的**
+（行 stride 大于行宽），而 `PixelPlane.Span` 对跨步行会明确抛异常。此前 `ImageImporter.ToBuffer(PixelSurface, …)`
+只能读紧凑平面，跨步平面在入口就被拒绝。
 
-| 样本 | 几何 | 采样/范围 | 矩阵 | 差异 |
-|---|---|---|---|---|
-| `Mexico_YUV444` | 960×540 | 4:4:4 / full | 未声明 | 0.00 / 0.00 |
-| `kids_720p` | 1280×720 | 4:2:0 / full | 未声明 | 0.00 / 0.00 |
-| `bbb_4k` | 3840×2160 | 4:2:0 / full | 未声明 | 0.00 / 0.00 |
-| `reduced_still_picture_header` | 1280×720 | 4:2:0 / limited | BT.709 | 0.00 / 0.00 |
-| `still_picture` | 1280×720 | 4:2:0 / limited | BT.709 | 0.00 / 0.00 |
+现在 `YuvLayout` 带 `LumaRowStride` / `ChromaRowStride`（以样本计），`YuvConversion.ToRgba` 按它们逐行定位；
+`PixelSurface.Bytes` 给出整块租约，平面在自己的 offset 上被直接读。16-bit 平面零拷贝；8-bit 平面仍需加宽到
+16-bit 样本（一次帧级拷贝，是样本类型要求，不是 stride 造成的）。
+
+证据：
+
+| 项 | 结果 |
+|---|---|
+| 逐字节等价 | `StridedPlanes_ProduceTheSameBytesAsTightPlanes` 覆盖 4:4:4 / 4:2:0 × 8-bit / 10-bit × limited/full，padding 填哨兵值，输出与紧凑布局完全相同，损失报告相同 |
+| 端到端 | `PaddedSurface_ConvertsInPlaceToTheSameBytesAsATightOne`：带 padding 的 `PixelSurface` 经 `ImageImporter.ToBuffer` 与紧凑平面逐字节相同 |
+| 边界 | stride 小于行宽被拒；`(height-1)*stride + width` 少一个样本被拒；16-bit 奇数 stride 被拒 |
+| 4K 10-bit 4:2:0 实测（三次） | 就地 264.8 / 276.9 / 278.5 ms；复制成紧凑再转换 276.3 / 291.7 / 298.7 ms；少 23 MiB 临时内存，转换本身分配 560 B（`ConversionReport`） |
+
+诚实说明：时间差只有 4–7%，在噪声量级内，**不能声称"就地更快"**。真正的收益是两件事——跨步平面从"入口拒绝"
+变成"可用"，以及不再需要一块 23 MiB 的紧凑副本。
+
+### 表面导入边界的三条拒绝（2026-12-02）
+
+`Image.FromSurface` 让外部帧第一次能进算子（此前 `PixelSurface` 只能到 `WorkingBuffer`），但它只承诺读得懂的布局。
+以下三种在入口抛 `NotSupportedException`，而不是产出一张看起来正常的错图：
+
+| 拒绝 | 原因 | 现状 |
+|---|---|---|
+| 预乘 alpha 的 packed 表面 | 工作核心是 straight alpha；在入口做除法要自己发明一条舍入规则，alpha=0 处还无定义 | 调用方在源头反预乘，或用既有的 `Unpremultiply` 作用于已导入的图 |
+| planar 平面声明 `PixelStride != 样本字节数` | `YuvConversion` 按样本逐个索引，加宽的像素步长它没有语义 | 解码器的 padding 在行上而不是像素上，没有真实来源这样做；出现时按实测再加 |
+| float 目标（`Rgba32F`） | 这一层没有 tone 策略，与 `WorkingBuffer.TryCopyTo` 拒绝 Rgba32F 是同一条理由 | 需要 HDR 工作流时先导入 `Rgba16`，再用既有的 `Linearize` |
+
+8 位 planar（I420）**是**支持的：展宽到 16 位样本后走同一条 `YuvConversion`，展宽缓冲从 `IPixelPool` 租用
+（4K 一帧 1 KiB / 111.9 ms，见 `measurements.md`）。导入后的 `Image.NativeFormat` 报告的是**产出的**工作格式，
+不是表面的：10-bit 表面导入 `Rgba16` 之后是满量程 16 位数据，报 10 会让后续 16→8 的降位按错误深度重缩放。
+
+### P0 的第三种布局：semi-planar（2026-12-02）
+
+`ImageLayout.SemiPlanar` 之前只在描述符校验里存在，转换边界遇到它就抛 `NotSupportedException`——P0
+验收的「Packed / Planar / Semi-planar」因此缺一项。现在 NV12 / NV21 / P010 走同一条 `YuvConversion`：
+`YuvLayout` 用 `ChromaComponentStride=2` 与 `CbOffset` / `CrOffset` 定位交错对，8-bit 展宽从池里租，
+16-bit 直接读租约；planar 的三个新参数取默认值，字节结果一字未变（20 个原 YUV 测试全绿）。
+
+| 证据 | 结果 |
+|---|---|
+| `NV12AndNV21_MatchTheSameSamplesAsThreePlanes` | 同一组 luma / Cb / Cr 在 semi-planar 与 planar 下逐字节相同，损失报告相同 |
+| `P010_TenBitInterleaved_MatchesTheSameSamplesAsThreePlanes` | 10-bit 交错样本同上 |
+| `PaddedPlanes_AreAddressedAtTheirOwnStrides` | 两套 stride 各自带哨兵 padding，输出仍与平面等价物相同 |
+| `AotSmoke` 的 `import.semiplanar` | 哈希与 `import.planar` 相同（`3799D079B633E2E8`），ILC 下也等价 |
+| 4K 基准 | NV12 111.5–121.5 ms，同机 I420 116.5–124.0 ms，差在噪声内；交错没有额外拷贝 |
+
+拒绝而非猜测：交错 chroma 的 `PixelStride` 不是两个样本时报错；奇字节 stride 的 16-bit 平面报错；
+带 alpha 平面的 semi-planar / planar 表面在入口被拒绝——静默丢掉 alpha 会把透明帧变成不透明帧，这是比拒绝更糟的结果。
+
+### 表面导出：写什么、拒绝什么（2026-12-03）
+
+`Image.CopyTo(PixelSurface, …)` 是 `FromSurface` 的出口孪生，只承诺写它写得确定的布局。
+
+**写的**（三条路径，都按表面自己声明的 offset / stride / 深度）：
+
+| 目标 | 规则 | 证据 |
+|---|---|---|
+| packed 整数（Gray / Bgr / Rgb / Rgba / Bgra） | `WorkingBuffer.TryCopyTo` 的唯一一套行映射；16→8 取高字节 | `Rgba8_RoundTripsThroughTheWritersSurface` |
+| 窄有效位（10 / 12-in-16） | LSB 对齐按 `(v × maxOut + maxIn/2) / maxIn` 重标定；MSB 对齐保留高位 `v & ~((1<<drop)-1)` | `TenBitDestination_MapsTheFullRangeValueIntoItsValidBits`（两种对齐的解析值）、`NarrowDepthTests` |
+| planar / semi-planar YCbCr | `YuvConversion.FromRgba` 用与导入**同一套** H.273 矩阵、range 与色度几何；色度在每个子采样块内先平均再量化（最近邻会走样） | `YuvExportTests`（4:4:4 / 4:2:0 / 16-bit / NV12-NV21 往返，容差 2 / 12） |
+
+窄位深不是「近似」：`Narrow` 是双射的（`IsLossless` 为真），所以 10-bit 表面写 8-bit 工作图再读回来，值仍在
+同一个格点上。多帧图按 `frameIndex` 写指定帧，越界抛 `ArgumentOutOfRangeException`。
+
+**拒绝的**：
+
+| 拒绝 | 原因 |
+|---|---|
+| 只读租约 | `PixelLease` 创建时就没有可写视图；在第一个像素写入前抛 `InvalidOperationException` |
+| 预乘 alpha | 工作核心是 straight alpha；写进一个声称预乘的表面会把语义改掉 |
+| 加宽 pixel stride / 尺寸不符 | 行写入器按紧密分量写，跨像素 padding 没有定义 |
+| planar / semi-planar **带 alpha 平面** | 工作核心没有 YCbCr alpha，写三平面进四平面表面等于静默丢弃 alpha（`PlanarDestinationWithAnAlphaPlane_IsRefusedRatherThanDropped`） |
+| 有子采样的 YUV 目标但未授权 | 色度重采样是损失，要 `ConversionPolicy.AllowChromaResample` |
+
+### 10/12-bit 有效位对齐的验收证据（2026-12-02）
+
+路线图 §11 点名的「10-bit / 12-bit 有效位对齐」现在有双向证据，不只是位深字段的存在性测试：
+
+| 路径 | 证据 | 数值 |
+|---|---|---|
+| packed 12-in-16 → Rgba8 | `TwelveBitInSixteen_IsRescaledByItsValidBits`（LSB / MSB 两种对齐） | 2048/4095 × 255 = 128；若按高字节截断会得到 8 |
+| packed 12-in-16 → Rgba16 | 同一 theory 的第三条 | 2048 → 32776（= 2048×65535/4095 取整），不是 32768（那是按 4096 归一化） |
+| planar 12-bit | `TwelveBitLimitedRange_UsesTheFourBitHeadroom`（full / limited 各一次） | limited 白 = 235<<4 = 3760，黑 = 16<<4 = 256；用 8-bit 常数会把白当成 235/4095 |
+| planar 跨步 12-bit | `StridedPlanes_ProduceTheSameBytesAsTightPlanes` 新增两组 12-bit | 带哨兵 padding 的 padded 平面与紧凑平面逐字节相同 |
+
+这几条把「有效位不是容器位」固定成可测的算术：MSB 对齐先右移 `ContainerBits-ValidBits`，再按
+`(value × maxOut + maxIn/2) / maxIn` 重缩放；16→8 的满量程样本仍单独走取高字节，两条规则不混用。
+10-bit 的对应测试在同一批里（`TenBitInSixteen_IsRescaledNotTruncated`），两条位深共用一套 `Plan`，
+不存在「10-bit 对、12-bit 错」的第二套分支。
+
+### 用 codec main 做的真实 AVIF 验证（2026-12-02 起，2026-12-03 扩到 8 张）
+
+codec 源是可切换的：`-p:CodecSource=local-main` 让 `Directory.Build.props` 直接 `Reference` 本地 codec main
+构建出的 DLL（不进仓库、不改默认 `PackageReference`），`SIMDIMAGING_AVIF_CORPUS` 指向语料目录后
+`RealAvifPlanarTests` 逐张校验 SHA-256。默认 clone 没有平面解码器，两条测试都 skip，门禁不受影响。
+
+**比对口径是整图逐像素、RGB 三通道**（不再是 800 个采样点），语料从 5 张扩到 7 张能走平面的文件：
+
+| 样本 | 几何 | 采样 / 范围 | 位深 | 矩阵 | max 差 |
+|---|---|---|---|---|---|
+| `Mexico_YUV444` | 960×540 | 4:4:4 / full | 8 | 未声明 | 1.00/255 |
+| `kids_720p` | 1280×720 | 4:2:0 / full | 8 | 未声明 | 0.00 |
+| `bbb_4k` | 3840×2160 | 4:2:0 / full | 8 | 未声明 | 1.00 |
+| `reduced_still_picture_header` | 1280×720 | 4:2:0 / limited | 8 | BT.709 | 1.00 |
+| `still_picture` | 1280×720 | 4:2:0 / limited | 8 | BT.709 | 1.00 |
+| `fox.profile2.12bpc.yuv420` | 1204×800 | 4:2:0 / limited | 12 | SMPTE 170M | 0.004 |
+| `hdr_cosmos01000_cicp9-16-9` | 2048×858 | 4:2:0 / limited | 10 | **BT.2020 NCL** | 0.004 |
+
+8-bit 输出里的 1.00/255 是 `Round` 的平局（整图只有几十个像素），不是系统性偏差；16-bit 输出的两张都在
+0.004/255 以内。**这就是整图口径的价值**：800 个采样点曾经漏掉了一个真实的系数错误。
 
 这条结果同时标定了**未声明矩阵**：BT.601 假设得到逐字节一致，BT.709 的 mean 误差是 2.5/255。
 所以 `AllowUnknownColor` 授权后采用 BT.601，并把假设记进 `ConversionReport.ColorAssumption`；
 **不授权则拒绝**，不悄悄套一个矩阵。这是实测标定，不是「SD 用 601、HD 用 709」的惯例——4K 样本同样支持 601。
 
-样本来自 `AOMediaCodec/av1-avif` 的 `testFiles/Microsoft`，只放在仓库外并记录了 SHA-256；许可证不是 CC0，
-按 `AGENTS.md` 的测试图规则不入库。因此这是**一次性的架构验证**，不是日常门禁。
+#### 语料查出的缺陷：BT.2020 NCL 被套上了 BT.709 的系数（2026-12-03）
 
-**AotSmoke 仍不新增 `import.planar` 哈希**：默认依赖下这条路径恒走「不可用」分支，钉住它的哈希只会是
-一个永远绿的假门禁；等 NuGet 包注册了平面解码器再加，届时它才是真的在 ILC 下跑过一次像素转换。
+`YuvConversion.Coefficients` 曾把 `Bt2020Ncl` 和 `Bt709` 归进同一个分支 `(0.2126, 0.0722)`。H.273 表 4 里
+9 号矩阵（BT.2020 non-constant luminance）是 **Kr 0.2627 / Kb 0.0593**；把 9 和 2 当成一对，等于给 UHD 内容
+套了 HD 的权重——颜色偏得很小，照片依然「像」，所以单元测试和采样点比对都没抓到。
 
-还有一处**门面层无法表达**的事实：`Image.ColorEncoding` 是 codec 的类型，没有「假定 vs 已声明」的区分；
-契约的 `MediaColorInfo` 有。所以 `ImageRegion.cs` 的区域路径仍写 `AssumedSrgb`——它字面就是「假定」，
-在契约落到 `Image` 之前无法更准确。这一条留给把 `MediaColorInfo` 接到 `Image` 的那一步，不在本轮假装修好。
+定位过程（三步，都不需要读任何图像库的源码）：
+
+1. 全图 mean 0.3454/255、max 1.529/255，只有这一张样本有；同批 8-bit 与 12-bit 样本都在 0.004 以内。
+2. 把误差按 **2×2 色度相位**拆开：`00 / 01 / 10 / 11` 四组都是 **0.3454**，完全相等。bilinear 上采样会让
+   奇相位误差更大，所以这条排除了「我们的 nearest 与 codec 的 bilinear 不一致」——而且同一批平面用手写
+   nearest 重算只差 0.001/255，说明差异在系数，不在几何。
+3. 换成 `(0.2627, 0.0593)` 后 mean 0.000/255、max 0.004/255（整图只剩 3 个 delta 值：0、±1 个 16-bit LSB）。
+
+回归由两处钉住：`YuvConversionTests.Bt2020Ncl_UsesItsOwnLumaCoefficients_NotBt709s` 用解析值断言
+（8-bit 下两套系数相差 13 个码：187 vs 200），`RealAvifPlanarTests` 对 `hdr_` 样本断言描述符里的矩阵
+确实是 `Bt2020Ncl` 且 limited range——样本留在语料里，系数一漂就会被整图比对抓到。
+
+同一处还补了一个拒绝：`Bt2020Cl`（10 号矩阵）是**恒亮度**编码，chroma 是按 CL 传递函数编的，套 NCL 公式
+只会得到「看起来对」的像素。库里没有 CL 逆变换，所以 `Coefficients` 现在对 10 号抛 `NotSupportedException`，
+不再把它和 9 号合并——「用错公式」和「拒绝」之间，这个仓库选后者。
+
+#### 走不了平面路径的 5 张，两种原因
+
+`AvifImageDecoder.TryReadPlanarInfo` 在 `Transforms.Count != 0`、有 overlay、或 `Monochrome` 时返回 `false`；
+带 alpha 的文件由**我们**拒绝（`PlanarInfo` 只有 Y/Cb/Cr 三个平面，codec 不提供 alpha 平面）：
+
+| 样本 | 拒绝原因 | 仍可 RGBA 解码 |
+|---|---|---|
+| `Chimera_8bit_cropped_480x256` | `clap` 裁剪变换（codec 决定） | 是 |
+| `Chimera_10bit_cropped_to_1920x1008_with_HDR_metadata` | `clap` 裁剪变换（codec 决定） | 是 |
+| `Monochrome` | 单色，只有 luma（codec 决定） | 是 |
+| `Ronda_rotate90` | `irot` 旋转（codec 决定） | 是 |
+| `bbb_alpha_inverted` | 4 通道，平面契约没有 alpha（本库决定） | 是 |
+
+alpha 这一条在 2026-12-03 之前是**静默丢帧**：`TryImportPlanar` 永远构造三个平面，`ConvertPlanarYuv` 里
+「四个平面就拒绝」的保护根本触发不到，于是透明区域会变成不透明。现在 `TryImportPlanar` 先读头部，
+`Channels` 是 2 或 4 就返回 `false`，调用方退回 RGBA；测试断言该文件确实是 4 通道，并断言 `Image.Load`
+仍然解得开。**代价**是 alpha 文件拿不到平面路径的零拷贝，收益是它不会悄悄变样。
+
+`RealAvifPlanarTests` 把两类都钉住了：7 张能走平面的整图比对（容差 1/255），5 张断言**必须被拒绝**且
+`Image.Load` 仍能解码——拒绝是这条路径的边界，不是文件坏了。**它是 `gates.sh` 的第 7 步**：本地 codec main
+（`SIMDIMAGING_LOCAL_CODEC`，或 `Directory.Build.props` 里 `LocalCodecRoot` 的默认值）与
+`SIMDIMAGING_AVIF_CORPUS` 都在时真实执行，缺任一项就打印 SKIP 并写明缺什么；一旦跑起来，**skip 记为失败**
+——永久绿的空跑正是门禁停止验证的方式。默认 clone 两者都没有，所以那一步是 SKIP，不影响干净构建。
+因此 P3 在仓库内的闭环范围是「无变换、非单色、无 overlay、无 alpha 的 AVIF」，覆盖 4:4:4 / 4:2:0、
+8 / 10 / 12-bit、full / limited、未声明 / BT.709 / BT.2020 NCL；旋转、裁剪与 alpha 只有 RGBA 路径。
+
+**`import.planar` 哈希现在进 AotSmoke 了，但走的不是解码器**：默认依赖下 `TryImportPlanar` 仍恒走「不可用」分支，所以那一条不能被钉住——钉住的是 `Image.FromSurface` 用代码构造的 8-bit 4:2:0 `PixelSurface`，它真的在 ILC 下跑了一次 YUV→RGB 与逐行重排。哈希在 jit / avx2 / SSE2 三个构建里相同（`3799D079B633E2E8`）。等 NuGet 包注册了平面解码器，再补的是解码器→surface 那一段，不是这一条哈希。
+
+### 公开面的 codec 类型边界
+
+`Image.Info`、`Image.Color`、`Image.Metadata` 现在都是本库自己的类型（`ImageProperties` /
+`MediaColorInfo` / `MediaMetadata`）；codec 原值以 `CodecInfo` / `CodecColor` / `CodecMetadata` 内部保留，
+只给编码器用。换算集中在 `MediaContractAdapter`，不做不可逆的色彩反向映射。
+
+公开面已不出现任何 `Sdcb.SimdCodecs.Abstractions` 类型：除上面的 `ImageProperties` / `MediaColorInfo` /
+`MediaMetadata` 外，`ImageFormat` 换成本库的 `ContainerFormat`，`PixelRect` 换成 `ImageRect`，
+`ImageOrientation` 换成 `PixelOrientation`，`SaveOptions.Metadata` 换成 `MediaMetadata?`，
+`PixelFormat` / `SampleFormat` 只在编码边界的内部换算里出现，对外的 `TryCopyTo` 与
+`WorkingFormatExtensions` 只讲本库的 `PixelFormatDescriptor` / `SampleType`。
+`ImageImporter` 的解码入口收 `DecodedImage`（一个借用 codec 像素、对外只暴露本库类型的包装），
+codec 对象由内部的 `MediaContractAdapter` 转换，公开签名里不再出现 `IDecodedImage`。
+`docs/public-api.txt` 的快照已重新生成，`Sdcb.` 计数为 0。这是签名层面的改动，不是「信息不能丢」那条线的修补；
+换算全部集中在 `MediaContractAdapter`，不做不可逆的色彩反向映射。
+
+包依赖也一起断了：`SimdImaging.Abstractions` 不再引用 `Sdcb.SimdCodecs.Abstractions`，`TryCopyTo`
+改用本库自己的行转换器（深度先于布局、8↔16 位按 ×257 / 取高字节、BT.601 luma、通道换位），
+`WorkingBufferTests.TryCopyTo_MatchesCodecConverter` 以 codec 转换器为黑盒基准，对 7 种目标布局 ×
+2 种源深度逐字节核对；`SimdImaging.Processing` 里 34 处只在传递引用下才成立的 `using Sdcb...`
+也一并删除。codec 包现在只出现在 `SimdImaging` 外观层，处理层与抽象层都不再提及。
+
+**`ImageIo.CopyDecoded()` 的去向（P2 的「评估并演进」）**：这个内部方法已经不存在，职责被
+`ImageImporter.ToBuffer(DecodedImage, WorkingFormat, IPixelPool, ConversionPolicy, out ConversionReport)`
+取代。理由是它只做「把解码结果拷进工作缓冲」一件事，却和新的表示转换规则是两套：它不接收策略、不产出损失
+报告、也不知道 10/12 位有效位。保留它意味着同一个转换有两条规则，而两条规则会在一个月内漂移。现在的形态是
+**一个入口、一个策略、一份报告**，`Image.Load` 与 `Image.FromSurface` 都走它。
+
+### 信息不能丢：这一轮改掉的三处
+
+1. **降位不再静默。** `LoadOptions.Conversion` 默认 `Strict`。10/12-bit 源按 Rgba8 加载会被拒绝，除非显式
+   `AllowBitDepthReduction`；授权后按源的真实有效位重缩放，而不是走 codec 的取高字节（那会把 0..1023
+   映成 0..3，几乎全黑）。损失记在 `Image.Conversion`，源布局记在 `Image.NativeFormat`。
+   TIFF 区域路径的降位也走同一套重缩放，所以 `Load` 与区域结果逐字节一致。
+2. **元数据默认保留。** `TranscodeOptions.PreserveMetadata` 与 `ProcessOptions.PreserveMetadata` 默认改为
+   `true`；显式退出时两条后端（流式与物化）都在同一个写出点剥掉元数据，含义不再取决于 planner 选了什么。
+   代价是一次额外的文件通读——这是「不丢信息」的价格，不是可调的性能开关。
+3. **编码侧不再静默降位。** 实测：PNG / TIFF / PNM 保留 16 位，JPEG / WebP / BMP / GIF / QOI 只接受 8 位。
+   `SaveOptions.Conversion` 默认 `Strict`，16 位写 8 位容器会拒绝；授权后按源有效位重缩放（不是取高字节），
+   损失经 `Image.Encode(..., out ConversionReport)` 返回。`Image.Save` 走同一条边界。
+   流式与分块写出无法在不缓存整帧的情况下重排行布局，所以在同一处守卫：默认拒绝，显式授权也明确报
+   `NotSupportedException`，指向能正确重缩放的内存导出——而不是把 16 位行交给只吃 8 位的编码器。
+4. **区域不丢位深，但明确不携带元数据。** 区域路径不能为了拿 EXIF 去遍历所有 IFD——那会毁掉它「只读相交
+   段」的全部意义。所以区域结果没有元数据是**这个入口的既定属性**，不是静默遗漏；需要元数据的调用方走
+   整图路径。`Image.Color` 现在公开的是契约的 `MediaColorInfo`，Unknown 与 Assumed 可分；但区域入口拿不到
+   源色彩值，所以仍按假定向外报告——这是「没有数据」的诚实表达，不是把假定当事实。
 
 ## 测量口径（实践中遇到的问题）
 
@@ -1252,6 +1443,82 @@ null（空计划没有段可报）。两条都记录不修。
   按 x1.00 判定，于是 compute-bound 场景的读数带着 ~15% 的机器变化一起被判。要么在两条探针分歧大时整轮判"不可比"，
   要么按场景记录它由哪条探针校正；两种都需要改 `check-baseline.sh` 的判定语义，本次不动（降级后 15 条设闸场景
   最差 +1.8%）。
+
+## P5 帧处理与批量执行（2026-12-02）
+
+两个新入口，都是**编排层**，不新增算子、不新增执行策略：`FrameSequence` / `MediaFrame` 处理视频帧，
+`ImageBatch` 处理一组静态图。二者都继承 `ImageOpPipeline<TSelf>`，所以算子集合与单图路径是同一份声明；
+plan 只编译一次，之后每帧/每图复用 `CompiledPlanExecutor.ExecuteFrame`。
+
+### 验收对照
+
+| 路线图要求 | 落点 | 证据 |
+|---|---|---|
+| MediaFrame / FrameSequence | `src/SimdImaging.Abstractions/Media/MediaFrame.cs`、`src/SimdImaging/FrameSequence.cs` | `FrameSequenceTests` |
+| TimeBase / PTS / Duration | `TimeBase` 比值时钟，整数 tick | `MediaFrameTests`（12 条：NTSC 300 帧回环、负时长拒绝、幂等释放） |
+| 有界在途 + 背压 | 有界 `Channel`（`FullMode = Wait`），生产者在满时等待 | `BoundedInFlight_ThrottlesAFastProducer` |
+| Cancellation | token 贯穿生产者/消费者，取消时通道内与处理中的帧逐个释放 | `Cancellation_ReleasesEveryBorrowedFrame`（每帧恰好释放一次） |
+| 帧资源生命周期 | `FromSurface` 先拷贝，输入租约随后可释放 | `Import_CopiesPixelsBeforeTheFrameIsReleased` |
+| 连续帧诊断 | `FrameSequenceReport`：Processed / Failed / Dropped / OutOfOrderTimestamps / PeakWorkingBytes / MaxInFlightFrames / PeakInFlightFrames | `LongRun_ReleasesEveryFrame_AndHoldsWorkingMemoryFlat` |
+| 未知时间戳 ≠ 0 | `Pts` 是 `long?`，`PresentationSeconds` 随之是 `double?`；`SequenceIndex` 同样可选并贯穿到 `ProcessedFrame` | `UnknownTimestamps_StayUnknown_AndAreNotReadAsZero`、`SequenceIndex_IsCarriedThrough_SoOutputCanBePairedWithInput` |
+| 乱序只计数不拒绝 | `OutOfOrderTimestamps` 按「回退一次算一次」计数，帧仍按到达顺序处理 | `OutOfOrderTimestamps_AreCountedButStillProcessedInArrivalOrder` |
+| 丢弃交给调用方 | `FrameSequenceOptions.ShouldProcess` 谓词 + `Dropped` 计数；被丢的帧不进 sink，也不泄漏 | `ShouldProcess_DropsFrames_WithoutReachingTheSinkOrLeakingThem` |
+| 长时间不泄漏 | 40 帧与 400 帧的 `PeakWorkingBytes` 必须相等，`OutstandingBytes` 归零 | 同上 |
+| 速度不匹配可预测 | 快生产 / 慢消费与慢生产 / 快消费两个方向 | 上表两条 + `SlowProducer_FastConsumer_DoesNotAccumulateFrames` |
+| 批量不是循环 | 一次编译，并行执行，工作区按并发度而非图片数增长 | `WorkingMemory_IsBoundedByDegree_NotByImageCount`（8 张与 48 张峰值相同） |
+| 真实解码帧 | `tests/Fixtures/make-video.sh`（合成）或 `--real <dir>`（本地实拍）→ raw 4:2:0 → `RealVideoFrameTests` | 帧路径 == 单图路径逐字节；8 帧与整段的工作区峰值相等 |
+
+### 真实视频帧（2026-12-03）
+
+P5 之前只在合成缓冲上验证过契约，那证明的是调度，不是「解码器的输出喂进来还能对」。现在有两条真数据链：
+
+```
+CC0 照片横移 / 移动渐变 --libx264|libx265|libaom-av1--> mp4|mkv --ffmpeg--> raw yuv420p
+本地实拍 H.264 1080p    --ffmpeg（从第 1 秒起抽 16 帧）-------------------> raw yuv420p
+                                |
+        RealVideoFrameTests: 平面 4:2:0 PixelSurface → FrameSequence → 与单图路径逐字节比对
+```
+
+8 个片段：6 个合成（2 种内容 × 3 个编码器，640×360，60/30 帧）+ 2 个本地实拍（H.264，各 16 帧，一段
+1918×1080、一段 1920×1080）。1918 这一段的色度宽是 959，奇数，覆盖「宽度不是 8 的倍数」；两段都由
+`make-video.sh --real` 从原始 mp4 解出，sidecar 里记了源文件路径与 SHA-256，但字节本身不入库。测的东西是三条：
+
+1. **帧路径 == 单图路径**：每帧的 `ProcessedFrame.Image` 与同一帧走 `Image.FromSurface(...).Pipe()...ToImage()`
+   逐字节相同。链是 `Contrast 1.2 → GaussianBlur 1`，与合成测试用的是同一条。
+2. **时间语义**：`pts == 序号`、`Duration == 1`、`TimeBase == 1/fps`、`SequenceIndex` 保序、`OutOfOrder == 0`。
+3. **内存不随长度增长**：8 帧与整段的 `PeakWorkingBytes` 必须相等（1080p 是 40.4 MiB，640×360 是 5.5 MiB）。
+
+`docs/measurements.md` 的 C5 表给了吞吐：**640×360 约 1.6–2.3 ms/帧（430–610 帧/秒），1080p 约 15–17 ms/帧
+（56–66 帧/秒）**。这两个数字在 2026-12-03 之前分别是 4.4–5.8 ms 和 53.7 ms——差别全部来自
+`YuvConversion.ToRgba`：它现在是 `Vector256<double>` 四像素一组，配一个逐字节相同的标量孪生（无 AVX2 的机器
+与 AOT 基线走的那条），行再按 `RowParallel` 切开。1080p 单帧导入因此从 36.2 ms（标量、单线程）降到
+20.7 ms（向量、单线程）、再到 4.4 ms（向量 + 行并行）。
+
+**为什么是双精度而不是定点**：定点（`(298*(Y-16) + 409*(V-128) + 128) >> 8` 那一类）会快一个数量级，但它是
+另一套算术，最低位会动。这个仓库的整数管线承诺跨 SIMD 档位逐字节相同，YUV 导入的输出被 `import.planar`
+哈希、被 `RealAvifPlanarTests` 与编解码器自己的 RGBA 解码对比、被 `YuvConversionTests` 钉死（BT.2020 红
+187、BT.709 红 200），换定点等于改这些数。所以向量化保持表达式树与运算顺序不变：除法不做倒数替换、不做
+FMA 合并、不跨 lane 求和，四个像素只是同一条式子的宽度。等并行度下它值 2.2×（9.7 ms 标量 vs 4.4 ms 向量），
+剩下的上限是每 4 像素四次 `vdivpd`。`FromRgba`（导出）仍是标量：它不在帧泵路径上，一次性导出 4K 的
+28.4–36.1 ms 是已记录的成本，没有测量说它值得同样的改造。
+
+`PeakInFlightFrames` 的计数口径是「泵持有的帧」——等待入队、在队列中、在 sink 中——所以上界是
+`MaxInFlightFrames + 2`，不是 `MaxInFlightFrames`。这个口径写进了 `FrameSequenceReport` 的文档，
+因为把等待入队的那一帧排除在外，数字就会在背压发生时少一。
+
+### 已知边界
+
+- **单消费者、保序**。每帧内部仍然行并行，但帧之间不并行；要帧级并行需要重排序缓冲，是另一种取舍，没做。
+- **一份 plan 只服务一种几何/格式**。中途出现不同尺寸的帧按 `InvalidDataException` 拒绝，不静默重编译
+  （`MismatchedGeometry_IsRefusedMidStream`）。
+- **sink 不能持有 `ProcessedFrame`**。回调返回后帧被释放，要留像素必须自己拷贝。
+- **帧测试有真实解码数据了，但解码仍然不归仓库**。`tests/Fixtures/make-video.sh` 用 ffmpeg（libx264 /
+  libx265 / libaom-av1）把一张 CC0 照片的横移和一段移动渐变编成 4:2:0、BT.709 limited 的短片，再解回
+  raw yuv420p；`--real <dir>` 则从本地素材抽帧，只收已经是 8-bit 4:2:0 limited BT.709 的源（不转码，
+  否则 sidecar 里的矩阵与范围就成了假话）。`RealVideoFrameTests` 把每帧包成平面 `PixelSurface` 喂给
+  `FrameSequence`，逐帧断言**帧路径 == 单图路径**。素材是生成物、不入库；`SIMDIMAGING_VIDEO_CORPUS`
+  未设置或指向不存在的目录时跳过，指向空目录则报错（那是脚本跑了一半，不是没有语料）。
+- **`ImageBatch` 的输出全部驻留**，由调用方持有；`PeakWorkingBytes` 只计 plan 的临时工作区，不计输出图。
 
 ## 项目状态：已发布、零下载，引擎冻结（2026-11-29 决策）
 

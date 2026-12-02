@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Contracts;
 
@@ -26,7 +25,7 @@ namespace SimdImaging.Processing;
 public sealed class ImageOp
 {
     internal ImageOp(OperatorContract contract, KernelImplementations kernels,
-        Func<PixelView, PixelRect>? injectedRect = null)
+        Func<PixelView, ImageRect>? injectedRect = null)
     {
         Contract = contract ?? throw new ArgumentNullException(nameof(contract));
         Kernels = kernels ?? throw new ArgumentNullException(nameof(kernels));
@@ -52,7 +51,7 @@ public sealed class ImageOp
 
     /// <summary>How an injected second view's port rectangle is derived from that view. Used only by the region
     /// derivation and the explanation; null when the operator has no injected second input.</summary>
-    internal Func<PixelView, PixelRect>? InjectedRect { get; }
+    internal Func<PixelView, ImageRect>? InjectedRect { get; }
 
     /// <summary>Diagnostic name, used in plan reports.</summary>
     public string Name => Contract.Name;

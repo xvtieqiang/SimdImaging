@@ -1,5 +1,6 @@
 using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Processing;
+using SimdImaging.Abstractions;
 
 namespace SimdImaging.Tests;
 
@@ -46,7 +47,7 @@ public class ProcessingPlanTests
         }
     };
 
-    private static void VerticalThree(PixelView source, PixelView destination, PixelRect destinationRect, PixelRect _)
+    private static void VerticalThree(PixelView source, PixelView destination, ImageRect destinationRect, ImageRect _)
     {
         for (var y = destinationRect.Y; y < destinationRect.Y + destinationRect.Height; y++)
         {
@@ -103,7 +104,7 @@ public class ProcessingPlanTests
         // Bands run in parallel, so a kernel may be invoked from several workers at once: the recorder has to
         // be thread-safe and the assertions have to be order-independent. Order was never part of the
         // contract; which rects are produced is.
-        var seen = new System.Collections.Concurrent.ConcurrentBag<PixelRect>();
+        var seen = new System.Collections.Concurrent.ConcurrentBag<ImageRect>();
 
         using var result = source.Apply(new ProcessingPlan { BandRows = 4 }
             .Add("record", OpCategory.Neighborhood, (sourceView, destination, destinationRect, sourceRect) =>
@@ -115,9 +116,9 @@ public class ProcessingPlanTests
 
         var ordered = seen.OrderBy(r => r.Y).ToList();
         ordered.Count.ShouldBe(3);
-        ordered[0].ShouldBe(new PixelRect(0, 0, 10, 7));    // first band: halo clamped at the top
-        ordered[1].ShouldBe(new PixelRect(0, 1, 10, 9));    // middle band reaches both ways, bottom clamped
-        ordered[2].ShouldBe(new PixelRect(0, 5, 10, 5));    // last band: halo clamped at the bottom
+        ordered[0].ShouldBe(new ImageRect(0, 0, 10, 7));    // first band: halo clamped at the top
+        ordered[1].ShouldBe(new ImageRect(0, 1, 10, 9));    // middle band reaches both ways, bottom clamped
+        ordered[2].ShouldBe(new ImageRect(0, 5, 10, 5));    // last band: halo clamped at the bottom
     }
 
     [Fact]

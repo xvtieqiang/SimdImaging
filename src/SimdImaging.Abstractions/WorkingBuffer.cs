@@ -1,6 +1,5 @@
 using System.Buffers;
 using System.Diagnostics;
-using Sdcb.SimdCodecs.Abstractions;
 
 namespace SimdImaging.Abstractions;
 
@@ -8,8 +7,8 @@ namespace SimdImaging.Abstractions;
 /// An owned pixel buffer: width, height, row stride, working format and the memory behind them. Buffers come
 /// from a pool (or wrap memory the caller owns) and are always released through <see cref="Dispose"/>.
 /// <para>
-/// It also implements <see cref="IMemoryOwner{T}"/> so a tightly packed buffer can be handed to
-/// <c>RasterImage.Wrap</c> or an encoder session without a copy. <see cref="IMemoryOwner{T}.Memory"/> throws
+/// It also implements <see cref="IMemoryOwner{T}"/> so a tightly packed buffer can be handed straight to
+/// an encoder without a copy. <see cref="IMemoryOwner{T}.Memory"/> throws
 /// when the buffer is not tight: making a non-tight buffer pretend to be contiguous is exactly the kind of
 /// silent lie this library refuses.
 /// </para>
@@ -110,17 +109,21 @@ public sealed class WorkingBuffer : IDisposable, IMemoryOwner<byte>
     }
 
     /// <summary>
-    /// Copies this buffer into <paramref name="destination"/> in <paramref name="format"/> using
-    /// <see cref="PixelConverter"/> — the one conversion path in the library, so a caller never meets a second
-    /// set of layout or rounding rules.
+    /// Copies this buffer into <paramref name="destination"/> in <paramref name="format"/>, row by row.
+    /// The mapping is the fixed one every row copy in the library follows: a 16-bit source keeps its high byte
+    /// in an 8-bit destination and an 8-bit source is stretched by ×257 into 16 bits; colour reaches grey as
+    /// BT.601 luma; a layout without alpha drops it, never composites. Bytes between destination rows are
+    /// left untouched.
     /// </summary>
     /// <param name="destination">The destination; rows are <paramref name="stride"/> bytes apart (0: tightly packed).</param>
     /// <param name="stride">Destination row stride in bytes; 0 means <c>width × destination bytes per pixel</c>.</param>
     /// <param name="format">The destination layout.</param>
     /// <returns>False when the destination does not fit.</returns>
-    /// <exception cref="NotSupportedException">This buffer or the destination is <see cref="WorkingFormat.Rgba32F"/>.</exception>
-    public bool TryCopyTo(Span<byte> destination, int stride, PixelFormat format)
+    /// <exception cref="NotSupportedException">This buffer is <see cref="WorkingFormat.Rgba32F"/>, or the
+    /// destination has no integer row conversion.</exception>
+    public bool TryCopyTo(Span<byte> destination, int stride, PixelFormatDescriptor format)
     {
+        EnsureCopyable(format);
         var view = View;   // throws when disposed
         var rowBytes = checked(Width * format.BytesPerPixel);
         if (stride == 0)
@@ -128,10 +131,159 @@ public sealed class WorkingBuffer : IDisposable, IMemoryOwner<byte>
         if (stride < rowBytes || destination.Length < (long)stride * (Height - 1) + rowBytes)
             return false;
 
-        var sourceSample = Format.ToSampleFormat();
+        var sourceBytes = Format switch
+        {
+            WorkingFormat.Rgba8 => 1,
+            WorkingFormat.Rgba16 => 2,
+            WorkingFormat.Rgba32F => throw new NotSupportedException(
+                $"Cannot copy {Format} to an integer layout; there is no tone policy."),
+            _ => throw new ArgumentOutOfRangeException(nameof(Format), Format, "Not a defined working format."),
+        };
         for (var y = 0; y < Height; y++)
-            PixelConverter.ConvertRow(view.Row(y), 4, sourceSample, destination.Slice(y * stride, rowBytes), format, Width);
+            ConvertRow(view.Row(y), sourceBytes, destination.Slice(y * stride, rowBytes), format, Width);
         return true;
+    }
+
+    private static void EnsureCopyable(PixelFormatDescriptor format)
+    {
+        format.Validate();
+        var valid = (format.Sample, format.ContainerBits) switch
+        {
+            (SampleType.UInt8, 8) => format.Order is ComponentOrder.Gray or ComponentOrder.Bgr
+                or ComponentOrder.Rgb or ComponentOrder.Rgba or ComponentOrder.Bgra,
+            (SampleType.UInt16, 16) => format.Order is ComponentOrder.Gray or ComponentOrder.Rgb
+                or ComponentOrder.Rgba,
+            _ => false,
+        };
+        if (!valid)
+            throw new NotSupportedException($"No integer row conversion for {format}.");
+    }
+
+    /// <summary>Converts one row of 4-channel straight samples. Depth changes before layout, the order the
+    /// conversion contract fixes: luma is taken at the destination depth, never before stretching.</summary>
+    private static void ConvertRow(ReadOnlySpan<byte> source, int sourceBytes,
+        Span<byte> destination, PixelFormatDescriptor format, int width)
+    {
+        var componentBytes = format.BytesPerComponent;
+        var components = format.Components;
+        for (var x = 0; x < width; x++)
+        {
+            var pixel = x * 4 * sourceBytes;
+            uint r = ReadSample(source, pixel, sourceBytes);
+            uint g = ReadSample(source, pixel + sourceBytes, sourceBytes);
+            uint b = ReadSample(source, pixel + 2 * sourceBytes, sourceBytes);
+            uint a = ReadSample(source, pixel + 3 * sourceBytes, sourceBytes);
+
+            if (sourceBytes != componentBytes)
+            {
+                if (sourceBytes > componentBytes)
+                {
+                    r >>= 8;
+                    g >>= 8;
+                    b >>= 8;
+                    a >>= 8;
+                }
+                else
+                {
+                    r *= 257;
+                    g *= 257;
+                    b *= 257;
+                    a *= 257;
+                }
+            }
+
+            var offset = x * components * componentBytes;
+            var endian = format.Endianness;
+
+            // A narrow destination (10 or 12 valid bits in a 16-bit container) takes the full-container value
+            // and maps it into the bits the container actually carries. Gray luma is computed before that
+            // mapping, because the luma weights are defined on the full-range value.
+            var rn = Narrow(r, format);
+            var gn = Narrow(g, format);
+            var bn = Narrow(b, format);
+            var an = Narrow(a, format);
+
+            switch (format.Order)
+            {
+                case ComponentOrder.Gray:
+                    WriteSample(destination, offset, Narrow(Luma(r, g, b), format), componentBytes, endian);
+                    break;
+                case ComponentOrder.Rgb:
+                    WriteSample(destination, offset, rn, componentBytes, endian);
+                    WriteSample(destination, offset + componentBytes, gn, componentBytes, endian);
+                    WriteSample(destination, offset + 2 * componentBytes, bn, componentBytes, endian);
+                    break;
+                case ComponentOrder.Bgr:
+                    WriteSample(destination, offset, bn, componentBytes, endian);
+                    WriteSample(destination, offset + componentBytes, gn, componentBytes, endian);
+                    WriteSample(destination, offset + 2 * componentBytes, rn, componentBytes, endian);
+                    break;
+                case ComponentOrder.Rgba:
+                    WriteSample(destination, offset, rn, componentBytes, endian);
+                    WriteSample(destination, offset + componentBytes, gn, componentBytes, endian);
+                    WriteSample(destination, offset + 2 * componentBytes, bn, componentBytes, endian);
+                    WriteSample(destination, offset + 3 * componentBytes, an, componentBytes, endian);
+                    break;
+                case ComponentOrder.Bgra:
+                    WriteSample(destination, offset, bn, componentBytes, endian);
+                    WriteSample(destination, offset + componentBytes, gn, componentBytes, endian);
+                    WriteSample(destination, offset + 2 * componentBytes, rn, componentBytes, endian);
+                    WriteSample(destination, offset + 3 * componentBytes, an, componentBytes, endian);
+                    break;
+                default:
+                    throw new NotSupportedException($"No integer row conversion for {format}.");
+            }
+        }
+    }
+
+    /// <summary>
+    /// Maps a full-container sample into the bits the destination actually carries. The inverse of the import
+    /// rule: <see cref="BitAlignment.MostSignificant"/> keeps the value in the top bits (10-bit video in the high
+    /// half of a 16-bit word), <see cref="BitAlignment.LeastSignificant"/> rescales into 0..2^valid-1.
+    /// </summary>
+    private static uint Narrow(uint value, PixelFormatDescriptor format)
+    {
+        var drop = format.ContainerBits - format.ValidBits;
+        if (drop == 0)
+            return value;
+        if (format.Alignment == BitAlignment.MostSignificant)
+            return value & ~((1u << drop) - 1u);
+
+        var maxIn = (1u << format.ContainerBits) - 1u;
+        var maxOut = (1u << format.ValidBits) - 1u;
+        return (value * maxOut + maxIn / 2) / maxIn;
+    }
+
+    // T.871 weights 0.299 / 0.587 / 0.114 scaled to 256: they sum to exactly 256, so a grey pixel keeps its value.
+    private static uint Luma(uint r, uint g, uint b) => (77 * r + 150 * g + 29 * b + 128) >> 8;
+
+    private static uint ReadSample(ReadOnlySpan<byte> source, int offset, int bytes) => bytes switch
+    {
+        1 => source[offset],
+        2 => BitConverter.IsLittleEndian
+            ? (uint)(source[offset] | (source[offset + 1] << 8))
+            : (uint)((source[offset] << 8) | source[offset + 1]),
+        _ => throw new NotSupportedException($"{bytes}-byte samples have no integer row conversion."),
+    };
+
+    private static void WriteSample(Span<byte> destination, int offset, uint value, int bytes,
+        SampleEndianness endianness)
+    {
+        if (bytes == 1)
+        {
+            destination[offset] = (byte)value;
+            return;
+        }
+        if (endianness == SampleEndianness.LittleEndian)
+        {
+            destination[offset] = (byte)value;
+            destination[offset + 1] = (byte)(value >> 8);
+        }
+        else
+        {
+            destination[offset] = (byte)(value >> 8);
+            destination[offset + 1] = (byte)value;
+        }
     }
 
     /// <summary>Copies the buffer into a new, tightly packed buffer the caller owns.</summary>

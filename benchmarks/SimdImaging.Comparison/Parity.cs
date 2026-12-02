@@ -86,7 +86,7 @@ internal static class Parity
                 () => { using var r = theirs.Clone(x => x.Brightness(float.NaN)); }),
             ("Resize(0,0)", () => { using var r = ours.Pipe().Resize(0, 0).ToImage(); },
                 () => { using var r = theirs.Clone(x => x.Resize(0, 0)); }),
-            ("Crop(0x0)", () => { using var r = ours.Pipe().Crop(new PixelRect(0, 0, 0, 0)).ToImage(); },
+            ("Crop(0x0)", () => { using var r = ours.Pipe().Crop(new SimdImaging.Abstractions.ImageRect(0, 0, 0, 0)).ToImage(); },
                 () => { using var r = theirs.Clone(x => x.Crop(new Rectangle(0, 0, 0, 0))); }),
         };
         var robustRows = new List<string[]>();

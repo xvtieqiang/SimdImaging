@@ -71,7 +71,7 @@ Measure("resize 4K->1080p lanczos3", () =>
 
 Measure("crop 1000x1000", () =>
 {
-    using var result = source.Pipe().Crop(new Sdcb.SimdCodecs.Abstractions.PixelRect(100, 100, 1000, 1000)).ToImage();
+    using var result = source.Pipe().Crop(new ImageRect(100, 100, 1000, 1000)).ToImage();
     return result.Width * result.Height;
 });
 
@@ -408,6 +408,78 @@ void Measure(string name, Func<long> body)
     Console.WriteLine($"{name,-30} {best,8:F1} ms   {megapixelsPerSecond,7:F1} MPix/s   alloc {allocated / 1024.0,8:F0} KiB");
 }
 
+// A decoder's frame as the contract sees it. The import is the boundary an external decoder hands frames
+// to, so the reading is what one frame costs end to end, not what one kernel costs in isolation.
+var yuvFormat = PixelFormatDescriptor.YCbCr(8);
+var chromaWidth = Width / 2;
+var chromaHeight = Height / 2;
+var yuvLease = PixelLease.Own(ArrayPixelPool.Shared.Rent(Width * Height + 2 * chromaWidth * chromaHeight));
+var yuvSurface = PixelSurface.Create(
+    new ImageDescriptor(Width, Height, ImageLayout.Planar, yuvFormat,
+        [
+            new PlaneDescriptor(PlaneRole.Luma, yuvFormat, Width, Height),
+            new PlaneDescriptor(PlaneRole.ChromaCb, yuvFormat, chromaWidth, chromaHeight,
+                offset: Width * Height, subsamplingX: 2, subsamplingY: 2),
+            new PlaneDescriptor(PlaneRole.ChromaCr, yuvFormat, chromaWidth, chromaHeight,
+                offset: Width * Height + chromaWidth * chromaHeight, subsamplingX: 2, subsamplingY: 2),
+        ],
+        new MediaColorInfo(ColorSignalling.Signalled, MediaColorPrimaries.Bt709,
+            SampleTransferCurve.Srgb, MediaMatrixCoefficients.Bt709, fullRange: true)),
+    yuvLease);
+yuvLease.WritableMemory.Span.Fill(0x80);
+
+var packedFormat = PixelFormatDescriptor.Rgba8;
+var packedLease = PixelLease.Own(ArrayPixelPool.Shared.Rent(Width * Height * 4));
+var packedSurface = PixelSurface.Create(
+    new ImageDescriptor(Width, Height, ImageLayout.Packed, packedFormat,
+        [new PlaneDescriptor(PlaneRole.Color, packedFormat, Width, Height)], MediaColorInfo.Srgb),
+    packedLease);
+packedLease.WritableMemory.Span.Fill(0x5A);
+
+Measure("import 4K yuv420 surface", () =>
+{
+    using var result = Image.FromSurface(yuvSurface,
+        new SurfaceImportOptions { Conversion = ConversionPolicy.AllowChromaResample });
+    return result.Width * result.Height;
+});
+
+Measure("import 4K rgba8 surface", () =>
+{
+    using var result = Image.FromSurface(packedSurface);
+    return result.Width * result.Height;
+});
+
+Measure("export 4K rgba8 surface", () =>
+{
+    source.CopyTo(packedSurface);
+    return source.Width * source.Height;
+});
+
+// The interleaved twin of the YUV surface above, in the same memory: NV12 reads the chroma bytes as CbCr
+// pairs instead of two separate planes. Both imports must produce identical pixels; the timings say what the
+// component stride costs.
+var semiChromaFormat = new PixelFormatDescriptor(
+    ColorModel.YCbCr, ComponentOrder.CbCr, SampleType.UInt8, 8, 8);
+using var semiLease = PixelLease.Own(ArrayPixelPool.Shared.Rent(Width * Height + 2 * chromaWidth * chromaHeight));
+using var semiSurface = PixelSurface.Create(
+    new ImageDescriptor(Width, Height, ImageLayout.SemiPlanar, yuvFormat,
+        [
+            new PlaneDescriptor(PlaneRole.Luma, yuvFormat, Width, Height),
+            new PlaneDescriptor(PlaneRole.ChromaCb, semiChromaFormat, chromaWidth, chromaHeight,
+                offset: Width * Height, subsamplingX: 2, subsamplingY: 2),
+        ],
+        new MediaColorInfo(ColorSignalling.Signalled, MediaColorPrimaries.Bt709,
+            SampleTransferCurve.Srgb, MediaMatrixCoefficients.Bt709, fullRange: true)),
+    semiLease);
+semiLease.WritableMemory.Span.Fill(0x80);
+
+Measure("import 4K nv12 surface", () =>
+{
+    using var result = Image.FromSurface(semiSurface,
+        new SurfaceImportOptions { Conversion = ConversionPolicy.AllowChromaResample });
+    return result.Width * result.Height;
+});
+
 var calibrationEnd = Calibration.Measure(iterations);
 
 // The faster of the two readings, per probe, for the same reason a scenario takes its best of N: the
@@ -483,7 +555,7 @@ sealed class BenchmarkRegionSource(PixelView view) : IRegionSource
     public int Height => view.Height;
     public WorkingFormat Format => view.Format;
 
-    public void ReadRegion(PixelRect region, PixelView destination)
+    public void ReadRegion(ImageRect region, PixelView destination)
     {
         var bytes = view.Format.BytesPerPixel();
         for (var y = 0; y < region.Height; y++)

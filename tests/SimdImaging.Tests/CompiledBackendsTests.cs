@@ -88,7 +88,7 @@ public sealed class CompiledBackendsTests
     [MemberData(nameof(Formats))]
     public void CropBlurResize_MatchBetweenFrameAndStream(WorkingFormat format)
     {
-        var recipe = Recipe(GeometrySteps.Crop(new PixelRect(8, 6, 64, 48)), PlanOps.GaussianBlur(1f),
+        var recipe = Recipe(GeometrySteps.Crop(new ImageRect(8, 6, 64, 48)), PlanOps.GaussianBlur(1f),
             GeometrySteps.Resize(40, 30, Resampler.Bicubic), PlanOps.Invert());
         using var image = TestImages.Gradient(96, 72, format);
 
@@ -249,7 +249,7 @@ public sealed class CompiledBackendsTests
             SourceHeight = 32,
             SourceFormat = WorkingFormat.Rgba8,
             Source = SourceCapabilities.Seekable | SourceCapabilities.RandomRegion,
-            Region = new PixelRect(0, 0, 16, 16),
+            Region = new ImageRect(0, 0, 16, 16),
         });
         region.RegionRefusal.ShouldBe(RegionRefusal.CompositeStep);
     }
@@ -329,7 +329,7 @@ public sealed class CompiledBackendsTests
     public void RegionExecution_MatchesTheFrameCrop_ForAPointAndNeighbourhoodChain()
     {
         var recipe = Recipe(PlanOps.Invert(), PlanOps.GaussianBlur(1f));
-        var region = new PixelRect(8, 6, 32, 24);
+        var region = new ImageRect(8, 6, 32, 24);
         using var image = TestImages.Gradient(64, 48, WorkingFormat.Rgba8);
 
         var regionPlan = Compile(recipe, new CompileOptions
@@ -456,7 +456,7 @@ public sealed class CompiledBackendsTests
         public int Height => view.Height;
         public WorkingFormat Format => view.Format;
 
-        public void ReadRegion(PixelRect region, PixelView destination)
+        public void ReadRegion(ImageRect region, PixelView destination)
         {
             var bytes = view.Format.BytesPerPixel();
             for (var y = 0; y < region.Height; y++)

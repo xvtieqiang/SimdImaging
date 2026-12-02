@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Internal;
 
@@ -45,7 +44,7 @@ public static class EntropyCrop
 
         var busiestRow = Max(rowEntropy);
         if (busiestRow <= 0.0)
-            return Transforms.Crop(source, new PixelRect(0, 0, 1, 1), pool);
+            return Transforms.Crop(source, new ImageRect(0, 0, 1, 1), pool);
 
         var rowCut = busiestRow * threshold;
         var top = 0;
@@ -83,7 +82,7 @@ public static class EntropyCrop
         while (right > left && columnEntropy[right] < columnCut)
             right--;
 
-        return Transforms.Crop(source, new PixelRect(left, top, right - left + 1, bottom - top + 1), pool);
+        return Transforms.Crop(source, new ImageRect(left, top, right - left + 1, bottom - top + 1), pool);
     }
 
     private static int ToBin(float luma)

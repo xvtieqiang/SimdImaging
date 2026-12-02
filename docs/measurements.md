@@ -926,3 +926,120 @@ M16–M18 改过带高规则（顺序出带改 `SequentialBands`）、文件流�
 
 **处置：记录，不改。** 三者的用途不同（分别对直调、拆带高、五路径 + 打印编译器分段），
 各自的结论内部自洽；统一它们属于重构，冻结期内不做。引用任何一条时必须带上它的模式名。
+
+## 原生表面导入（`import 4K ...`，2026-12-02）
+
+`dotnet run -c Release --project benchmarks/SimdImaging.Benchmarks`，3840×2160，走 `Measure` 的既有协议
+（每次 30 ms 连续工作、取中位、跑 3 轮）。机器：Windows 10.0.19045 x64，avx2=True、avx512=False。
+
+| 场景 | 时间 | 吞吐 | 每次分配 |
+|---|---|---|---|
+| `import 4K yuv420 surface`（8-bit 4:2:0 → Rgba8） | **111.9 ms** | 74.1 MPix/s | 1 KiB |
+| `import 4K rgba8 surface`（packed → Rgba8） | **48.0 ms** | 173.0 MPix/s | 1 KiB |
+
+两行差 2.3×，差的是工作量不是内核：4:2:0 一帧 1.5 B/px 且要做色度上采样与矩阵，packed RGBA 是 4 B/px 的逐像素重排。
+**8 位平面路径最初每次分配 24.3 MiB**——把 8 位平面展宽成 16 位样本的临时数组；改成从 `IPixelPool` 租用后
+降到 1 KiB、时间 126.4 → 111.9 ms。记在这里是为了：以后有人把展宽改回 `new ushort[]`，分配口径会立刻把
+那 24.3 MiB 找回来。
+
+`Image.CopyTo(PixelSurface)` 加入后同一协议补了一次导出读数（同机、同样 3 轮，跨轮波动照实给出）：
+
+| 场景 | 三轮时间 | 吞吐 | 每次分配 |
+|---|---|---|---|
+| `export 4K rgba8 surface`（Rgba8 → packed，带行 padding） | **28.4 / 33.6 / 36.1 ms** | 246.6–292.1 MPix/s | 0 KiB |
+| `import 4K rgba8 surface`（同机复测） | 38.2 / 39.0 / 44.3 ms | 187.1–217.3 MPix/s | 1 KiB |
+
+两行合起来说明一件事：写入路径没有任何每帧分配——它直接在调用方的平面上按 `RowStride` 写，连 `ConversionReport`
+都不在无损失时创建；读取路径的 1 KiB 是 `ConversionReport` 之外的常数开销。不要拿单次读数比较两者，
+一个 28.4 ms 与一个 44.3 ms 的差里有相当一部分是机器噪声。
+
+这两条场景**放在测量序列的末尾**，不是排版偏好。最初把它们插在 `import` 之后时，`--perf` 门禁里的
+`bilateral 4K r=2` 从 +34% 跳到 +39.5% / +40.9% 并连续两次判红；把同一批场景整体移到最后一个
+`Measure` 之后、`Calibration.Measure` 之前，同一个二进制的同一项回到 +20.2%，门禁转绿。
+没有改任何算子的代码，改的只是测量顺序——归到「基准程序也有状态」那条老规矩：新增场景前移会让后续
+场景的 GC / 缓存环境变化，拿它当性能回退会读出一个不存在的原因。以后加场景一律追加到末尾。
+
+Semi-planar（NV12）接入后，同一末尾位置补一个读数（同机、两轮）：
+
+| 场景 | 两轮时间 | 每次分配 |
+|---|---|---|
+| `import 4K nv12 surface`（8-bit 4:2:0 交错色度 → Rgba8） | 111.5 / 121.5 ms | 1 KiB |
+| `import 4K yuv420 surface`（同机复测，三平面） | 116.5 / 124.0 ms | 1 KiB |
+
+两行互相覆盖：交错对的 `ChromaComponentStride=2` 没有额外拷贝，也没有可辨的额外开销。两者都只是
+把 8 位样本展宽进池化 scratch，真正的逐像素矩阵运算是同一段代码。
+
+## 边界路径的峰值工作集（`surfacepeak`，2026-12-02）
+
+`dotnet run -c Release --no-build --project benchmarks/SimdImaging.Comparison -- surfacepeak 1920x1080`。
+每次读数是一支全新子进程：建夹具 → GC 收敛 → 记 `WorkingSet64` 基线 → 每 ~1 ms 采样 → 跑一次边界调用 →
+取峰值增量，3 次取中位数。机器同上。**这是手工模式，不进 `gates.sh`**：进程峰值受 GC 时序与分配器状态影响，
+做成门禁只会得到随机红；它回答的是「这个边界路径有没有第三块缓冲」，而这个问题由上面那张表和
+`TransferCostTests` 的 rent 计数共同回答。
+
+| 场景 | 峰值增量 MiB | 输出帧 MiB | 峰值 ÷ 输出 |
+|---|---|---|---|
+| `import-rgba8`（1080p packed → Rgba8） | **18.3** | 7.9 | 2.3× |
+| `import-yuv420`（1080p 8-bit 4:2:0 → Rgba8） | **17.9** | 7.9 | 2.3× |
+| `import-nv12`（1080p 交错色度 → Rgba8） | **17.9** | 7.9 | 2.3× |
+| `export-rgba8`（Rgba8 → packed） | **8.1** | 7.9 | 1.0× |
+| `frames`（8 帧 1080p，`MaxInFlightFrames=2`） | **86.5** | 7.9 | — |
+| `batch`（8 张 1080p，默认并发） | **67.3** | 7.9 | — |
+
+导入稳定在「输出帧 × 2.3」：一块调用方的原生缓冲 + 一块自有工作缓冲，没有第三块。导出是 1.0×——它直接
+写进调用方的平面，自己不租任何东西（`TransferCostTests.Export_RentsNothing`）。
+
+`frames` 与 `batch` 两行包含夹具自身的输入缓冲：帧用例每帧新建一块输入数组（解码器的真实模型就是
+「每帧一块外部缓冲」），批量用例一次持有全部输入图，所以进程峰值随输入规模走。**这不是泵的账**：泵自己的
+在途工作区是 `FrameSequenceReport.PeakWorkingBytes`，它只随 `MaxInFlightFrames` 与 plan 的临时缓冲变化，
+与帧数无关——`LongRun_ReleasesEveryFrame_AndHoldsWorkingMemoryFlat` 用 40 帧与 400 帧的**相等**峰值钉住了
+这一点，`WorkingMemory_IsBoundedByDegree_NotByImageCount` 对批量做同样的事。
+
+没有「对手」列，因为 ImageSharp 没有 `FromSurface` / `FrameSequence` 的对应物，造一个替身得到的比值没有意义。
+
+## 复制次数（结构性，`TransferCostTests`，2026-12-02）
+
+复制次数不靠在内层循环里加计数器（那会给热路径加开销），而是钉住「一次 rent = 一块目标缓冲 = 一遍写」：
+转换里唯一能发生拷贝的地方就是 rent 出来的缓冲。
+
+| 路径 | rent 次数 | 说明 |
+|---|---|---|
+| packed Rgba8 → Rgba8 | **1** | P1 的「普通 RGB 路径没有不必要的复制」：一次 rent、一遍写，没有中间缓冲 |
+| 8-bit planar YUV → Rgba8 | **2** | 展宽 scratch + 输出；展宽是 8 位平面进 16 位样本的必需一步 |
+| 10-bit planar YUV → Rgba16 | **1** | 16 位容器直接读，没有展宽 pass |
+| 导出（`Image.CopyTo`） | **0** | 直接写调用方的平面 |
+
+这四条同时是回归护栏：任何人给 RGB 导入加一条中间缓冲，第一条会立刻变红。
+
+
+
+## 真实视频帧流水（`video` 模式，2026-12-03）
+
+`SIMDIMAGING_VIDEO_CORPUS=tests/Fixtures/.cache/video dotnet run -c Release --project benchmarks/SimdImaging.Comparison -- video`。
+素材两部分：`tests/Fixtures/make-video.sh` 生成的 640×360 片段（CC0 照片横移 60 帧、移动渐变 30 帧，
+分别用 libx264 / libx265 / libaom-av1 编码后解回 raw yuv420p），以及 `make-video.sh --real` 从本地实拍
+素材抽出的两段 1080p H.264（每段 16 帧；一段 1918×1080，宽度不是 8 的倍数、色度宽 959，一段 1920×1080）。
+链是 `Contrast 1.2 → GaussianBlur 1`，与 `RealVideoFrameTests` 逐字节比对的是同一条。
+
+| 片段 | 几何 | 帧数 | ms/帧 | 帧/秒 | 工作区峰值 MiB |
+|---|---|---|---|---|---|
+| `colour.av1` | 640×360 | 30 | 2.10–2.32 | 431–476 | 5.5 |
+| `colour.h264` | 640×360 | 30 | 2.00 | 498–499 | 5.5 |
+| `colour.hevc` | 640×360 | 30 | 1.85–1.89 | 530–540 | 5.5 |
+| `pan.av1` | 640×360 | 60 | 1.74–1.82 | 549–576 | 5.5 |
+| `pan.h264` | 640×360 | 60 | 1.66–1.72 | 581–602 | 5.5 |
+| `pan.hevc` | 640×360 | 60 | 1.64–1.73 | 577–609 | 5.5 |
+| `real01.h264` | 1918×1080 | 16 | 15.1–16.9 | 59–66 | 40.4 |
+| `real02.h264` | 1920×1080 | 16 | 15.3–17.9 | 56–66 | 40.4 |
+
+每轮至少跑 150 ms 连续工作（与 `--perf` 同一口径），5 轮取中位，除的是实际处理过的帧数。这个口径是
+必须的：30 帧的 640×360 片段一轮只有 60 ms，中位数会被线程调度噪声主导，同一片段跨运行能从 1.7 ms 跳到
+3.9 ms。预热也要足够长——tiered JIT 大约要 200 ms 的工作才提升，两帧预热会让最早的两个片段跑在 tier-0
+代码上，读数约为稳态的 3 倍。工作区峰值是 `FrameSequenceReport.PeakWorkingBytes`，不含调用方的输入帧，
+且与帧数无关。
+
+**口径**：瓶颈既不在泵，也不在算术宽度上。1080p 单帧导入从 36.2 ms（标量、单线程）降到 20.7 ms
+（`Vector256<double>`、单线程）、再到 4.4 ms（行并行，8 核），整帧从 53.7 ms 降到 15–17 ms。同一份逐像素
+工作，标量孪生加行并行是 9.7 ms，所以向量宽度在等并行度下值 2.2×——剩下的是除法链（每 4 像素四次
+`vdivpd`），再快只能换定点，而那会移动字节。三个编码器之间没有稳定差异：它们解出来的帧数、几何与内容
+相同，差异属于测量噪声。

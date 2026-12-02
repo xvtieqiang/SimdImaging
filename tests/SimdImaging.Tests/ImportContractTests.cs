@@ -63,7 +63,7 @@ public class ImportContractTests
     public void Describe_MatchesTheDecodedRaster()
     {
         using var source = Ramp(13, 7, WorkingFormat.Rgba8);
-        var encoded = Image.Encode(source, ImageFormat.Png);
+        var encoded = Image.Encode(source, ContainerFormat.Png);
         using var decoded = Decode(encoded);
 
         var descriptor = ImageImporter.Describe(decoded);
@@ -84,7 +84,7 @@ public class ImportContractTests
     public void ToBuffer_EqualsTheCodecWidening(WorkingFormat format)
     {
         using var source = Ramp(13, 7, format);
-        var encoded = Image.Encode(source, ImageFormat.Png);
+        var encoded = Image.Encode(source, ContainerFormat.Png);
         using var decoded = Decode(encoded);
 
         using var buffer = ImageImporter.ToBuffer(decoded, format);
@@ -101,7 +101,7 @@ public class ImportContractTests
     {
         // JPEG decodes to three channels; the fourth must be opaque, as the codec's widening says.
         using var source = Ramp(13, 7, WorkingFormat.Rgba8);
-        var encoded = Image.Encode(source, ImageFormat.Jpeg);
+        var encoded = Image.Encode(source, ContainerFormat.Jpeg);
         using var decoded = Decode(encoded);
         decoded.Channels.ShouldBe(3);
 
@@ -113,7 +113,7 @@ public class ImportContractTests
     public void Load_OfAnEncodedRamp_ReturnsTheSameBytes()
     {
         using var source = Ramp(13, 7, WorkingFormat.Rgba16);
-        var encoded = Image.Encode(source, ImageFormat.Png);
+        var encoded = Image.Encode(source, ContainerFormat.Png);
 
         using var loaded = Image.Load(encoded);
 

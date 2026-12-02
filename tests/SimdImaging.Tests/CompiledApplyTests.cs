@@ -48,7 +48,7 @@ public sealed class CompiledApplyTests
             .Add(PlanOps.Invert())
             .Resize(20, 15, Resampler.Nearest);
 
-        var info = image.Explain(plan, new PixelRect(2, 3, 4, 5));
+        var info = image.Explain(plan, new ImageRect(2, 3, 4, 5));
 
         info.Backend.ShouldBe(PlanBackend.Frame);
         info.Output.SizeKnown.ShouldBeTrue();

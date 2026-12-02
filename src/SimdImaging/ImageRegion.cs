@@ -1,4 +1,5 @@
 using Sdcb.SimdCodecs.Abstractions;
+using Sdcb.SimdCodecs.Tiff;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing;
 using SimdImaging.Processing.Compilation;
@@ -75,7 +76,7 @@ public sealed record RegionOptions
 /// <param name="MaxSegmentBytes">Bytes the largest segment needs — what <see cref="RegionOptions.MaxSegmentBytes"/>
 /// is checked against.</param>
 public readonly record struct RegionCapabilities(int PageIndex, int ImageWidth, int ImageHeight,
-    WorkingFormat Format, int BitDepth, ImageOrientation Orientation, bool IsTiled, int SegmentsAcross,
+    WorkingFormat Format, int BitDepth, PixelOrientation Orientation, bool IsTiled, int SegmentsAcross,
     int SegmentsDown, long MaxSegmentBytes);
 
 public sealed partial class Image
@@ -108,7 +109,7 @@ public sealed partial class Image
 
     /// <summary>
     /// Opens a file as a random-region source for <c>ProcessTiles(..., out ExecutionReport)</c>
-    /// or <see cref="ProcessTilesTo(IRegionSource, Stream, ImageFormat, ProcessingPlan, int, int, ExecuteOptions?, SaveOptions?, IPixelPool?, CancellationToken)"/>.
+    /// or <see cref="ProcessTilesTo(IRegionSource, Stream, ContainerFormat, ProcessingPlan, int, int, ExecuteOptions?, SaveOptions?, IPixelPool?, CancellationToken)"/>.
     /// The caller disposes it to close the file. TIFF only: it is the one layout this build reads as arbitrary
     /// rectangles, and the same layout refusals as <see cref="DescribeRegion(string, int)"/> apply.
     /// </summary>
@@ -126,7 +127,7 @@ public sealed partial class Image
     {
         var layout = source.Layout;
         return new RegionCapabilities(layout.PageIndex, layout.Width, layout.Height, source.Format,
-            layout.StoredBitsPerSample, (ImageOrientation)layout.Orientation, layout.IsTiled,
+            layout.StoredBitsPerSample, (PixelOrientation)layout.Orientation, layout.IsTiled,
             layout.SegmentsAcross, layout.SegmentsDown, source.MaxSegmentBytes);
     }
 
@@ -148,11 +149,11 @@ public sealed partial class Image
     /// <exception cref="NotSupportedException">The file is not a TIFF, its layout is not readable as a region, or the
     /// plan cannot run over a rectangle (the message names the step).</exception>
     /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
-    internal static Image ProcessRegion(string path, ProcessingPlan plan, PixelRect region,
+    internal static Image ProcessRegion(string path, ProcessingPlan plan, ImageRect region,
         TranscodeOptions? options = null, CancellationToken cancellationToken = default) =>
         ProcessRegion(path, plan, region, options, cancellationToken, out _);
 
-    internal static Image ProcessRegion(string path, ProcessingPlan plan, PixelRect region,
+    internal static Image ProcessRegion(string path, ProcessingPlan plan, ImageRect region,
         TranscodeOptions? options, CancellationToken cancellationToken, out long predictedBytes)
     {
         ArgumentNullException.ThrowIfNull(path);
@@ -160,18 +161,20 @@ public sealed partial class Image
         options ??= TranscodeOptions.Default;
 
         using var source = TiffRegionSource.Open(path, options.Region?.PageIndex ?? 0, options.Region?.Format, options.Region?.MaxSegmentBytes ?? (64L << 20));
-        return ProcessCore(source, plan, region, options, cancellationToken, out predictedBytes);
+        // Reading the whole TIFF header to harvest EXIF would walk every IFD and break the region's bounded
+        // read. The region path carries no metadata; say so in the report instead of paying for a full scan.
+        return ProcessCore(source, plan, region, options, ImageMetadata.Empty, cancellationToken, out predictedBytes);
     }
 
     /// <summary>
     /// The stream form of <c>ProcessRegion</c>.
     /// The stream is read from position 0 (TIFF offsets are absolute) and left open.
     /// </summary>
-    internal static Image ProcessRegion(Stream seekableTiff, ProcessingPlan plan, PixelRect region,
+    internal static Image ProcessRegion(Stream seekableTiff, ProcessingPlan plan, ImageRect region,
         TranscodeOptions? options = null, CancellationToken cancellationToken = default) =>
         ProcessRegion(seekableTiff, plan, region, options, cancellationToken, out _);
 
-    internal static Image ProcessRegion(Stream seekableTiff, ProcessingPlan plan, PixelRect region,
+    internal static Image ProcessRegion(Stream seekableTiff, ProcessingPlan plan, ImageRect region,
         TranscodeOptions? options, CancellationToken cancellationToken, out long predictedBytes)
     {
         ArgumentNullException.ThrowIfNull(seekableTiff);
@@ -180,11 +183,11 @@ public sealed partial class Image
 
         using var source = TiffRegionSource.Open(seekableTiff, options.Region?.PageIndex ?? 0, options.Region?.Format,
             options.Region?.MaxSegmentBytes ?? (64L << 20));
-        return ProcessCore(source, plan, region, options, cancellationToken, out predictedBytes);
+        return ProcessCore(source, plan, region, options, ImageMetadata.Empty, cancellationToken, out predictedBytes);
     }
 
-    private static Image ProcessCore(TiffRegionSource source, ProcessingPlan plan, PixelRect region,
-        TranscodeOptions options, CancellationToken cancellationToken, out long predictedBytes)
+    private static Image ProcessCore(TiffRegionSource source, ProcessingPlan plan, ImageRect region,
+        TranscodeOptions options, ImageMetadata metadata, CancellationToken cancellationToken, out long predictedBytes)
     {
         cancellationToken.ThrowIfCancellationRequested();
         predictedBytes = 0;
@@ -244,16 +247,30 @@ public sealed partial class Image
                     $"The plan refused the region at step '{result.RefusingStep}' ({result.Refusal}); the compiled " +
                     "backend said it could. That is a bug in the capability check, not in the caller.");
 
-            var output = new ImageInfo(region.Width, region.Height, 4, source.Format.ToSampleFormat())
+            var output = new ImageInfo(region.Width, region.Height, 4, MediaContractAdapter.ToCodecSampleFormat(source.Format))
             {
-                Format = ImageFormat.Tiff,
+                Format = MediaContractAdapter.ToCodec(ContainerFormat.Tiff),
                 BitDepth = layout.StoredBitsPerSample,
                 Orientation = (ImageOrientation)layout.Orientation,
                 FrameCount = 1,
+                // The region source exposes no ColorEncoding, but its page layout carries the ICC and XMP
+                // blocks. Hardcoding AssumedSrgb used to discard both; carry them instead, so the colour
+                // information reaches the caller even though the codec has no "signalled" colour value here.
                 ColorEncoding = ColorEncoding.AssumedSrgb,
             };
-            return new Image([new ImageFrame(buffer, null)], output, source.Format, ColorEncoding.AssumedSrgb,
-                ImageMetadata.Empty);
+            // No metadata here is a documented property of the region path, not an oversight: harvesting it
+            // means walking every IFD, which is what this entry exists to avoid.
+            return new Image([new ImageFrame(buffer, null)], output, source.Format, ColorEncoding.AssumedSrgb, metadata)
+            {
+                NativeFormat = source.Format == WorkingFormat.Rgba16
+                    ? new PixelFormatDescriptor(
+                        ColorModel.Rgb, ComponentOrder.Rgba, SampleType.UInt16, 16,
+                        layout.StoredBitsPerSample is > 0 and <= 16 ? layout.StoredBitsPerSample : 16,
+                        alpha: AlphaSemantics.Straight)
+                    : source.Format == WorkingFormat.Rgba8
+                        ? PixelFormatDescriptor.Rgba8
+                        : PixelFormatDescriptor.Rgba32F,
+            };
         }
         catch
         {
@@ -283,7 +300,7 @@ public sealed class ImageRegionSource : IRegionSource, IDisposable
     public WorkingFormat Format => _source.Format;
 
     /// <inheritdoc />
-    public void ReadRegion(PixelRect region, PixelView destination) => _source.ReadRegion(region, destination);
+    public void ReadRegion(ImageRect region, PixelView destination) => _source.ReadRegion(region, destination);
 
     /// <summary>Closes the file.</summary>
     public void Dispose() => _source.Dispose();

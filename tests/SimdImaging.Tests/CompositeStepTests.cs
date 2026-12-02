@@ -68,7 +68,7 @@ public sealed class CompositeStepTests
             .Execute(background[0].Pixels.View);
         Rows(blendActual.View).ShouldBe(Rows(blendExpected.View));
 
-        var placement = new PixelRect(7, 5, 20, 16);
+        var placement = new ImageRect(7, 5, 20, 16);
         using var scaled = Canvas.Resize(overlay[0].Pixels.View, placement.Width, placement.Height,
             Resampler.Bilinear, ResizeMode.Stretch, Anchor.Centre, default);
         using var faded = PointOps.Opacity(scaled.View, 0.5f);
@@ -103,7 +103,7 @@ public sealed class CompositeStepTests
         var explanation = background.Explain(plan);
 
         var port = explanation.Steps[0].SourceRegions.Single(region => region.Port == 1);
-        port.Region.ShouldBe(new PixelRect(10, 8, 20, 16));
+        port.Region.ShouldBe(new ImageRect(10, 8, 20, 16));
     }
 
     [Fact]
@@ -111,13 +111,13 @@ public sealed class CompositeStepTests
     {
         using var background = TestImages.Gradient(64, 48, WorkingFormat.Rgba8);
         using var overlay = TestImages.Gradient(20, 16, WorkingFormat.Rgba8);
-        var plan = new ProcessingPlan().Add(PlanOps.DrawImage(new PixelRect(10, 8, 20, 16), 0.5f),
+        var plan = new ProcessingPlan().Add(PlanOps.DrawImage(new ImageRect(10, 8, 20, 16), 0.5f),
             overlay[0].Pixels.View);
 
         var explanation = background.Explain(plan);
 
         var port = explanation.Steps[0].SourceRegions.Single(region => region.Port == 1);
-        port.Region.ShouldBe(new PixelRect(0, 0, 20, 16));
+        port.Region.ShouldBe(new ImageRect(0, 0, 20, 16));
     }
 
     [Fact]
@@ -243,7 +243,7 @@ public sealed class CompositeStepTests
     {
         using var background = TestImages.Gradient(64, 48, WorkingFormat.Rgba8);
         using var overlay = TestImages.Gradient(12, 9, WorkingFormat.Rgba8);
-        var rect = new PixelRect(10, 8, 20, 15);
+        var rect = new ImageRect(10, 8, 20, 15);
 
         using var scaled = SimdImaging.Processing.Geometry.Canvas.Resize(overlay[0].Pixels.View, rect.Width,
             rect.Height, Resampler.Bilinear, ResizeMode.Stretch, Anchor.Centre, default);

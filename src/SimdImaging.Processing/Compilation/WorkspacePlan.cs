@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing;
 using SimdImaging.Processing.Contracts;
@@ -337,7 +336,7 @@ internal static class WorkspacePlanner
         return new WorkspacePlan(terms, unmanaged, undeclared);
     }
 
-    private static PixelRect MapSourceWindow(IReadOnlyList<PlanStep> steps, PixelRect destination,
+    private static ImageRect MapSourceWindow(IReadOnlyList<PlanStep> steps, ImageRect destination,
         int width, int height)
     {
         var current = destination;

@@ -30,9 +30,9 @@ public class PlanarImportTests
     }
 
     [Theory]
-    [InlineData(ImageFormat.Jpeg)]
-    [InlineData(ImageFormat.Avif)]
-    public void PlanarDecode_OfAFlatPatch_AgreesWithTheCodecRgbaDecode(ImageFormat format)
+    [InlineData(ContainerFormat.Jpeg)]
+    [InlineData(ContainerFormat.Avif)]
+    public void PlanarDecode_OfAFlatPatch_AgreesWithTheCodecRgbaDecode(ContainerFormat format)
     {
         using var source = Flat(32, 24, 200, 120, 40);
         byte[] encoded;
@@ -88,7 +88,7 @@ public class PlanarImportTests
         byte[] encoded;
         try
         {
-            encoded = Image.Encode(source, ImageFormat.Jpeg);
+            encoded = Image.Encode(source, ContainerFormat.Jpeg);
         }
         catch (NotSupportedException)
         {

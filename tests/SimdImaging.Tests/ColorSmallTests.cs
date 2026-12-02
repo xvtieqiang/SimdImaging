@@ -1,5 +1,6 @@
 using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Processing;
+using SimdImaging.Abstractions;
 
 namespace SimdImaging.Tests;
 
@@ -137,7 +138,7 @@ public class ColorSmallTests
     public void ReplaceBackground_SwapsOnlyTheBackground()
     {
         using var source = Solid(10, 10, RgbaColor.White);
-        source.FillRect(new PixelRect(4, 4, 2, 2), new RgbaColor(200, 40, 40, 255));
+        source.FillRect(new ImageRect(4, 4, 2, 2), new RgbaColor(200, 40, 40, 255));
 
         using var replaced = source.Pipe().ReplaceBackground(RgbaColor.White, new RgbaColor(0, 0, 255, 255), 0.05f, 0.02f).ToImage();
 

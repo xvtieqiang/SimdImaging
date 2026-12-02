@@ -69,7 +69,7 @@ public class ImageTranscodeTests
     [Fact]
     public void Explain_RefusesAForwardOnlyStream()
     {
-        var bytes = Image.Encode(TestImages.Gradient(16, 12, WorkingFormat.Rgba8), ImageFormat.Png);
+        var bytes = Image.Encode(TestImages.Gradient(16, 12, WorkingFormat.Rgba8), ContainerFormat.Png);
         using var stream = new NonSeekableStream(bytes);
 
         Should.Throw<NotSupportedException>(() => ImageTranscode.From(stream).Invert().Explain());
@@ -161,7 +161,7 @@ public class ImageTranscodeTests
         {
             File.WriteAllBytes(source, TiffFixture.Strips(320, 200, PixelFormat.Rgb24,
                 TestPattern(320, 200, 3)));
-            var region = new PixelRect(40, 30, 160, 120);
+            var region = new ImageRect(40, 30, 160, 120);
 
             using var built = ImageTranscode.From(source).Region(region).GaussianBlur(1f).Contrast(1.1f).Resize(61, 47).ToImage();
             using var loaded = Image.Load(source);
@@ -187,10 +187,10 @@ public class ImageTranscodeTests
         {
             File.WriteAllBytes(source, TiffFixture.Strips(64, 48, PixelFormat.Rgb24, TestPattern(64, 48, 3)));
 
-            ImageTranscode.From(source).Region(new PixelRect(8, 6, 32, 24)).Resize(16, 12).Save(saved);
+            ImageTranscode.From(source).Region(new ImageRect(8, 6, 32, 24)).Resize(16, 12).Save(saved);
 
             using (var loaded = Image.Load(source))
-            using (var cropped = loaded.Pipe().Crop(new PixelRect(8, 6, 32, 24)).ToImage())
+            using (var cropped = loaded.Pipe().Crop(new ImageRect(8, 6, 32, 24)).ToImage())
             using (var resized = cropped.Pipe().Resize(16, 12, Resampler.Bicubic).ToImage())
                 Image.Save(resized, expected);
 
@@ -221,7 +221,7 @@ public class ImageTranscodeTests
                     {
                         Execute = new ExecuteOptions { MaxWorkingBytes = 1 },
                     })
-                    .Run(destination, ImageFormat.Png));
+                    .Run(destination, ContainerFormat.Png));
 
             error.Message.ShouldContain("estimated peak");
             destination.Length.ShouldBe(0,
@@ -237,7 +237,7 @@ public class ImageTranscodeTests
                 {
                     Execute = new ExecuteOptions { Workspace = manager },
                 })
-                .Run(secondDestination, ImageFormat.Png));
+                .Run(secondDestination, ContainerFormat.Png));
             secondDestination.Length.ShouldBe(0);
             manager.OutstandingBytes.ShouldBe(0);
         }
@@ -289,12 +289,12 @@ public class ImageTranscodeTests
 
             using var input = File.OpenRead(source);
             using var built = new MemoryStream();
-            var report = ImageTranscode.From(input).GaussianBlur(1f).Contrast(1.1f).Resize(61, 41).Run(built, ImageFormat.Png);
+            var report = ImageTranscode.From(input).GaussianBlur(1f).Contrast(1.1f).Resize(61, 41).Run(built, ContainerFormat.Png);
 
             using var direct = Image.Load(source);
             using var filtered = direct.Apply(BlurContrast());
             using var resized = filtered.Pipe().Resize(61, 41, Resampler.Bicubic).ToImage();
-            var expected = Image.Encode(resized, ImageFormat.Png);
+            var expected = Image.Encode(resized, ContainerFormat.Png);
 
             report.Width.ShouldBe(61);
             built.ToArray().ShouldBe(expected);
@@ -437,10 +437,10 @@ public class ImageTranscodeTests
             using var input = File.OpenRead(source);
             var transcode = ImageTranscode.From(input).GaussianBlur(1f);
             using var first = new MemoryStream();
-            transcode.Run(first, ImageFormat.Png);
+            transcode.Run(first, ContainerFormat.Png);
 
             using var second = new MemoryStream();
-            var error = Should.Throw<InvalidOperationException>(() => transcode.Run(second, ImageFormat.Png));
+            var error = Should.Throw<InvalidOperationException>(() => transcode.Run(second, ContainerFormat.Png));
             error.Message.ShouldContain("runs once");
         }
         finally
@@ -461,8 +461,8 @@ public class ImageTranscodeTests
             var transcode = ImageTranscode.From(source).GaussianBlur(1f);
             using var first = new MemoryStream();
             using var second = new MemoryStream();
-            transcode.Run(first, ImageFormat.Png);
-            transcode.Run(second, ImageFormat.Png);
+            transcode.Run(first, ContainerFormat.Png);
+            transcode.Run(second, ContainerFormat.Png);
 
             first.ToArray().ShouldBe(second.ToArray());
         }
@@ -483,7 +483,7 @@ public class ImageTranscodeTests
             using (var image = TestImages.Gradient(320, 200, WorkingFormat.Rgba8))
                 Image.Save(image, source);
 
-            var rect = new PixelRect(40, 30, 160, 120);
+            var rect = new ImageRect(40, 30, 160, 120);
             ImageTranscode.From(source).Crop(rect).GaussianBlur(1f).Resize(61, 47).Save(streamed);
 
             using (var loaded = Image.Load(source))
@@ -512,7 +512,7 @@ public class ImageTranscodeTests
             using (var image = TestImages.Gradient(160, 120, WorkingFormat.Rgba8))
                 Image.Save(image, source);
 
-            var rect = new PixelRect(20, 10, 80, 60);
+            var rect = new ImageRect(20, 10, 80, 60);
             var report = ImageTranscode.From(source).Crop(rect).Clahe().Run(streamed);
 
             using (var loaded = Image.Load(source))
@@ -544,7 +544,7 @@ public class ImageTranscodeTests
 
             var color = new RgbaColor(20, 40, 60, 255);
             ImageTranscode.From(source)
-                .Crop(new PixelRect(20, 10, 80, 60))
+                .Crop(new ImageRect(20, 10, 80, 60))
                 .Pad(7, 5, 9, 3, color)
                 .FlipHorizontal()
                 .GaussianBlur(1f)
@@ -552,7 +552,7 @@ public class ImageTranscodeTests
                 .Save(streamed);
 
             using (var loaded = Image.Load(source))
-            using (var cropped = loaded.Pipe().Crop(new PixelRect(20, 10, 80, 60)).ToImage())
+            using (var cropped = loaded.Pipe().Crop(new ImageRect(20, 10, 80, 60)).ToImage())
             using (var padded = cropped.Pipe().Pad(7, 5, 9, 3, color).ToImage())
             using (var flipped = padded.Pipe().FlipHorizontal().ToImage())
             using (var filtered = flipped.Pipe().GaussianBlur(1f).ToImage())
@@ -599,7 +599,7 @@ public class ImageTranscodeTests
     {
         using var stream = new MemoryStream([1, 2, 3]);
         var error = Should.Throw<ArgumentException>(() =>
-            ImageTranscode.From(stream).GaussianBlur(1f).Run(stream, ImageFormat.Png));
+            ImageTranscode.From(stream).GaussianBlur(1f).Run(stream, ContainerFormat.Png));
         error.Message.ShouldContain("same stream");
     }
 
@@ -635,7 +635,7 @@ public class ImageTranscodeTests
         cancelled.Cancel();
 
         await Should.ThrowAsync<OperationCanceledException>(() =>
-            ImageTranscode.From(input).GaussianBlur(1f).RunAsync(output, ImageFormat.Png, cancelled.Token));
+            ImageTranscode.From(input).GaussianBlur(1f).RunAsync(output, ContainerFormat.Png, cancelled.Token));
     }
 
     [Fact]
@@ -648,7 +648,7 @@ public class ImageTranscodeTests
         Should.NotThrow(() => ImageTranscode.From("x.png").Resize(10, 10).Resize(5, 5));
 
         Should.Throw<InvalidOperationException>(() =>
-            ImageTranscode.From("x.png").Region(new PixelRect(0, 0, 1, 1)).Region(new PixelRect(0, 0, 2, 2)));
+            ImageTranscode.From("x.png").Region(new ImageRect(0, 0, 1, 1)).Region(new ImageRect(0, 0, 2, 2)));
     }
 
     private static byte[] TestPattern(int width, int height, int channels)

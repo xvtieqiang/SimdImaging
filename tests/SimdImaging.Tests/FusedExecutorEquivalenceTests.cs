@@ -196,8 +196,8 @@ public class FusedExecutorEquivalenceTests
     [Fact]
     public void FusedWindows_HandEachStepExactlyWhatThePreviousStepWrote()
     {
-        var first = new ConcurrentBag<(PixelRect Dst, PixelRect Src)>();
-        var second = new ConcurrentBag<(PixelRect Dst, PixelRect Src)>();
+        var first = new ConcurrentBag<(ImageRect Dst, ImageRect Src)>();
+        var second = new ConcurrentBag<(ImageRect Dst, ImageRect Src)>();
 
         OpKernel recordFirst = (_, destination, dst, src) =>
         {
@@ -396,7 +396,7 @@ public class FusedExecutorEquivalenceTests
         fused.View.Span.ToArray().ShouldBe(plain.View.Span.ToArray());
     }
 
-    private static void Paint(PixelView destination, PixelRect rect)
+    private static void Paint(PixelView destination, ImageRect rect)
     {
         for (var y = rect.Y; y < rect.Y + rect.Height; y++)
             destination.Row(y).Slice(rect.X * 4, rect.Width * 4).Clear();

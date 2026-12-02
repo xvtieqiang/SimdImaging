@@ -3,10 +3,8 @@ namespace SimdImaging.Abstractions;
 /// <summary>
 /// A rectangle in the coordinate space of an <see cref="ImageDescriptor"/>.
 /// <para>
-/// This is the contract's own rectangle. The shipped surface still exposes the codec's <c>PixelRect</c> in
-/// dozens of signatures, and replacing those would break the additive-only public-API rule; the two are
-/// bridged by conversions in the facade. New types never take the codec's rectangle, so the contract itself
-/// stays free of codec types.
+/// This is the contract's own rectangle, used by every public signature that takes a region. The facade maps
+/// it to whatever native region shape a decoder needs, so no decoder type crosses into the contract.
 /// </para>
 /// </summary>
 public readonly struct ImageRect : IEquatable<ImageRect>

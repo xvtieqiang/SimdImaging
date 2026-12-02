@@ -123,4 +123,77 @@ public class ImageDescriptorTests
             PixelFormatDescriptor.Rgba8,
             [Full(PlaneRole.Color, PixelFormatDescriptor.Gray8, 8, 6)], MediaColorInfo.AssumedSrgb))
             .Message.ShouldContain("primary format is");
+
+    [Fact]
+    public void VisibleRegion_DefaultsToTheWholeImage()
+    {
+        var descriptor = new ImageDescriptor(8, 6, ImageLayout.Packed, PixelFormatDescriptor.Rgba8,
+            [Full(PlaneRole.Color, PixelFormatDescriptor.Rgba8, 8, 6)], MediaColorInfo.AssumedSrgb);
+
+        descriptor.IsFullFrame.ShouldBeTrue();
+        descriptor.VisibleRegion.ShouldBe(new ImageRect(0, 0, 8, 6));
+        descriptor.ToString().ShouldNotContain("visible");
+    }
+
+    [Fact]
+    public void VisibleRegion_CanCropInsideTheStoredImage()
+    {
+        var descriptor = new ImageDescriptor(8, 6, ImageLayout.Packed, PixelFormatDescriptor.Rgba8,
+            [Full(PlaneRole.Color, PixelFormatDescriptor.Rgba8, 8, 6)], MediaColorInfo.AssumedSrgb,
+            new ImageRect(2, 1, 4, 3));
+
+        descriptor.IsFullFrame.ShouldBeFalse();
+        descriptor.VisibleRegion.ShouldBe(new ImageRect(2, 1, 4, 3));
+        descriptor.Planes[0].Width.ShouldBe(8);   // planes still cover the stored image
+        descriptor.ToString().ShouldContain("visible 4x3+2+1");
+    }
+
+    [Fact]
+    public void VisibleRegion_OutsideTheImage_IsRejected() =>
+        Should.Throw<ArgumentOutOfRangeException>(() => new ImageDescriptor(8, 6, ImageLayout.Packed,
+            PixelFormatDescriptor.Rgba8,
+            [Full(PlaneRole.Color, PixelFormatDescriptor.Rgba8, 8, 6)], MediaColorInfo.AssumedSrgb,
+            new ImageRect(6, 0, 4, 6))).Message.ShouldContain("must lie inside");
+
+    [Fact]
+    public void Orientation_DefaultsToNormalAndDoesNotSwapTheDisplaySize()
+    {
+        var descriptor = new ImageDescriptor(8, 6, ImageLayout.Packed, PixelFormatDescriptor.Rgba8,
+            [Full(PlaneRole.Color, PixelFormatDescriptor.Rgba8, 8, 6)], MediaColorInfo.AssumedSrgb);
+
+        descriptor.Orientation.ShouldBe(PixelOrientation.Normal);
+        descriptor.SwapsDimensions.ShouldBeFalse();
+        descriptor.DisplayWidth.ShouldBe(8);
+        descriptor.DisplayHeight.ShouldBe(6);
+        descriptor.Resolution.ShouldBeNull();
+    }
+
+    [Theory]
+    [InlineData(PixelOrientation.Rotate90)]
+    [InlineData(PixelOrientation.Transpose)]
+    [InlineData(PixelOrientation.Transverse)]
+    [InlineData(PixelOrientation.Rotate270)]
+    public void Orientation_5To8_ExchangesTheDisplayAxes(PixelOrientation orientation)
+    {
+        var descriptor = new ImageDescriptor(8, 6, ImageLayout.Packed, PixelFormatDescriptor.Rgba8,
+            [Full(PlaneRole.Color, PixelFormatDescriptor.Rgba8, 8, 6)], MediaColorInfo.AssumedSrgb,
+            orientation: orientation);
+
+        descriptor.SwapsDimensions.ShouldBeTrue();
+        descriptor.DisplayWidth.ShouldBe(6);
+        descriptor.DisplayHeight.ShouldBe(8);
+        descriptor.ToString().ShouldContain(orientation.ToString());
+    }
+
+    [Fact]
+    public void Resolution_IsCarriedWithItsUnit()
+    {
+        var density = new ImageDensity(300, 300, DensityUnit.Inch);
+        var descriptor = new ImageDescriptor(8, 6, ImageLayout.Packed, PixelFormatDescriptor.Rgba8,
+            [Full(PlaneRole.Color, PixelFormatDescriptor.Rgba8, 8, 6)], MediaColorInfo.AssumedSrgb,
+            resolution: density);
+
+        descriptor.Resolution.ShouldBe(density);
+        descriptor.ToString().ShouldContain("Inch");
+    }
 }

@@ -99,7 +99,7 @@ public sealed class WorkspacePlanTests
     {
         const int width = 64;
         const int height = 48;
-        var crop = new PixelRect(8, 6, 32, 24);
+        var crop = new ImageRect(8, 6, 32, 24);
         var recipe = Recipe(PlanOps.Invert(), GeometrySteps.Crop(crop), PlanOps.Invert());
         var sourceBytes = (long)width * height * WorkingFormat.Rgba8.BytesPerPixel();
         var croppedBytes = (long)crop.Width * crop.Height * WorkingFormat.Rgba8.BytesPerPixel();
@@ -314,7 +314,7 @@ public sealed class WorkspacePlanTests
             SourceFormat = WorkingFormat.Rgba8,
             Source = SourceCapabilities.Seekable |
                      SourceCapabilities.RandomRegion,
-            Region = new PixelRect(8, 6, 32, 20),
+            Region = new ImageRect(8, 6, 32, 20),
             Execute = new ExecuteOptions { MaxDegreeOfParallelism = 1 },
         };
         var regionPlan = PipelineCompiler.Compile(recipe, regionOptions);
@@ -369,7 +369,7 @@ public sealed class WorkspacePlanTests
         const int sourceHeight = 48;
         var recipe = Recipe(
             PlanOps.Invert(),
-            GeometrySteps.Crop(new PixelRect(2, 3, 40, 20)),
+            GeometrySteps.Crop(new ImageRect(2, 3, 40, 20)),
             GeometrySteps.Pad(1, 2, 3, 4, new RgbaColor(8, 9, 10, 255)),
             GeometrySteps.FlipHorizontal());
         var options = StreamOptions(sourceWidth, sourceHeight) with

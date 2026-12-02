@@ -1,6 +1,7 @@
 using System.Buffers;
 using System.Runtime.InteropServices;
 using Sdcb.SimdCodecs.Abstractions;
+using SimdImaging.Abstractions;
 
 namespace SimdImaging.Tests;
 
@@ -48,7 +49,7 @@ public class ImageIoTests
         using var image = TestImages.Gradient(37, 23, WorkingFormat.Rgba8);
         var expected = image.WritablePixels.ToArray();
 
-        var png = Image.Encode(image, ImageFormat.Png);
+        var png = Image.Encode(image, ContainerFormat.Png);
         using var decoded = Image.Load(png);
 
         decoded.Width.ShouldBe(37);
@@ -63,7 +64,7 @@ public class ImageIoTests
         using var image = TestImages.Gradient(19, 11, WorkingFormat.Rgba16);
         var expected = image.WritablePixels.ToArray();
 
-        var png = Image.Encode(image, ImageFormat.Png);
+        var png = Image.Encode(image, ContainerFormat.Png);
         using var decoded = Image.Load(png);
 
         decoded.Format.ShouldBe(WorkingFormat.Rgba16);
@@ -75,7 +76,7 @@ public class ImageIoTests
     public void Jpeg_Rgba8_KeepsDimensions()
     {
         using var image = TestImages.Gradient(64, 48, WorkingFormat.Rgba8);
-        var jpeg = Image.Encode(image, ImageFormat.Jpeg, new SaveOptions { JpegQuality = 85 });
+        var jpeg = Image.Encode(image, ContainerFormat.Jpeg, new SaveOptions { JpegQuality = 85 });
 
         using var decoded = Image.Load(jpeg);
         decoded.Width.ShouldBe(64);
@@ -88,9 +89,9 @@ public class ImageIoTests
     public void Region_DecodesOnlyTheRequestedRect()
     {
         using var image = TestImages.Gradient(40, 30, WorkingFormat.Rgba8);
-        var png = Image.Encode(image, ImageFormat.Png);
+        var png = Image.Encode(image, ContainerFormat.Png);
 
-        using var cropped = Image.Load(png, new LoadOptions { Region = new PixelRect(4, 6, 10, 8) });
+        using var cropped = Image.Load(png, new LoadOptions { Region = new ImageRect(4, 6, 10, 8) });
 
         cropped.Width.ShouldBe(10);
         cropped.Height.ShouldBe(8);
@@ -100,7 +101,7 @@ public class ImageIoTests
     public void MaxPixels_RefusesBeforeAllocating()
     {
         using var image = TestImages.Gradient(40, 30, WorkingFormat.Rgba8);
-        var png = Image.Encode(image, ImageFormat.Png);
+        var png = Image.Encode(image, ContainerFormat.Png);
 
         Should.Throw<InvalidOperationException>(() => Image.Load(png, new LoadOptions { MaxPixels = 100 }));
     }
@@ -118,7 +119,7 @@ public class ImageIoTests
     public void Pool_ReturnsExactlyOneBuffer()
     {
         using var source = TestImages.Gradient(16, 16, WorkingFormat.Rgba8);
-        var png = Image.Encode(source, ImageFormat.Png);
+        var png = Image.Encode(source, ContainerFormat.Png);
 
         var pool = new CountingPool();
         var image = Image.Load(png, new LoadOptions { Pool = pool });
@@ -133,7 +134,7 @@ public class ImageIoTests
     public void FloatImage_CannotBeEncodedWithoutAToneMap()
     {
         using var image = Image.Create(4, 4, WorkingFormat.Rgba32F);
-        Should.Throw<NotSupportedException>(() => Image.Encode(image, ImageFormat.Png));
+        Should.Throw<NotSupportedException>(() => Image.Encode(image, ContainerFormat.Png));
     }
 
     [Fact]
@@ -151,7 +152,7 @@ public class ImageIoTests
     {
         using var image = TestImages.Gradient(8, 8, WorkingFormat.Rgba8);
         Should.Throw<ArgumentException>(() =>
-            Image.Encode(image, ImageFormat.Png, new SaveOptions { JpegQuality = 80 }));
+            Image.Encode(image, ContainerFormat.Png, new SaveOptions { JpegQuality = 80 }));
     }
 
     [Fact]
@@ -186,7 +187,7 @@ public class ImageIoTests
     public void Load_ScaleDenominator_ProducesTheExactReduction()
     {
         using var image = TestImages.Gradient(512, 512, WorkingFormat.Rgba8);
-        var jpeg = Image.Encode(image, ImageFormat.Jpeg);
+        var jpeg = Image.Encode(image, ContainerFormat.Jpeg);
 
         using var scaled = Image.Load(jpeg, new LoadOptions { ScaleDenominator = 16 });
 
@@ -198,7 +199,7 @@ public class ImageIoTests
     public void Load_PreferNativeScale_TakesTheCodecsOwnReduction()
     {
         using var image = TestImages.Gradient(512, 512, WorkingFormat.Rgba8);
-        var jpeg = Image.Encode(image, ImageFormat.Jpeg);
+        var jpeg = Image.Encode(image, ContainerFormat.Jpeg);
 
         // JPEG scales natively to 1/8 at most, so 1/16 (32x32) negotiates to 1/8: 64x64, without the box filter.
         using var native = Image.Load(jpeg, new LoadOptions { ScaleDenominator = 16, PreferNativeScale = true });
@@ -211,14 +212,14 @@ public class ImageIoTests
     public void Load_PreferNativeScale_RejectsARegion()
     {
         using var image = TestImages.Gradient(64, 64, WorkingFormat.Rgba8);
-        var png = Image.Encode(image, ImageFormat.Png);
+        var png = Image.Encode(image, ContainerFormat.Png);
 
         // A region is expressed at the requested scale; negotiating another one would reinterpret its coordinates.
         Should.Throw<ArgumentException>(() => Image.Load(png, new LoadOptions
         {
             ScaleDenominator = 4,
             PreferNativeScale = true,
-            Region = new PixelRect(0, 0, 8, 8),
+            Region = new ImageRect(0, 0, 8, 8),
         }));
     }
 
@@ -226,7 +227,7 @@ public class ImageIoTests
     public void Load_Stream_BuffersTheRestAndLeavesTheStreamOpen()
     {
         using var image = TestImages.Gradient(9, 5, WorkingFormat.Rgba8);
-        var png = Image.Encode(image, ImageFormat.Png);
+        var png = Image.Encode(image, ContainerFormat.Png);
 
         using var seekable = new MemoryStream(png);
         using var fromMemory = Image.Load(seekable);
@@ -243,7 +244,7 @@ public class ImageIoTests
     public void TryLoad_Stream_ReturnsFalseInsteadOfThrowing()
     {
         using var image = TestImages.Gradient(4, 4, WorkingFormat.Rgba8);
-        var png = Image.Encode(image, ImageFormat.Png);
+        var png = Image.Encode(image, ContainerFormat.Png);
 
         using var good = new MemoryStream(png);
         Image.TryLoad(good, out var loaded).ShouldBeTrue();
@@ -259,7 +260,7 @@ public class ImageIoTests
     public async Task LoadAsync_MatchesTheSynchronousResult()
     {
         using var image = TestImages.Gradient(7, 4, WorkingFormat.Rgba8);
-        var png = Image.Encode(image, ImageFormat.Png);
+        var png = Image.Encode(image, ContainerFormat.Png);
         var expected = image.WritablePixels.ToArray();
         var path = Path.Combine(Path.GetTempPath(), $"simd-async-{Guid.NewGuid():N}.png");
         File.WriteAllBytes(path, png);
@@ -292,10 +293,10 @@ public class ImageIoTests
         var expected = image.WritablePixels.ToArray();
 
         // Sdcb.SimdCodecs 2.0's default: lossy, and it shows on a gradient.
-        using var lossy = Image.Load(Image.Encode(image, ImageFormat.Webp));
+        using var lossy = Image.Load(Image.Encode(image, ContainerFormat.Webp));
         lossy.WritablePixels.ToArray().ShouldNotBe(expected);
 
-        using var lossless = Image.Load(Image.Encode(image, ImageFormat.Webp,
+        using var lossless = Image.Load(Image.Encode(image, ContainerFormat.Webp,
             new SaveOptions { WebpLossless = true }));
         lossless.WritablePixels.ToArray().ShouldBe(expected);
     }
@@ -307,7 +308,7 @@ public class ImageIoTests
 
         // Even an explicit false is an error elsewhere: a field that is silently ignored is worse than a throw.
         Should.Throw<ArgumentException>(() =>
-            Image.Encode(image, ImageFormat.Png, new SaveOptions { WebpLossless = false }));
+            Image.Encode(image, ContainerFormat.Png, new SaveOptions { WebpLossless = false }));
     }
 
     [Fact]

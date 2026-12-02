@@ -1,5 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
-
 namespace SimdImaging.Abstractions;
 
 /// <summary>
@@ -38,5 +36,5 @@ public interface IRegionSource
     /// <exception cref="ArgumentException"><paramref name="region"/> is not inside the image, or
     /// <paramref name="destination"/> is not the region's size or format.</exception>
     /// <exception cref="InvalidDataException">The underlying data is malformed or ends early.</exception>
-    void ReadRegion(PixelRect region, PixelView destination);
+    void ReadRegion(ImageRect region, PixelView destination);
 }

@@ -119,7 +119,7 @@ public sealed partial class Image
 
         using var sourceLease = options.Workspace?.Reserve(sourceBytes, "tile fallback source");
         using var frame = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
-        source.ReadRegion(new PixelRect(0, 0, source.Width, source.Height), frame.View);
+        source.ReadRegion(new ImageRect(0, 0, source.Width, source.Height), frame.View);
         return CompiledPlanExecutor.ExecuteFrame(compiled, frame.View, pool, options);
     }
 
@@ -135,7 +135,7 @@ public sealed partial class Image
         for (var top = 0; top < result.Height; top += rowsPerBand)
         {
             var rows = Math.Min(rowsPerBand, result.Height - top);
-            var band = new PixelRect(0, top, result.Width, rows);
+            var band = new ImageRect(0, top, result.Width, rows);
             sink.WriteRegion(band, result.View.Slice(band));
         }
     }
@@ -209,14 +209,14 @@ public sealed partial class Image
     /// </remarks>
     /// <exception cref="NotSupportedException">The plan has no executable form.</exception>
     /// <exception cref="InvalidOperationException">The selected form does not fit the working-set ceiling.</exception>
-    public static ProcessReport ProcessTilesTo(IRegionSource source, Stream destination, ImageFormat format,
+    public static ProcessReport ProcessTilesTo(IRegionSource source, Stream destination, ContainerFormat format,
         ProcessingPlan plan, int tileWidth, int tileHeight, ExecuteOptions? options = null,
         SaveOptions? save = null, IPixelPool? pool = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(destination);
         ArgumentNullException.ThrowIfNull(plan);
-        if (format == ImageFormat.Unknown)
+        if (format == ContainerFormat.Unknown)
             throw new ArgumentException("Unknown is not an encodable format.", nameof(format));
 
         save ??= SaveOptions.Default;
@@ -260,10 +260,13 @@ public sealed partial class Image
         using (var sink = new TileEncoderSink(source.Width, source.Height, source.Format,
                    Math.Min(tileHeight, source.Height), pool, execute, cancellationToken))
         {
+            ImageExporter.GuardEncodingDepth(source.Format, format, save, "A tiled transcode");
             var encodeOptions = ImageExporter.BuildEncodeOptions(format, save);
-            using var session = ImageCodecs.CreateEncoder(format, destination, encodeOptions, leaveOpen: true);
-            var metadata = save.Metadata ?? ImageMetadata.Empty;
-            var frame = session.AddFrame(source.Width, source.Height, source.Format.ToPixelFormat(),
+            using var session = ImageCodecs.CreateEncoder(MediaContractAdapter.ToCodec(format), destination, encodeOptions, leaveOpen: true);
+            var metadata = save.Metadata is { } supplied
+                ? MediaContractAdapter.ToCodec(supplied)
+                : ImageMetadata.Empty;
+            var frame = session.AddFrame(source.Width, source.Height, MediaContractAdapter.ToCodecPixelFormat(source.Format),
                 ColorEncoding.AssumedSrgb, metadata, null);
             sink.Attach(frame);
 
@@ -287,7 +290,7 @@ public sealed partial class Image
     /// opened, so a plan or budget failure still leaves the destination untouched.
     /// </summary>
     private static ProcessReport WriteWhole(CompiledExecutionPlan compiled, ExecutionDecision decision,
-        IRegionSource source, Stream destination, ImageFormat format, int bandRows, ExecuteOptions execute,
+        IRegionSource source, Stream destination, ContainerFormat format, int bandRows, ExecuteOptions execute,
         SaveOptions save, IPixelPool? pool, CancellationToken cancellationToken)
     {
         using var result = ExecuteWhole(compiled, source, execute, pool);
@@ -295,11 +298,13 @@ public sealed partial class Image
         using var resultLease = execute.Workspace?.Reserve(resultBytes, "whole-image fallback result");
         var computedPredicted = decision.ToReport(OutputStrategy.Banded).PredictedWorkingBytes;
         var encodeOptions = ImageExporter.BuildEncodeOptions(format, save);
-        using var session = ImageCodecs.CreateEncoder(format, destination, encodeOptions, leaveOpen: true);
+        using var session = ImageCodecs.CreateEncoder(MediaContractAdapter.ToCodec(format), destination, encodeOptions, leaveOpen: true);
         using var sink = new TileEncoderSink(result.Width, result.Height, result.Format,
             Math.Max(1, Math.Min(bandRows, result.Height)), pool, execute, cancellationToken);
-        var metadata = save.Metadata ?? ImageMetadata.Empty;
-        var frame = session.AddFrame(result.Width, result.Height, result.Format.ToPixelFormat(),
+        var metadata = save.Metadata is { } supplied
+            ? MediaContractAdapter.ToCodec(supplied)
+            : ImageMetadata.Empty;
+        var frame = session.AddFrame(result.Width, result.Height, MediaContractAdapter.ToCodecPixelFormat(result.Format),
             ColorEncoding.AssumedSrgb, metadata, null);
         sink.Attach(frame);
 
@@ -317,7 +322,7 @@ public sealed partial class Image
     }
 
     /// <summary>
-    /// The path form of <see cref="ProcessTilesTo(IRegionSource, Stream, ImageFormat, ProcessingPlan, int, int, ExecuteOptions?, SaveOptions?, IPixelPool?, CancellationToken)"/>:
+    /// The path form of <see cref="ProcessTilesTo(IRegionSource, Stream, ContainerFormat, ProcessingPlan, int, int, ExecuteOptions?, SaveOptions?, IPixelPool?, CancellationToken)"/>:
     /// opens a region-readable TIFF and the destination named by its extension. The page, working format and segment
     /// cap come from <see cref="TranscodeOptions.Region"/>.
     /// </summary>
@@ -371,7 +376,7 @@ public sealed partial class Image
         public int Height => buffer.Height;
         public WorkingFormat Format => buffer.Format;
 
-        public void WriteRegion(PixelRect region, PixelView source)
+        public void WriteRegion(ImageRect region, PixelView source)
         {
             var bytes = Format.BytesPerPixel();
             if (region.Width != source.Width || region.Height != source.Height)
@@ -445,7 +450,7 @@ public sealed partial class Image
             _frame = frame;
         }
 
-        public void WriteRegion(PixelRect region, PixelView source)
+        public void WriteRegion(ImageRect region, PixelView source)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (!region.FitsIn(Width, Height) || region.Width <= 0 || region.Height <= 0)

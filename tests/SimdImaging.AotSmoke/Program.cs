@@ -1,4 +1,4 @@
-using System.Buffers.Binary;
+﻿using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -25,7 +25,7 @@ var pixels = image.WritablePixels;
 for (var i = 0; i < pixels.Length; i++)
     pixels[i] = (byte)((i * 37 + 11) & 0xFF);
 
-var png = Image.Encode(image, ImageFormat.Png);
+var png = Image.Encode(image, ContainerFormat.Png);
 Console.WriteLine($"png.bytes={png.Length} sha={Hash(png)}");
 
 using (var decoded = Image.Load(png))
@@ -34,22 +34,200 @@ using (var decoded = Image.Load(png))
     Console.WriteLine($"png.pixels sha={Hash(decoded.WritablePixels)}");
 }
 
-var jpeg = Image.Encode(image, ImageFormat.Jpeg, new SaveOptions { JpegQuality = 90 });
+var jpeg = Image.Encode(image, ContainerFormat.Jpeg, new SaveOptions { JpegQuality = 90 });
 Console.WriteLine($"jpeg.bytes={jpeg.Length} sha={Hash(jpeg)}");
 
 using (var decoded = Image.Load(jpeg))
     Console.WriteLine($"jpeg.pixels sha={Hash(decoded.WritablePixels)}");
+
+// The native-surface boundary, under ILC: an external frame is imported through the row mapping instead of a
+// decoder, so the hash here is the only proof that the mapping survived trimming.
+{
+    var packed = new byte[Width * Height * 4];
+    if (!image[0].Pixels.TryCopyTo(packed, 0, PixelFormatDescriptor.Rgba8))
+        throw new InvalidOperationException("The working buffer did not fit the packed surface.");
+
+    var packedFormat = PixelFormatDescriptor.Rgba8;
+    using var packedSurface = PixelSurface.Create(
+        new ImageDescriptor(Width, Height, ImageLayout.Packed, packedFormat,
+            [new PlaneDescriptor(PlaneRole.Color, packedFormat, Width, Height)], MediaColorInfo.AssumedSrgb),
+        PixelLease.Borrow((Memory<byte>)packed));
+
+    using var imported = Image.FromSurface(packedSurface);
+    if (!imported.WritablePixels.SequenceEqual(image.WritablePixels))
+        throw new InvalidOperationException("A packed surface did not round trip through the import boundary.");
+    Console.WriteLine($"import.surface sha={Hash(imported.WritablePixels)}");
+
+    // The outbound twin, in the same ILC run: write a described surface at its own row stride and read the
+    // same bytes back. A trimmed row writer that silently changed a component order fails this hash.
+    var exported = new byte[(Width * 4 + 8) * Height];
+    using var exportSurface = PixelSurface.Create(
+        new ImageDescriptor(Width, Height, ImageLayout.Packed, packedFormat,
+            [new PlaneDescriptor(PlaneRole.Color, packedFormat, Width, Height, rowStride: Width * 4 + 8)],
+            MediaColorInfo.AssumedSrgb),
+        PixelLease.Borrow((Memory<byte>)exported));
+    imported.CopyTo(exportSurface);
+    if (!exported.AsSpan(0, Width * 4).SequenceEqual(packed.AsSpan(0, Width * 4)))
+        throw new InvalidOperationException("The export boundary wrote the wrong pixels.");
+    Console.WriteLine($"export.surface sha={Hash(exported)}");
+
+    // YCbCr export under ILC: 4:2:0 limited-range planar, then back through the import path. The hash pins the
+    // matrix, the range and the chroma averaging together — a trimmed float path that changed one constant
+    // fails it, and the round trip proves the two directions still describe one layout.
+    {
+        var outFormat = PixelFormatDescriptor.YCbCr(8);
+        var outChromaWidth = Width / 2;
+        var outChromaHeight = Height / 2;
+        var outLumaBytes = Width * Height;
+        var outChromaBytes = outChromaWidth * outChromaHeight;
+        var outYuvBytes = new byte[outLumaBytes + 2 * outChromaBytes];
+        var outYuvColor = new MediaColorInfo(ColorSignalling.Signalled, MediaColorPrimaries.Bt709,
+            SampleTransferCurve.Srgb, MediaMatrixCoefficients.Bt709, fullRange: false);
+        using var outYuvSurface = PixelSurface.Create(
+            new ImageDescriptor(Width, Height, ImageLayout.Planar, outFormat,
+                [
+                    new PlaneDescriptor(PlaneRole.Luma, outFormat, Width, Height),
+                    new PlaneDescriptor(PlaneRole.ChromaCb, outFormat, outChromaWidth, outChromaHeight,
+                        offset: outLumaBytes, subsamplingX: 2, subsamplingY: 2),
+                    new PlaneDescriptor(PlaneRole.ChromaCr, outFormat, outChromaWidth, outChromaHeight,
+                        offset: outLumaBytes + outChromaBytes, subsamplingX: 2, subsamplingY: 2),
+                ],
+                outYuvColor),
+            PixelLease.Borrow((Memory<byte>)outYuvBytes));
+
+        imported.CopyTo(outYuvSurface, ConversionPolicy.AllowChromaResample);
+        using var roundTripped = Image.FromSurface(outYuvSurface,
+            new SurfaceImportOptions { Conversion = ConversionPolicy.AllowChromaResample });
+        Console.WriteLine($"export.yuv sha={Hash(outYuvBytes)}");
+        Console.WriteLine($"export.yuv.roundtrip sha={Hash(roundTripped.WritablePixels)}");
+    }
+
+    // Batch and frame orchestration under ILC: both compile one plan and reuse it, so their hashes prove the
+    // shared-plan path trims to the same bytes as the single-image path. The batch output must equal the
+    // single-image pipeline byte for byte; the frame run must equal it too, with timing preserved.
+    {
+        using var second = Image.Create(Width, Height, WorkingFormat.Rgba8);
+        var secondPixels = second.WritablePixels;
+        for (var i = 0; i < secondPixels.Length; i++)
+            secondPixels[i] = (byte)((i * 19 + 5) & 0xFF);
+
+        using var batch = ImageBatch.Create([image, second]);
+        batch.Contrast(1.2f).GaussianBlur(1f);
+        var batchResult = batch.Run();
+        if (batchResult.Failures.Count != 0 || batchResult.Images.Count != 2)
+            throw new InvalidOperationException("The batch did not run both images cleanly.");
+        using var batchExpected = image.Pipe().Contrast(1.2f).GaussianBlur(1f).ToImage();
+        if (!batchResult.Images[0].WritablePixels.SequenceEqual(batchExpected.WritablePixels))
+            throw new InvalidOperationException("The batch path differs from the single-image path.");
+        Console.WriteLine($"batch.run sha={Hash(batchResult.Images[0].WritablePixels)}");
+        foreach (var result in batchResult.Images)
+            result.Dispose();
+    }
+
+    {
+        var frameBytes = new byte[Width * Height * 4];
+        image[0].Pixels.TryCopyTo(frameBytes, 0, PixelFormatDescriptor.Rgba8);
+        var frameFormat = PixelFormatDescriptor.Rgba8;
+        var frameDescriptor = new ImageDescriptor(Width, Height, ImageLayout.Packed, frameFormat,
+            [new PlaneDescriptor(PlaneRole.Color, frameFormat, Width, Height)], MediaColorInfo.AssumedSrgb);
+
+        static async IAsyncEnumerable<MediaFrame> OneFrame(
+            ImageDescriptor descriptor, byte[] bytes, TimeBase timeBase)
+        {
+            await Task.Yield();
+            yield return new MediaFrame(
+                PixelSurface.Create(descriptor, PixelLease.Borrow((Memory<byte>)bytes)), timeBase, 0, 3000);
+        }
+
+        var frameHashes = new List<byte[]>();
+        using var sequence = FrameSequence.Create();
+        sequence.Contrast(1.2f).GaussianBlur(1f);
+        // Synchronous wait keeps top-level Main synchronous: an `await` here would turn the whole program into
+        // an async state machine and invalidate the Span locals the earlier surface checks rely on.
+        var report = sequence.RunAsync(
+            OneFrame(frameDescriptor, frameBytes, new TimeBase(1, 90_000)),
+            frame =>
+            {
+                if (frame.Pts != 0 || frame.Duration != 3000 || frame.TimeBase != new TimeBase(1, 90_000))
+                    throw new InvalidOperationException("The frame run did not preserve time semantics.");
+                frameHashes.Add(frame.Image.WritablePixels.ToArray());
+                return ValueTask.CompletedTask;
+            }).GetAwaiter().GetResult();
+        if (report.Processed != 1)
+            throw new InvalidOperationException("The frame run did not process the single frame.");
+        using var frameExpected = image.Pipe().Contrast(1.2f).GaussianBlur(1f).ToImage();
+        if (!frameHashes[0].AsSpan().SequenceEqual(frameExpected.WritablePixels))
+            throw new InvalidOperationException("The frame path differs from the single-image path.");
+        Console.WriteLine($"frame.run sha={Hash(frameHashes[0])}");
+    }
+
+    var yuvFormat = PixelFormatDescriptor.YCbCr(8);
+    var chromaWidth = Width / 2;
+    var chromaHeight = Height / 2;
+    var planar = new byte[Width * Height + 2 * chromaWidth * chromaHeight];
+    for (var i = 0; i < planar.Length; i++)
+        planar[i] = (byte)((i * 53 + 7) & 0xFF);
+
+    using var yuvSurface = PixelSurface.Create(
+        new ImageDescriptor(Width, Height, ImageLayout.Planar, yuvFormat,
+            [
+                new PlaneDescriptor(PlaneRole.Luma, yuvFormat, Width, Height),
+                new PlaneDescriptor(PlaneRole.ChromaCb, yuvFormat, chromaWidth, chromaHeight,
+                    offset: Width * Height, subsamplingX: 2, subsamplingY: 2),
+                new PlaneDescriptor(PlaneRole.ChromaCr, yuvFormat, chromaWidth, chromaHeight,
+                    offset: Width * Height + chromaWidth * chromaHeight, subsamplingX: 2, subsamplingY: 2),
+            ],
+            new MediaColorInfo(ColorSignalling.Signalled, MediaColorPrimaries.Bt709,
+                SampleTransferCurve.Srgb, MediaMatrixCoefficients.Bt709, fullRange: true)),
+        PixelLease.Borrow((Memory<byte>)planar));
+
+    using var yuvImage = Image.FromSurface(yuvSurface,
+        new SurfaceImportOptions { Conversion = ConversionPolicy.AllowChromaResample });
+    Console.WriteLine($"import.planar sha={Hash(yuvImage.WritablePixels)}");
+
+    // And the interleaved variant: same pixels presented as an NV12 pair, proving the component stride in
+    // YuvLayout survived trimming.
+    var semiFormat = PixelFormatDescriptor.YCbCr(8);
+    var semiChroma = new PixelFormatDescriptor(
+        ColorModel.YCbCr, ComponentOrder.CbCr, SampleType.UInt8, 8, 8);
+    var semiBytes = new byte[planar.Length];
+    for (var i = 0; i < Width * Height; i++)
+        semiBytes[i] = planar[i];
+    for (var i = 0; i < chromaWidth * chromaHeight; i++)
+    {
+        semiBytes[Width * Height + i * 2] = planar[Width * Height + i];
+        semiBytes[Width * Height + i * 2 + 1] =
+            planar[Width * Height + chromaWidth * chromaHeight + i];
+    }
+
+    using var semiSurface = PixelSurface.Create(
+        new ImageDescriptor(Width, Height, ImageLayout.SemiPlanar, semiFormat,
+            [
+                new PlaneDescriptor(PlaneRole.Luma, semiFormat, Width, Height),
+                new PlaneDescriptor(PlaneRole.ChromaCb, semiChroma, chromaWidth, chromaHeight,
+                    offset: Width * Height, subsamplingX: 2, subsamplingY: 2),
+            ],
+            new MediaColorInfo(ColorSignalling.Signalled, MediaColorPrimaries.Bt709,
+                SampleTransferCurve.Srgb, MediaMatrixCoefficients.Bt709, fullRange: true)),
+        PixelLease.Borrow((Memory<byte>)semiBytes));
+
+    using var semiImage = Image.FromSurface(semiSurface,
+        new SurfaceImportOptions { Conversion = ConversionPolicy.AllowChromaResample });
+    if (!semiImage.WritablePixels.SequenceEqual(yuvImage.WritablePixels))
+        throw new InvalidOperationException("NV12 and planar YUV disagreed under ILC.");
+    Console.WriteLine($"import.semiplanar sha={Hash(semiImage.WritablePixels)}");
+}
 
 // The band pump, under ILC: same bytes as the whole-image path, or the streaming claim is not a claim.
 var streamPlan = new ProcessingPlan().Add(PlanOps.GaussianBlur(1f)).Add(PlanOps.Contrast(1.1f));
 using (var streamSource = new MemoryStream(png))
 using (var streamSink = new MemoryStream())
 {
-    var streamReport = ImageTranscode.From(streamSource).GaussianBlur(1f).Contrast(1.1f).Run(streamSink, ImageFormat.Png);
+    var streamReport = ImageTranscode.From(streamSource).GaussianBlur(1f).Contrast(1.1f).Run(streamSink, ContainerFormat.Png);
     ((int)streamReport.Mode).ShouldBe((int)ProcessMode.Streamed);
     ((int)streamReport.Refusal).ShouldBe((int)StreamRefusal.None);
     using var streamExpected = image.Apply(streamPlan);
-    var expectedBytes = Image.Encode(streamExpected, ImageFormat.Png);
+    var expectedBytes = Image.Encode(streamExpected, ContainerFormat.Png);
     if (!streamSink.ToArray().AsSpan().SequenceEqual(expectedBytes))
         throw new InvalidOperationException("Streamed output differs from the whole-image path.");
     Console.WriteLine($"stream.plan sha={Hash(streamSink.ToArray())}");
@@ -58,7 +236,7 @@ using (var streamSink = new MemoryStream())
 // The region path, under ILC: a rectangle of an in-memory source, and a rectangle of a TIFF, both compared with
 // the whole-image path inside the entry so a green hash means the promise held.
 var regionPlan = new ProcessingPlan().Add(PlanOps.GaussianBlur(1f)).Add(PlanOps.Contrast(1.1f));
-var region = new PixelRect(11, 9, 20, 16);
+var region = new ImageRect(11, 9, 20, 16);
 using (var wholeRegion = image.Apply(regionPlan))
 using (var expectedRegion = wholeRegion.Pipe().Crop(region).ToImage())
 using (var actualRegion = Image.Create(region.Width, region.Height, WorkingFormat.Rgba8))
@@ -117,10 +295,10 @@ using (var tiffBytes = new MemoryStream())
 using (var resizeSource = new MemoryStream(png))
 using (var resizeSink = new MemoryStream())
 {
-    var resizeReport = ImageTranscode.From(resizeSource).Resize(31, 23).Run(resizeSink, ImageFormat.Png);
+    var resizeReport = ImageTranscode.From(resizeSource).Resize(31, 23).Run(resizeSink, ContainerFormat.Png);
     resizeReport.Height.ShouldBe(23);
     using var resizeExpected = image.Pipe().Resize(31, 23, Resampler.Bicubic).ToImage();
-    var resizeBytes = Image.Encode(resizeExpected, ImageFormat.Png);
+    var resizeBytes = Image.Encode(resizeExpected, ContainerFormat.Png);
     if (!resizeSink.ToArray().AsSpan().SequenceEqual(resizeBytes))
         throw new InvalidOperationException("The streaming resize differs from the whole-image resize.");
     Console.WriteLine($"resize.stream sha={Hash(resizeSink.ToArray())}");
@@ -132,10 +310,10 @@ using (var planResizeSink = new MemoryStream())
 {
     var resizePlan = new ProcessingPlan().Add(PlanOps.GaussianBlur(1f));
     var planReport = ImageTranscode.From(planResizeSource).GaussianBlur(1f).Resize(31, 23)
-        .Run(planResizeSink, ImageFormat.Png);
+        .Run(planResizeSink, ContainerFormat.Png);
     planReport.Width.ShouldBe(31);
     using var planExpected = image.Pipe().GaussianBlur(1f).Resize(31, 23, Resampler.Bicubic).ToImage();
-    var planBytes = Image.Encode(planExpected, ImageFormat.Png);
+    var planBytes = Image.Encode(planExpected, ContainerFormat.Png);
     if (!planResizeSink.ToArray().AsSpan().SequenceEqual(planBytes))
         throw new InvalidOperationException("The planned streaming resize differs from the whole chain.");
     Console.WriteLine($"resize.plan sha={Hash(planResizeSink.ToArray())}");
@@ -145,12 +323,12 @@ using (var planResizeSink = new MemoryStream())
     using var afterResizeSink = new MemoryStream();
     var afterPlan = new ProcessingPlan().Add(PlanOps.Contrast(1.05f));
     var afterReport = ImageTranscode.From(afterResizeSource).GaussianBlur(1f).Resize(31, 23).Contrast(1.05f)
-        .Run(afterResizeSink, ImageFormat.Png);
+        .Run(afterResizeSink, ContainerFormat.Png);
     afterReport.Width.ShouldBe(31);
     using var afterWhole = image.Apply(resizePlan);
     using var afterResized = afterWhole.Pipe().Resize(31, 23, Resampler.Bicubic).ToImage();
     using var afterExpected = afterResized.Apply(afterPlan);
-    var afterBytes = Image.Encode(afterExpected, ImageFormat.Png);
+    var afterBytes = Image.Encode(afterExpected, ContainerFormat.Png);
     if (!afterResizeSink.ToArray().AsSpan().SequenceEqual(afterBytes))
         throw new InvalidOperationException("The resize between two plans differs from apply, resize, apply.");
     Console.WriteLine($"resize.after sha={Hash(afterResizeSink.ToArray())}");
@@ -175,10 +353,10 @@ using (var builderSink = new MemoryStream())
     var builderReport = ImageTranscode.From(builderSource)
         .GaussianBlur(1f)
         .Resize(31, 23)
-        .Run(builderSink, ImageFormat.Png);
+        .Run(builderSink, ContainerFormat.Png);
     builderReport.Width.ShouldBe(31);
     using var builderExpected = image.Pipe().GaussianBlur(1f).Resize(31, 23).ToImage();
-    var builderBytes = Image.Encode(builderExpected, ImageFormat.Png);
+    var builderBytes = Image.Encode(builderExpected, ContainerFormat.Png);
     if (!builderSink.ToArray().AsSpan().SequenceEqual(builderBytes))
         throw new InvalidOperationException("The file builder differs from the fluent chain.");
     Console.WriteLine($"file.builder sha={Hash(builderSink.ToArray())}");
@@ -188,17 +366,17 @@ using (var builderSink = new MemoryStream())
 using (var cropSource = new MemoryStream(png))
 using (var cropSink = new MemoryStream())
 {
-    var cropRect = new PixelRect(10, 8, 40, 30);
+    var cropRect = new ImageRect(10, 8, 40, 30);
     var padColor = new RgbaColor(20, 40, 60, 255);
     var cropReport = ImageTranscode.From(cropSource).Crop(cropRect).Pad(3, padColor).FlipHorizontal()
-        .GaussianBlur(1f).Resize(21, 17).Run(cropSink, ImageFormat.Png);
+        .GaussianBlur(1f).Resize(21, 17).Run(cropSink, ContainerFormat.Png);
     cropReport.Width.ShouldBe(21);
     using var cropCropped = image.Pipe().Crop(cropRect).ToImage();
     using var cropPadded = cropCropped.Pipe().Pad(3, padColor).ToImage();
     using var cropFlipped = cropPadded.Pipe().FlipHorizontal().ToImage();
     using var cropFiltered = cropFlipped.Pipe().GaussianBlur(1f).ToImage();
     using var cropExpected = cropFiltered.Pipe().Resize(21, 17).ToImage();
-    var cropBytes = Image.Encode(cropExpected, ImageFormat.Png);
+    var cropBytes = Image.Encode(cropExpected, ContainerFormat.Png);
     if (!cropSink.ToArray().AsSpan().SequenceEqual(cropBytes))
         throw new InvalidOperationException("The streaming geometry chain differs from the in-memory one.");
     Console.WriteLine($"file.geometry sha={Hash(cropSink.ToArray())}");
@@ -209,7 +387,7 @@ var widePixels = MemoryMarshal.Cast<byte, ushort>(wide.WritablePixels);
 for (var i = 0; i < widePixels.Length; i++)
     widePixels[i] = (ushort)(i * 1031 + 13);
 
-var png16 = Image.Encode(wide, ImageFormat.Png);
+var png16 = Image.Encode(wide, ContainerFormat.Png);
 Console.WriteLine($"png16.bytes={png16.Length} sha={Hash(png16)}");
 
 using (var decoded = Image.Load(png16))
@@ -217,7 +395,7 @@ using (var decoded = Image.Load(png16))
 
 // Processing operators are in the smoke on purpose: float resampling must produce the same bytes
 // under ILC as under the JIT, or "AOT output == JIT output" only covers the codec boundary.
-using (var cropped = image.Pipe().Crop(new PixelRect(8, 6, 32, 24)).ToImage())
+using (var cropped = image.Pipe().Crop(new ImageRect(8, 6, 32, 24)).ToImage())
     Console.WriteLine($"crop sha={Hash(cropped.WritablePixels)}");
 
 using (var resized = image.Pipe().Resize(31, 19, Resampler.Bicubic).ToImage())
@@ -460,8 +638,8 @@ using (var dithered = image.Pipe().DitherToPalette(PaletteQuantizer.WebSafe).ToI
 
 using (var gradient = Image.Create(64, 48, WorkingFormat.Rgba8))
 {
-    gradient.LinearGradient(new PixelRect(0, 0, 64, 24), new RgbaColor(0, 0, 0, 255), new RgbaColor(255, 120, 0, 255), 30f);
-    gradient.RadialGradient(new PixelRect(0, 24, 64, 24), 32f, 36f, 24f, new RgbaColor(255, 255, 255, 255), new RgbaColor(0, 0, 128, 255));
+    gradient.LinearGradient(new ImageRect(0, 0, 64, 24), new RgbaColor(0, 0, 0, 255), new RgbaColor(255, 120, 0, 255), 30f);
+    gradient.RadialGradient(new ImageRect(0, 24, 64, 24), 32f, 36f, 24f, new RgbaColor(255, 255, 255, 255), new RgbaColor(0, 0, 128, 255));
     Console.WriteLine($"gradient sha={Hash(gradient.WritablePixels)}");
 }
 
@@ -523,16 +701,16 @@ using (var crossGuided = image.Pipe().GuidedFilter(guide, 2, 1e-4f).ToImage())
 using (var canvas = Image.Create(64, 48, WorkingFormat.Rgba8))
 {
     canvas.Fill(new RgbaColor(7, 8, 9, 255));
-    canvas.FillRect(new PixelRect(4, 3, 20, 10), new RgbaColor(200, 100, 50, 128));
-    canvas.DrawRect(new PixelRect(2, 2, 40, 30), new RgbaColor(0, 255, 0, 255), 2);
+    canvas.FillRect(new ImageRect(4, 3, 20, 10), new RgbaColor(200, 100, 50, 128));
+    canvas.DrawRect(new ImageRect(2, 2, 40, 30), new RgbaColor(0, 255, 0, 255), 2);
     canvas.DrawLine(0, 47, 63, 0, new RgbaColor(255, 255, 255, 255));
-    canvas.FillEllipse(new PixelRect(10, 10, 20, 14), new RgbaColor(90, 20, 200, 255));
+    canvas.FillEllipse(new ImageRect(10, 10, 20, 14), new RgbaColor(90, 20, 200, 255));
     canvas.FillPolygon(new[] { new PixelPoint(40, 30), new PixelPoint(60, 34), new PixelPoint(44, 46) },
         new RgbaColor(250, 240, 10, 255));
     Console.WriteLine($"draw sha={Hash(canvas.WritablePixels)}");
 }
 
-using (var overlay = image.Pipe().Crop(new PixelRect(2, 3, 9, 7)).Resize(9, 7, Resampler.Nearest).ToImage())
+using (var overlay = image.Pipe().Crop(new ImageRect(2, 3, 9, 7)).Resize(9, 7, Resampler.Nearest).ToImage())
 using (var baseImage = image.Pipe().Resize(64, 48, Resampler.Nearest).ToImage())
 {
     using (var composed = baseImage.Pipe().Composite(overlay, 5, 5).ToImage())
@@ -609,7 +787,7 @@ internal sealed class SmokeRegionSource(PixelView image) : IRegionSource
 
     public WorkingFormat Format => image.Format;
 
-    public void ReadRegion(PixelRect region, PixelView destination)
+    public void ReadRegion(ImageRect region, PixelView destination)
     {
         var rowBytes = region.Width * image.Format.BytesPerPixel();
         for (var y = 0; y < region.Height; y++)

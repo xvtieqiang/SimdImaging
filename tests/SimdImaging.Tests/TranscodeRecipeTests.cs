@@ -26,9 +26,9 @@ public sealed class TranscodeRecipeTests
             using (var image = TestImages.Gradient(120, 80, WorkingFormat.Rgba8))
                 Image.Save(image, source);
 
-            var rect = new PixelRect(10, 5, 20, 20);
+            var rect = new ImageRect(10, 5, 20, 20);
             using var output = new MemoryStream();
-            ImageTranscode.From(source).Resize(60, 40).Crop(rect).Run(output, ImageFormat.Png);
+            ImageTranscode.From(source).Resize(60, 40).Crop(rect).Run(output, ContainerFormat.Png);
 
             output.Position = 0;
             using var actual = Image.Load(output);
@@ -145,7 +145,7 @@ public sealed class TranscodeRecipeTests
             File.WriteAllBytes(source, TiffFixture.Strips(64, 48, PixelFormat.Rgb24, TestPattern(64, 48, 3)));
 
             Should.Throw<NotSupportedException>(() =>
-                ImageTranscode.From(source).Region(new PixelRect(8, 6, 32, 24)).Resize(16, 12).Contrast(1.1f)
+                ImageTranscode.From(source).Region(new ImageRect(8, 6, 32, 24)).Resize(16, 12).Contrast(1.1f)
                     .ToImage());
         }
         finally

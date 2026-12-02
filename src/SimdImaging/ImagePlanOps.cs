@@ -83,7 +83,7 @@ public sealed partial class Image
     /// The compiler's account of this image and plan: backend, refusals, sections, per-step requirements and source
     /// regions, and the workspace prediction. It compiles without executing.
     /// </summary>
-    public PlanExplanation Explain(ProcessingPlan plan, PixelRect? region = null)
+    public PlanExplanation Explain(ProcessingPlan plan, ImageRect? region = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ThrowIfMultiFrame();

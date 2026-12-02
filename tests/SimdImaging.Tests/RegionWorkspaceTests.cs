@@ -32,7 +32,7 @@ public sealed class RegionWorkspaceTests
 
             var report = ImageTranscode.From(source)
                 .WithOptions(options)
-                .Region(new PixelRect(8, 6, 32, 24))
+                .Region(new ImageRect(8, 6, 32, 24))
                 .Invert()
                 .Run(destination);
 
@@ -72,7 +72,7 @@ public sealed class RegionWorkspaceTests
 
             Should.Throw<InvalidOperationException>(() => ImageTranscode.From(source)
                 .WithOptions(options)
-                .Region(new PixelRect(8, 6, 32, 24))
+                .Region(new ImageRect(8, 6, 32, 24))
                 .Invert()
                 .Run(destination));
 
@@ -115,7 +115,7 @@ public sealed class RegionWorkspaceTests
 
             var error = Should.Throw<InvalidOperationException>(() => ImageTranscode.From(source)
                 .WithOptions(options)
-                .Region(new PixelRect(8, 6, 32, 24))
+                .Region(new ImageRect(8, 6, 32, 24))
                 .Invert()
                 .Run(destination));
 

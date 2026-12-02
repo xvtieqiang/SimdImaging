@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using Sdcb.SimdCodecs.Abstractions;
+using SimdImaging.Abstractions;
 
 namespace SimdImaging.Tests;
 
@@ -27,7 +28,7 @@ public class DrawOpsTests
     {
         using var image = Image.Create(4, 4, WorkingFormat.Rgba8);
         image.Fill(RgbaColor.Black);
-        image.FillRect(new PixelRect(-1, -1, 3, 3), RgbaColor.White);
+        image.FillRect(new ImageRect(-1, -1, 3, 3), RgbaColor.White);
 
         At(image, 0, 0).ShouldBe(new byte[] { 255, 255, 255, 255 });
         At(image, 1, 1).ShouldBe(new byte[] { 255, 255, 255, 255 });
@@ -40,7 +41,7 @@ public class DrawOpsTests
     {
         using var image = Image.Create(3, 3, WorkingFormat.Rgba8);
         image.Fill(new RgbaColor(1, 2, 3, 255));
-        image.FillRect(new PixelRect(10, 10, 5, 5), RgbaColor.White);
+        image.FillRect(new ImageRect(10, 10, 5, 5), RgbaColor.White);
 
         At(image, 2, 2).ShouldBe(new byte[] { 1, 2, 3, 255 });
     }
@@ -135,7 +136,7 @@ public class DrawOpsTests
     {
         using var image = Image.Create(6, 6, WorkingFormat.Rgba8);
         image.Fill(RgbaColor.Black);
-        image.DrawRect(new PixelRect(1, 1, 4, 4), RgbaColor.White);
+        image.DrawRect(new ImageRect(1, 1, 4, 4), RgbaColor.White);
 
         At(image, 1, 1).ShouldBe(new byte[] { 255, 255, 255, 255 });
         At(image, 4, 4).ShouldBe(new byte[] { 255, 255, 255, 255 });
@@ -148,7 +149,7 @@ public class DrawOpsTests
     {
         using var image = Image.Create(8, 8, WorkingFormat.Rgba8);
         image.Fill(RgbaColor.Black);
-        image.DrawRect(new PixelRect(1, 1, 5, 5), RgbaColor.White, thickness: 2);
+        image.DrawRect(new ImageRect(1, 1, 5, 5), RgbaColor.White, thickness: 2);
 
         At(image, 2, 1).ShouldBe(new byte[] { 255, 255, 255, 255 });
         At(image, 2, 2).ShouldBe(new byte[] { 255, 255, 255, 255 });
@@ -159,7 +160,7 @@ public class DrawOpsTests
     public void DrawRect_RejectsNonPositiveThickness()
     {
         using var image = Image.Create(3, 3, WorkingFormat.Rgba8);
-        Should.Throw<ArgumentOutOfRangeException>(() => image.DrawRect(new PixelRect(0, 0, 2, 2), RgbaColor.White, 0));
+        Should.Throw<ArgumentOutOfRangeException>(() => image.DrawRect(new ImageRect(0, 0, 2, 2), RgbaColor.White, 0));
     }
 
     [Fact]
@@ -167,7 +168,7 @@ public class DrawOpsTests
     {
         using var image = Image.Create(9, 9, WorkingFormat.Rgba8);
         image.Fill(RgbaColor.Black);
-        image.FillEllipse(new PixelRect(0, 0, 9, 9), RgbaColor.White);
+        image.FillEllipse(new ImageRect(0, 0, 9, 9), RgbaColor.White);
 
         At(image, 4, 4).ShouldBe(new byte[] { 255, 255, 255, 255 });
         At(image, 0, 0).ShouldBe(new byte[] { 0, 0, 0, 255 });
@@ -183,7 +184,7 @@ public class DrawOpsTests
     {
         using var image = Image.Create(5, 5, WorkingFormat.Rgba8);
         image.Fill(RgbaColor.Black);
-        image.FillEllipse(new PixelRect(-2, -2, 6, 6), RgbaColor.White);
+        image.FillEllipse(new ImageRect(-2, -2, 6, 6), RgbaColor.White);
 
         At(image, 2, 2).ShouldBe(new byte[] { 255, 255, 255, 255 });
         At(image, 4, 4).ShouldBe(new byte[] { 0, 0, 0, 255 });

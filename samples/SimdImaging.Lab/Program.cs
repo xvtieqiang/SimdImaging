@@ -353,7 +353,7 @@ app.MapPost("/api/sample", (SampleRequest request) =>
 
     using var image = RenderSample(width, height, kind);
 
-    var encoded = OurImage.Encode(image, Sdcb.SimdCodecs.Abstractions.ImageFormat.Png);
+    var encoded = OurImage.Encode(image, ContainerFormat.Png);
     var sampleId = Guid.NewGuid().ToString("N");
     StoreImage(sampleId, new Entry(encoded, "image/png", width, height, "Rgba8"));
     return Results.Json(new
@@ -657,11 +657,11 @@ static byte[] EncodeView(PixelView view, bool snapshot = false)
     using var copy = ToImage(view);
 
     if (!snapshot || view.Width <= SnapshotMaxWidth)
-        return OurImage.Encode(copy, Sdcb.SimdCodecs.Abstractions.ImageFormat.Png);
+        return OurImage.Encode(copy, ContainerFormat.Png);
 
     var height = Math.Max(1, (int)Math.Round(view.Height * (SnapshotMaxWidth / (double)view.Width)));
     using var scaled = copy.Pipe().Resize(SnapshotMaxWidth, height, Resampler.Bilinear).ToImage();
-    return OurImage.Encode(scaled, Sdcb.SimdCodecs.Abstractions.ImageFormat.Png);
+    return OurImage.Encode(scaled, ContainerFormat.Png);
 }
 
 // PNG, not JPEG, even for snapshots: the chain view has to work on alpha-bearing images and JPEG has no alpha.
@@ -763,7 +763,7 @@ static MeasureResult MeasureOurs(byte[] source, OpSpec spec, IReadOnlyDictionary
 
         using var encodeSource = OurImage.Load(source);
         using var final = Run(encodeSource);
-        var png = OurImage.Encode(final, Sdcb.SimdCodecs.Abstractions.ImageFormat.Png);
+        var png = OurImage.Encode(final, ContainerFormat.Png);
 
         return new MeasureResult(best.Ms, best.Alloc, Environment.WorkingSet, width, height, png.Length, png, null);
     }

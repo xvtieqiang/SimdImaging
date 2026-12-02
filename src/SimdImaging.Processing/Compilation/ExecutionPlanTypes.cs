@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 
 namespace SimdImaging.Processing.Compilation;
@@ -54,7 +53,7 @@ internal sealed record ExecutionRequest
     internal SinkCapabilities Sink { get; init; }
 
     /// <summary>The rectangle the caller asked for; a data-access constraint, never a ranking hint.</summary>
-    internal PixelRect? Region { get; init; }
+    internal ImageRect? Region { get; init; }
 
     /// <summary>True when the entry point is a tile walk; it makes Tile the preferred candidate under Auto.</summary>
     internal bool TileRequested { get; init; }

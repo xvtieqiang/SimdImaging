@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Compilation;
 using SimdImaging.Processing.Contracts;

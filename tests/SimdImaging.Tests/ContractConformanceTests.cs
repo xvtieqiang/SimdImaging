@@ -215,8 +215,8 @@ public sealed class ContractConformanceTests
         contract.Requirements.Partition.ShouldBe(Partitioning.WholeImage);
 
         // A block grid answers with the block, not with a constant radius around the request.
-        var mapped = contract.Footprint.MapSourceRect(new PixelRect(9, 9, 2, 2), 64, 48);
-        mapped.ShouldBe(new PixelRect(8, 8, 8, 8));
+        var mapped = contract.Footprint.MapSourceRect(new ImageRect(9, 9, 2, 2), 64, 48);
+        mapped.ShouldBe(new ImageRect(8, 8, 8, 8));
     }
 
     [Fact]

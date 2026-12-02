@@ -44,7 +44,8 @@ public sealed partial class Image
             throw;
         }
 
-        return new Image(frames, BuildInfo(Width, Height, Format, frames.Length), Format, ColorEncoding, Metadata);
+        return new Image(frames, BuildInfo(Width, Height, Format, frames.Length), Format, CodecColor, CodecMetadata)
+            .InheritContract(this);
     }
 
     /// <summary>
@@ -85,7 +86,7 @@ public sealed partial class Image
                     throw new ArgumentException(
                         $"Frame {i} is {frame.Width}x{frame.Height}, larger than the {width}x{height} canvas.", nameof(frames));
 
-                var next = canvas.Pipe().DrawImage(frame, new PixelRect(0, 0, frame.Width, frame.Height)).ToImage();
+                var next = canvas.Pipe().DrawImage(frame, new ImageRect(0, 0, frame.Width, frame.Height)).ToImage();
                 canvas.Dispose();
                 canvas = next;
                 composed[i] = new ImageFrame(canvas[0].Pixels.Clone(), frameDuration);
@@ -103,7 +104,7 @@ public sealed partial class Image
         }
 
         return new Image(composed, frames[0].BuildInfo(width, height, format, composed.Length), format,
-            frames[0].ColorEncoding, frames[0].Metadata);
+            frames[0].CodecColor, frames[0].CodecMetadata).InheritContract(frames[0]);
     }
 
     
@@ -126,27 +127,31 @@ public sealed partial class Image
 
         using (decoded)
         {
-            var format = WorkingFormatExtensions.FromSampleFormat(decoded.SampleFormat);
-            var buffer = ImageImporter.ToBuffer(decoded, format);
+            var format = MediaContractAdapter.FromCodecSampleFormat(decoded.SampleFormat);
+            var buffer = ImageImporter.ToBuffer(decoded, format, null, ConversionPolicy.Strict, out var conversion);
 
-            var info = new ImageInfo(decoded.Width, decoded.Height, 4, format.ToSampleFormat())
+            var info = new ImageInfo(decoded.Width, decoded.Height, 4, MediaContractAdapter.ToCodecSampleFormat(format))
             {
                 ColorEncoding = decoded.ColorEncoding,
             };
-            thumbnail = new Image([new ImageFrame(buffer, null)], info, format, decoded.ColorEncoding, decoded.Metadata);
+            thumbnail = new Image([new ImageFrame(buffer, null)], info, format, decoded.ColorEncoding, decoded.Metadata)
+            {
+                NativeFormat = ImageImporter.NativeFormatOf(decoded),
+                Conversion = conversion,
+            };
             return true;
         }
     }
 
     private ImageInfo BuildInfo(int width, int height, WorkingFormat format, int frameCount) =>
-        new(width, height, 4, format.ToSampleFormat())
+        new(width, height, 4, MediaContractAdapter.ToCodecSampleFormat(format))
         {
-            Format = Info.Format,
+            Format = CodecInfo.Format,
             BitDepth = Info.BitDepth,
-            Orientation = Info.Orientation,
+            Orientation = (ImageOrientation)(int)Info.Orientation,
             FrameCount = frameCount,
-            ColorEncoding = ColorEncoding,
-            Resolution = Info.Resolution,
+            ColorEncoding = CodecColor,
+            Resolution = CodecInfo.Resolution,
             HasThumbnail = Info.HasThumbnail,
         };
 }

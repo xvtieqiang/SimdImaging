@@ -105,7 +105,7 @@ public sealed class GainMappedImage : IDisposable
     /// <param name="region">The rectangle, in base pixels.</param>
     /// <param name="pool">Where the destinations are rented.</param>
     /// <exception cref="ArgumentException">The rectangle does not lie inside the base image.</exception>
-    public GainMappedImage Crop(PixelRect region, IPixelPool? pool = null)
+    public GainMappedImage Crop(ImageRect region, IPixelPool? pool = null)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -461,7 +461,7 @@ public sealed class GainMappedImage : IDisposable
         ObjectDisposedException.ThrowIf(_disposed, this);
         options ??= SaveOptions.Default;
 
-        var baseJpeg = Image.Encode(Base, ImageFormat.Jpeg, options);
+        var baseJpeg = Image.Encode(Base, ContainerFormat.Jpeg, options);
         var gainJpeg = EncodeGainMap(options.JpegQuality ?? 90);
         return JpegGainMap.Assemble(baseJpeg, gainJpeg, ToCodecMetadata(Parameters));
     }
@@ -494,7 +494,7 @@ public sealed class GainMappedImage : IDisposable
     }
 
     /// <summary>Rounds toward the outside of the region so a partly covered gain sample is kept.</summary>
-    private PixelRect DeriveCrop(PixelRect region)
+    private ImageRect DeriveCrop(ImageRect region)
     {
         var width = Base.Width;
         var height = Base.Height;
@@ -511,7 +511,7 @@ public sealed class GainMappedImage : IDisposable
         y0 = Math.Clamp(y0, 0, gainHeight - 1);
         y1 = Math.Clamp(y1, y0 + 1, gainHeight);
 
-        return new PixelRect(x0, y0, x1 - x0, y1 - y0);
+        return new ImageRect(x0, y0, x1 - x0, y1 - y0);
     }
 
     /// <summary>
@@ -641,14 +641,16 @@ public sealed class GainMappedImage : IDisposable
 
         if (TryPackGray(view, out var gray))
         {
-            ImageCodecs.Encode(gray, view.Width, view.Height, PixelFormat.Gray8, ImageFormat.Jpeg, stream,
+            ImageCodecs.Encode(gray, view.Width, view.Height, PixelFormat.Gray8,
+                MediaContractAdapter.ToCodec(ContainerFormat.Jpeg), stream,
                 view.Width, new JpegEncodeOptions { Quality = quality }, ImageMetadata.Empty);
         }
         else
         {
             // A colour gain map is legal; keep every channel instead of silently collapsing it to luma.
-            ImageCodecs.Encode(view.Span, view.Width, view.Height, view.Format.ToPixelFormat(), ImageFormat.Jpeg,
-                stream, view.Stride, new JpegEncodeOptions { Quality = quality }, ImageMetadata.Empty);
+            ImageCodecs.Encode(view.Span, view.Width, view.Height, MediaContractAdapter.ToCodecPixelFormat(view.Format),
+                MediaContractAdapter.ToCodec(ContainerFormat.Jpeg), stream,
+                view.Stride, new JpegEncodeOptions { Quality = quality }, ImageMetadata.Empty);
         }
 
         return stream.ToArray();

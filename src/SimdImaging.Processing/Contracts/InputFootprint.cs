@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 
 namespace SimdImaging.Processing.Contracts;
@@ -49,13 +48,13 @@ internal interface IInputFootprint
     string Describe { get; }
 
     /// <summary>The source rectangle a step must be able to read to fill <paramref name="destination"/>.</summary>
-    PixelRect MapSourceRect(PixelRect destination, int sourceWidth, int sourceHeight);
+    ImageRect MapSourceRect(ImageRect destination, int sourceWidth, int sourceHeight);
 
     /// <summary>
     /// The source regions a step must read. The default is the single rectangle; a footprint that can need
     /// several (or a geometry mapping) overrides it. Callers normalize and clamp the result.
     /// </summary>
-    SourceRegionSet MapSourceRegions(PixelRect destination, int sourceWidth, int sourceHeight) =>
+    SourceRegionSet MapSourceRegions(ImageRect destination, int sourceWidth, int sourceHeight) =>
         SourceRegionSet.Of(MapSourceRect(destination, sourceWidth, sourceHeight));
 }
 
@@ -80,7 +79,7 @@ internal sealed class IdentityFootprint : IInputFootprint
 
     public string Describe => "identity";
 
-    public PixelRect MapSourceRect(PixelRect destination, int sourceWidth, int sourceHeight) => destination;
+    public ImageRect MapSourceRect(ImageRect destination, int sourceWidth, int sourceHeight) => destination;
 }
 
 /// <summary>A constant support radius, clamped to the image.</summary>
@@ -98,16 +97,16 @@ internal sealed class HaloFootprint(int haloX, int haloY) : IInputFootprint
 
     public string Describe => haloX == haloY ? $"halo {haloX}" : $"halo {haloX}x{haloY}";
 
-    public PixelRect MapSourceRect(PixelRect destination, int sourceWidth, int sourceHeight) =>
+    public ImageRect MapSourceRect(ImageRect destination, int sourceWidth, int sourceHeight) =>
         Expand(destination, haloX, haloY, sourceWidth, sourceHeight);
 
-    internal static PixelRect Expand(PixelRect region, int x, int y, int width, int height)
+    internal static ImageRect Expand(ImageRect region, int x, int y, int width, int height)
     {
         var left = Math.Max(0, region.X - x);
         var top = Math.Max(0, region.Y - y);
         var right = Math.Min(width, region.X + region.Width + x);
         var bottom = Math.Min(height, region.Y + region.Height + y);
-        return new PixelRect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
+        return new ImageRect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
     }
 }
 
@@ -132,7 +131,7 @@ internal sealed class WholeSourceFootprint : IInputFootprint
 
     public string Describe => "whole source";
 
-    public PixelRect MapSourceRect(PixelRect destination, int sourceWidth, int sourceHeight) =>
+    public ImageRect MapSourceRect(ImageRect destination, int sourceWidth, int sourceHeight) =>
         new(0, 0, sourceWidth, sourceHeight);
 }
 
@@ -158,13 +157,13 @@ internal sealed class BlockAlignedFootprint(int blockSize) : IInputFootprint
 
     public string Describe => $"block-aligned {blockSize}px";
 
-    public PixelRect MapSourceRect(PixelRect destination, int sourceWidth, int sourceHeight)
+    public ImageRect MapSourceRect(ImageRect destination, int sourceWidth, int sourceHeight)
     {
         var size = Math.Max(1, blockSize);
         var left = (int)((long)Math.Max(0, destination.X) / size * size);
         var top = (int)((long)Math.Max(0, destination.Y) / size * size);
         var right = (int)Math.Min(sourceWidth, (long)(destination.X + destination.Width + size - 1) / size * size);
         var bottom = (int)Math.Min(sourceHeight, (long)(destination.Y + destination.Height + size - 1) / size * size);
-        return new PixelRect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
+        return new ImageRect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
     }
 }

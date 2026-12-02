@@ -1,5 +1,6 @@
 using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Processing;
+using SimdImaging.Abstractions;
 
 namespace SimdImaging.Tests;
 
@@ -26,7 +27,7 @@ public class PathOpsTests
     [Fact]
     public void FillPath_RectangleMatchesFillRect()
     {
-        var rect = new PixelRect(2, 1, 5, 4);
+        var rect = new ImageRect(2, 1, 5, 4);
         using var viaPath = Canvas(10, 8);
         var builder = new PixelPathBuilder();
         builder.AddRectangle(rect);
@@ -93,8 +94,8 @@ public class PathOpsTests
     public void FillPath_EvenOddPunchesAHoleThatNonZeroDoesNot()
     {
         var builder = new PixelPathBuilder();
-        builder.AddRectangle(new PixelRect(1, 1, 8, 8));
-        builder.AddRectangle(new PixelRect(3, 3, 4, 4));
+        builder.AddRectangle(new ImageRect(1, 1, 8, 8));
+        builder.AddRectangle(new ImageRect(3, 3, 4, 4));
         var path = builder.Build();
 
         using var nonZero = Canvas(10, 10);
@@ -152,7 +153,7 @@ public class PathOpsTests
     public void FillPath_OutsideTheCanvasIsANoOp()
     {
         var builder = new PixelPathBuilder();
-        builder.AddRectangle(new PixelRect(50, 50, 10, 10));
+        builder.AddRectangle(new ImageRect(50, 50, 10, 10));
 
         using var image = Canvas(8, 8);
         image.FillPath(builder.Build(), RgbaColor.White);
@@ -267,7 +268,7 @@ public class PathOpsTests
     public void Stroke_ClosedContourHasNoCaps()
     {
         var builder = new PixelPathBuilder();
-        builder.AddRectangle(new PixelRect(2, 2, 6, 6));
+        builder.AddRectangle(new ImageRect(2, 2, 6, 6));
 
         using var image = Canvas(10, 10);
         image.DrawPath(builder.Build(), RgbaColor.White, new StrokeOptions(width: 2f));
@@ -392,7 +393,7 @@ public class PathOpsTests
     public void FillPath_WorksOnSixteenBit()
     {
         var builder = new PixelPathBuilder();
-        builder.AddRectangle(new PixelRect(0, 0, 2, 2));
+        builder.AddRectangle(new ImageRect(0, 0, 2, 2));
 
         using var image = Image.Create(2, 2, WorkingFormat.Rgba16);
         image.FillPath(builder.Build(), new RgbaColor(10, 20, 30, 255));

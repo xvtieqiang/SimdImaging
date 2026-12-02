@@ -11,7 +11,7 @@ namespace SimdImaging.Abstractions;
 /// Disposing the surface disposes the lease; every plane taken from it becomes invalid at the same moment.
 /// </para>
 /// </summary>
-public sealed class PixelSurface : IDisposable
+public sealed class PixelSurface : IDisposable, IAsyncDisposable
 {
     private readonly PixelPlane[] _planes;
     private readonly PixelLease _lease;
@@ -39,6 +39,23 @@ public sealed class PixelSurface : IDisposable
     /// <summary>Bytes the lease covers.</summary>
     public long Length => _lease.Length;
 
+    /// <summary>
+    /// The whole leased block, raw, including any stride padding between rows. The descriptor says where each
+    /// plane starts and how wide its rows are; a converter that understands strides addresses the planes
+    /// inside this window directly, without copying them into a tight buffer first.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">The surface has been disposed.</exception>
+    public ReadOnlySpan<byte> Bytes => _lease.Memory.Span;
+
+    /// <summary>
+    /// The whole leased block as writable memory. This is the counterpart <see cref="Bytes"/> needs for an
+    /// export boundary: a surface whose lease was granted read-only has no writable view and is refused here,
+    /// not after a converter has already written part of a frame.
+    /// </summary>
+    /// <exception cref="ObjectDisposedException">The surface has been disposed.</exception>
+    /// <exception cref="InvalidOperationException">The lease is read-only.</exception>
+    public Span<byte> WritableBytes => _lease.WritableMemory.Span;
+
     /// <summary>False once disposed.</summary>
     public bool IsValid => Volatile.Read(ref _disposed) == 0 && _lease.IsValid;
 
@@ -52,6 +69,13 @@ public sealed class PixelSurface : IDisposable
     {
         ArgumentNullException.ThrowIfNull(descriptor);
         ArgumentNullException.ThrowIfNull(lease);
+
+        // A surface is a CPU view. Memory this process cannot address has no representation here, so it is
+        // refused at the boundary instead of being copied by something that cannot read it.
+        if (lease.Kind != PixelMemoryKind.Cpu)
+            throw new NotSupportedException(
+                $"A {lease.Kind} lease has no CPU addressable view; transfer it into CPU memory first.");
+
         foreach (var plane in descriptor.Planes)
         {
             if (plane.RequiredLength > lease.Length)
@@ -70,6 +94,14 @@ public sealed class PixelSurface : IDisposable
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
         _lease.Dispose();
+    }
+
+    /// <summary>The asynchronous counterpart of <see cref="Dispose"/>, for <c>await using</c>. It disposes the
+    /// same lease synchronously; the point is that an async caller expresses the same single-owner lifetime.</summary>
+    public ValueTask DisposeAsync()
+    {
+        Dispose();
+        return ValueTask.CompletedTask;
     }
 
     /// <inheritdoc/>

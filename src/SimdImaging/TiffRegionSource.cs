@@ -23,6 +23,7 @@ internal sealed class TiffRegionSource : IRegionSource, IDisposable
     private readonly WorkingFormat _format;
     private readonly SampleFormat _sampleFormat;
     private readonly bool _invert;
+    private readonly bool _narrowing;
     private byte[] _segment = [];
     private bool _disposed;
 
@@ -34,6 +35,7 @@ internal sealed class TiffRegionSource : IRegionSource, IDisposable
         _format = format;
         _sampleFormat = layout.BitsPerSample == 16 ? SampleFormat.UInt16 : SampleFormat.UInt8;
         _invert = layout.Photometric == TiffPhotometric.MinIsWhite;
+        _narrowing = format == WorkingFormat.Rgba8 && layout.StoredBitsPerSample > 8;
     }
 
     public int Width => _layout.Width;
@@ -164,7 +166,7 @@ internal sealed class TiffRegionSource : IRegionSource, IDisposable
                 + "smaller RowsPerStrip (or tile) to read it as a region.");
     }
 
-    public void ReadRegion(PixelRect region, PixelView destination)
+    public void ReadRegion(ImageRect region, PixelView destination)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (!region.FitsIn(Width, Height) || region.Width <= 0 || region.Height <= 0)
@@ -173,6 +175,7 @@ internal sealed class TiffRegionSource : IRegionSource, IDisposable
             throw new ArgumentException("The destination does not match the region's size or format.", nameof(destination));
 
         var bytesPerPixel = _format.BytesPerPixel();
+        byte[]? wideRow = null;
         var first = _layout.SegmentAt(region.X, region.Y);
         var last = _layout.SegmentAt(region.X + region.Width - 1, region.Y + region.Height - 1);
 
@@ -203,8 +206,25 @@ internal sealed class TiffRegionSource : IRegionSource, IDisposable
                 var source = slice.Slice(sourceOffset, hit.Width * _layout.BytesPerPixel);
                 var row = destination.Row(y - region.Y);
                 var target = row.Slice((hit.X - region.X) * bytesPerPixel, hit.Width * bytesPerPixel);
-                PixelConverter.ConvertRow(source, _layout.SamplesPerPixel, _sampleFormat, target,
-                    _format.ToPixelFormat(), hit.Width);
+                if (_narrowing)
+                {
+                    // The codec's 16->8 conversion takes the high byte, which maps a 10-bit sample in a
+                    // 16-bit word to 0..3. Go through Rgba16 and rescale by the stored bits instead, exactly
+                    // as the whole-image import path does, so a region and Load agree byte for byte.
+                    if (wideRow is null || wideRow.Length < hit.Width * 8)
+                        wideRow = new byte[hit.Width * 8];
+                    var wide = wideRow.AsSpan(0, hit.Width * 8);
+                    PixelConverter.ConvertRow(source, _layout.SamplesPerPixel, _sampleFormat, wide,
+                        PixelFormat.Rgba64, hit.Width);
+                    ImageImporter.RescaleNarrow(System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>(wide), target,
+                        _layout.StoredBitsPerSample);
+                }
+                else
+                {
+                    PixelConverter.ConvertRow(source, _layout.SamplesPerPixel, _sampleFormat, target,
+                        MediaContractAdapter.ToCodecPixelFormat(_format), hit.Width);
+                }
+
                 if (_invert)
                     Invert(target, _format);
             }
@@ -237,16 +257,16 @@ internal sealed class TiffRegionSource : IRegionSource, IDisposable
         }
     }
 
-    private static PixelRect Intersect(TiffSegmentRect a, PixelRect b) =>
-        Intersect(new PixelRect(a.X, a.Y, a.Width, a.Height), b);
+    private static ImageRect Intersect(TiffSegmentRect a, ImageRect b) =>
+        Intersect(new ImageRect(a.X, a.Y, a.Width, a.Height), b);
 
-    private static PixelRect Intersect(PixelRect a, PixelRect b)
+    private static ImageRect Intersect(ImageRect a, ImageRect b)
     {
         var x0 = Math.Max(a.X, b.X);
         var y0 = Math.Max(a.Y, b.Y);
         var x1 = Math.Min(a.X + a.Width, b.X + b.Width);
         var y1 = Math.Min(a.Y + a.Height, b.Y + b.Height);
-        return x1 <= x0 || y1 <= y0 ? default : new PixelRect(x0, y0, x1 - x0, y1 - y0);
+        return x1 <= x0 || y1 <= y0 ? default : new ImageRect(x0, y0, x1 - x0, y1 - y0);
     }
 
     public void Dispose()

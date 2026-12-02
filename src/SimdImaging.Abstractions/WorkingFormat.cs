@@ -1,5 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
-
 namespace SimdImaging.Abstractions;
 
 /// <summary>
@@ -7,8 +5,8 @@ namespace SimdImaging.Abstractions;
 /// the kernel matrix at <c>3 × algorithms</c> instead of <c>layouts (6) × depths (2) × alpha (2) × algorithms</c>:
 /// a decoder's native channels and sample width are folded into RGBA exactly once, at the codec boundary.
 /// <para>
-/// The three are the same four channels at 8 bits, 16 bits and 32-bit float. Values carry the image's
-/// <see cref="ImageInfo.ColorEncoding"/>: a float buffer is a container, never an implicit linearization.
+/// The three are the same four channels at 8 bits, 16 bits and 32-bit float. A float buffer is a container,
+/// never an implicit linearization.
 /// </para>
 /// </summary>
 public enum WorkingFormat : byte
@@ -23,7 +21,7 @@ public enum WorkingFormat : byte
     Rgba32F = 2,
 }
 
-/// <summary>Conversions, sizes and the codec-boundary mapping for <see cref="WorkingFormat"/>.</summary>
+/// <summary>Conversions and sizes for <see cref="WorkingFormat"/>.</summary>
 public static class WorkingFormatExtensions
 {
     /// <summary>Bytes of one channel sample: 1, 2 or 4.</summary>
@@ -39,33 +37,31 @@ public static class WorkingFormatExtensions
     /// <summary>Bytes of one pixel: 4, 8 or 16 (always four channels).</summary>
     public static int BytesPerPixel(this WorkingFormat format) => 4 * format.BytesPerSample();
 
-    /// <summary>The <see cref="SampleFormat"/> of one channel.</summary>
-    public static SampleFormat ToSampleFormat(this WorkingFormat format) => format switch
+    /// <summary>The <see cref="SampleType"/> of one channel.</summary>
+    public static SampleType ToSampleType(this WorkingFormat format) => format switch
     {
-        WorkingFormat.Rgba8 => SampleFormat.UInt8,
-        WorkingFormat.Rgba16 => SampleFormat.UInt16,
-        WorkingFormat.Rgba32F => SampleFormat.Float32,
+        WorkingFormat.Rgba8 => SampleType.UInt8,
+        WorkingFormat.Rgba16 => SampleType.UInt16,
+        WorkingFormat.Rgba32F => SampleType.Float32,
         _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Not a defined working format."),
     };
 
-    /// <summary>The working format a decoder's sample type maps to: 8-bit → <see cref="WorkingFormat.Rgba8"/>,
+    /// <summary>The working format a sample type maps to: 8-bit → <see cref="WorkingFormat.Rgba8"/>,
     /// 16-bit → <see cref="WorkingFormat.Rgba16"/>, float → <see cref="WorkingFormat.Rgba32F"/>.</summary>
-    public static WorkingFormat FromSampleFormat(SampleFormat sample) => sample switch
+    public static WorkingFormat FromSampleType(SampleType sample) => sample switch
     {
-        SampleFormat.UInt8 => WorkingFormat.Rgba8,
-        SampleFormat.UInt16 => WorkingFormat.Rgba16,
-        SampleFormat.Float32 => WorkingFormat.Rgba32F,
-        _ => throw new ArgumentOutOfRangeException(nameof(sample), sample, "Not a defined sample format."),
+        SampleType.UInt8 => WorkingFormat.Rgba8,
+        SampleType.UInt16 => WorkingFormat.Rgba16,
+        SampleType.Float32 => WorkingFormat.Rgba32F,
+        _ => throw new ArgumentOutOfRangeException(nameof(sample), sample, "Not a defined sample type."),
     };
 
-    /// <summary>The <see cref="PixelFormat"/> with the same channels and depth, for <c>PixelConverter</c>
-    /// and the encoders.</summary>
-    /// <exception cref="NotSupportedException">Float samples: there is no float <see cref="PixelFormat"/>.</exception>
-    public static PixelFormat ToPixelFormat(this WorkingFormat format) => format switch
+    /// <summary>The pixel descriptor with the same four channels and depth.</summary>
+    public static PixelFormatDescriptor ToPixelFormatDescriptor(this WorkingFormat format) => format switch
     {
-        WorkingFormat.Rgba8 => PixelFormat.Rgba32,
-        WorkingFormat.Rgba16 => PixelFormat.Rgba64,
-        _ => throw new NotSupportedException(
-            "Float32 samples have no integer PixelFormat. Apply a tone map or Linearize() to 8/16 bits before encoding."),
+        WorkingFormat.Rgba8 => PixelFormatDescriptor.Rgba8,
+        WorkingFormat.Rgba16 => PixelFormatDescriptor.Rgba16,
+        WorkingFormat.Rgba32F => PixelFormatDescriptor.Rgba32F,
+        _ => throw new ArgumentOutOfRangeException(nameof(format), format, "Not a defined working format."),
     };
 }

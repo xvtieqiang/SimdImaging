@@ -23,12 +23,11 @@ public sealed record ProcessOptions
 
     /// <summary>
     /// Whether the source's Exif / XMP / ICC blocks are carried into the output.
-    /// <para>Default <c>false</c>: the codec reads metadata by walking the whole file, which is exactly what a
-    /// streamed transcode exists to avoid. Turning it on is an explicit trade — one extra pass over the source —
-    /// and it is why the default output is no longer byte-identical to <c>Load → Save</c> for a file that carries
-    /// metadata. Pass the blocks yourself with <see cref="SaveOptions.Metadata"/> when only some of them matter.</para>
+    /// <para>On by default. Reading metadata costs an extra pass over the file, but dropping Exif, XMP or ICC
+    /// silently is a loss of information, and the extra pass is the price of not doing that. Opting out is
+    /// explicit. <see cref="SaveOptions.Metadata"/> still replaces the blocks when only some of them matter.</para>
     /// </summary>
-    public bool PreserveMetadata { get; init; }
+    public bool PreserveMetadata { get; init; } = true;
 
     /// <summary>Encoder options. <see cref="SaveOptions.Metadata"/> replaces whatever
     /// <see cref="PreserveMetadata"/> would have carried, and works regardless of it.</summary>
@@ -119,12 +118,12 @@ public sealed partial class Image
 
         var decodeOptions = new DecodeOptions
         {
-            Region = load.Region,
+            Region = MediaContractAdapter.ToCodecRect(load.Region),
             ScaleDenominator = load.ScaleDenominator ?? 1,
             ApplyOrientation = load.ApplyOrientation,
         };
 
-        using var reader = ImageCodecs.OpenRowReader(rowStream, working.ToPixelFormat(), decodeOptions,
+        using var reader = ImageCodecs.OpenRowReader(rowStream, MediaContractAdapter.ToCodecPixelFormat(working), decodeOptions,
             leaveOpen: true, cancellationToken);
         if ((long)reader.Width * reader.Height > load.MaxPixels)
             throw new InvalidOperationException(
@@ -138,7 +137,7 @@ public sealed partial class Image
     /// Runs a caller-built stage chain: decode, wrap the rows through each stage, encode. The output size must be
     /// known up front because the encoder is opened before the first row is pulled.
     /// </summary>
-    internal static ProcessReport ProcessChain(Stream source, Stream destination, ImageFormat format,
+    internal static ProcessReport ProcessChain(Stream source, Stream destination, ContainerFormat format,
         Func<int, int, (int Width, int Height)> sizeOf, Func<IRowSource, IRowSource> chain, ProcessOptions? options,
         CancellationToken cancellationToken)
     {
@@ -146,7 +145,7 @@ public sealed partial class Image
         ArgumentNullException.ThrowIfNull(destination);
         ArgumentNullException.ThrowIfNull(sizeOf);
         ArgumentNullException.ThrowIfNull(chain);
-        if (format == ImageFormat.Unknown)
+        if (format == ContainerFormat.Unknown)
             throw new ArgumentException("Unknown is not an encodable format.", nameof(format));
 
         options ??= ProcessOptions.Default;
@@ -164,12 +163,12 @@ public sealed partial class Image
 
         var decodeOptions = new DecodeOptions
         {
-            Region = load.Region,
+            Region = MediaContractAdapter.ToCodecRect(load.Region),
             ScaleDenominator = load.ScaleDenominator ?? 1,
             ApplyOrientation = load.ApplyOrientation,
         };
 
-        var pixelFormat = working.ToPixelFormat();
+        var pixelFormat = MediaContractAdapter.ToCodecPixelFormat(working);
         using var reader = ImageCodecs.OpenRowReader(rowStream, pixelFormat, decodeOptions, leaveOpen: true,
             cancellationToken);
 
@@ -191,11 +190,14 @@ public sealed partial class Image
 
             // The encoder session is opened only after both output geometry and the engine-managed working set have
             // been validated. Codec-owned encoder buffers remain outside WorkspaceManager.
+            ImageExporter.GuardEncodingDepth(chained.Format, format, save, "A streamed transcode");
             var encodeOptions = ImageExporter.BuildEncodeOptions(format, save);
-            using var session = ImageCodecs.CreateEncoder(format, destination, encodeOptions, leaveOpen: true);
+            using var session = ImageCodecs.CreateEncoder(MediaContractAdapter.ToCodec(format), destination, encodeOptions, leaveOpen: true);
             // Colour encoding always travels (it is in the header the reader already parsed). Metadata blocks do not,
             // unless the caller asked for them or supplied their own: reading them means walking the whole file.
-            var metadata = save.Metadata ?? headerMetadata;
+            var metadata = save.Metadata is { } supplied
+                ? MediaContractAdapter.ToCodec(supplied)
+                : headerMetadata;
             var frame = session.AddFrame(outputWidth, outputHeight, pixelFormat, reader.Info.ColorEncoding,
                 metadata ?? ImageMetadata.Empty, null);
             var sink = new CodecRowSink(frame, cancellationToken);
@@ -237,7 +239,7 @@ public sealed partial class Image
             ImageMetadata metadata;
             using (var session = ImageDecoder.Open(source, leaveOpen: true, forwardOnly: false))
             {
-                probed = load.Format ?? WorkingFormatExtensions.FromSampleFormat(session.GetFrame(0).Info.SampleFormat);
+                probed = load.Format ?? MediaContractAdapter.FromCodecSampleFormat(session.GetFrame(0).Info.SampleFormat);
                 metadata = session.Metadata;
             }
 
@@ -283,7 +285,7 @@ public sealed partial class Image
                     + "LoadOptions.Format to stream it without a sniff.");
         }
 
-        return (WorkingFormatExtensions.FromSampleFormat(info.SampleFormat),
+        return (MediaContractAdapter.FromCodecSampleFormat(info.SampleFormat),
             seekable ? source : new PrefixedStream(prefix, source), null);
     }
 

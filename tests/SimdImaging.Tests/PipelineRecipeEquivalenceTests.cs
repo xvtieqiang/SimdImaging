@@ -24,10 +24,10 @@ public sealed class PipelineRecipeEquivalenceTests
     [Theory]
     [MemberData(nameof(Formats))]
     public void CropBlurResizeSharpen_MatchesTheDirectCalls(WorkingFormat format) =>
-        Compare(format, image => image.Pipe().Crop(new PixelRect(8, 6, 96, 72)).GaussianBlur(1f)
+        Compare(format, image => image.Pipe().Crop(new ImageRect(8, 6, 96, 72)).GaussianBlur(1f)
             .Resize(64, 40).Sharpen().ToImage(), view =>
         {
-            using var cropped = Transforms.Crop(view, new PixelRect(8, 6, 96, 72));
+            using var cropped = Transforms.Crop(view, new ImageRect(8, 6, 96, 72));
             using var blurred = FilterOps.GaussianBlur(cropped.View, 1f);
             using var resized = Canvas.Resize(blurred.View, 64, 40, Resampler.Bicubic, ResizeMode.Stretch,
                 Anchor.Centre, default, null);
@@ -90,11 +90,11 @@ public sealed class PipelineRecipeEquivalenceTests
     [Theory]
     [MemberData(nameof(Formats))]
     public void BlurCropResizeBlur_MatchesTheDirectCalls(WorkingFormat format) =>
-        Compare(format, image => image.Pipe().GaussianBlur(1f).Crop(new PixelRect(4, 3, 88, 70))
+        Compare(format, image => image.Pipe().GaussianBlur(1f).Crop(new ImageRect(4, 3, 88, 70))
             .Resize(40, 30).GaussianBlur(1.2f).ToImage(), view =>
         {
             using var blurred = FilterOps.GaussianBlur(view, 1f);
-            using var cropped = Transforms.Crop(blurred.View, new PixelRect(4, 3, 88, 70));
+            using var cropped = Transforms.Crop(blurred.View, new ImageRect(4, 3, 88, 70));
             using var resized = Canvas.Resize(cropped.View, 40, 30, Resampler.Bicubic, ResizeMode.Stretch,
                 Anchor.Centre, default, null);
             return FilterOps.GaussianBlur(resized.View, 1.2f);

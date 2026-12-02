@@ -14,11 +14,11 @@ public sealed partial class Image
     public void Fill(RgbaColor color) => DrawOps.Fill(this[0].Pixels.View, color);
 
     /// <summary>Fills a rectangle, clipped to the image bounds.</summary>
-    public void FillRect(PixelRect rect, RgbaColor color) => DrawOps.FillRect(this[0].Pixels.View, rect, color);
+    public void FillRect(ImageRect rect, RgbaColor color) => DrawOps.FillRect(this[0].Pixels.View, rect, color);
 
     /// <summary>Strokes a rectangle outline of <paramref name="thickness"/> pixels.</summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="thickness"/> is not positive.</exception>
-    public void DrawRect(PixelRect rect, RgbaColor color, int thickness = 1) =>
+    public void DrawRect(ImageRect rect, RgbaColor color, int thickness = 1) =>
         DrawOps.Rect(this[0].Pixels.View, rect, color, thickness);
 
     /// <summary>Draws a one-pixel Bresenham line, clipped to the image.</summary>
@@ -26,7 +26,7 @@ public sealed partial class Image
         DrawOps.Line(this[0].Pixels.View, x0, y0, x1, y1, color);
 
     /// <summary>Fills the ellipse inscribed in <paramref name="bounds"/>.</summary>
-    public void FillEllipse(PixelRect bounds, RgbaColor color) =>
+    public void FillEllipse(ImageRect bounds, RgbaColor color) =>
         DrawOps.FillEllipse(this[0].Pixels.View, bounds, color);
 
     /// <summary>Fills a polygon with the even-odd rule.</summary>
@@ -57,11 +57,11 @@ public sealed partial class Image
         PathOps.Stroke(this[0].Pixels.View, path, color, options);
 
     /// <summary>Fills a rectangle with a linear gradient.</summary>
-    public void LinearGradient(PixelRect rect, RgbaColor from, RgbaColor to, float angleDegrees = 0f) =>
+    public void LinearGradient(ImageRect rect, RgbaColor from, RgbaColor to, float angleDegrees = 0f) =>
         DrawOps.LinearGradient(this[0].Pixels.View, rect, from, to, angleDegrees);
 
     /// <summary>Fills a rectangle with a radial gradient.</summary>
-    public void RadialGradient(PixelRect rect, float centreX, float centreY, float radius, RgbaColor inner, RgbaColor outer) =>
+    public void RadialGradient(ImageRect rect, float centreX, float centreY, float radius, RgbaColor inner, RgbaColor outer) =>
         DrawOps.RadialGradient(this[0].Pixels.View, rect, centreX, centreY, radius, inner, outer);
 
     /// <summary>Fills a rectangle with an angular sweep around a centre.</summary>
@@ -71,7 +71,7 @@ public sealed partial class Image
     /// <param name="from">Colour at the start angle.</param>
     /// <param name="to">Colour one turn later.</param>
     /// <param name="startAngleDegrees">Where the sweep begins and where the seam falls.</param>
-    public void SweepGradient(PixelRect rect, float centreX, float centreY, RgbaColor from, RgbaColor to,
+    public void SweepGradient(ImageRect rect, float centreX, float centreY, RgbaColor from, RgbaColor to,
         float startAngleDegrees = 0f) =>
         DrawOps.SweepGradient(this[0].Pixels.View, rect, centreX, centreY, from, to, startAngleDegrees);
 

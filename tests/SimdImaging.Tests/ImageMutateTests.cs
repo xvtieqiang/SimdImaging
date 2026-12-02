@@ -1,4 +1,5 @@
 using SimdImaging.Processing;
+using SimdImaging.Abstractions;
 
 namespace SimdImaging.Tests;
 
@@ -15,7 +16,7 @@ public class ImageMutateTests
         using var image = Pattern(64, 48);
         var identity = image;
 
-        var returned = image.Mutate(x => x.Resize(32, 24).Crop(new Sdcb.SimdCodecs.Abstractions.PixelRect(4, 2, 8, 6)));
+        var returned = image.Mutate(x => x.Resize(32, 24).Crop(new ImageRect(4, 2, 8, 6)));
 
         returned.ShouldBeSameAs(identity);
         image.Width.ShouldBe(8);
@@ -59,7 +60,7 @@ public class ImageMutateTests
         var before = image.WritablePixels.ToArray();
 
         Should.Throw<ArgumentException>(() =>
-            image.Mutate(x => x.Crop(new Sdcb.SimdCodecs.Abstractions.PixelRect(10, 10, 20, 20))));
+            image.Mutate(x => x.Crop(new ImageRect(10, 10, 20, 20))));
 
         image.Width.ShouldBe(16);
         image.Height.ShouldBe(16);

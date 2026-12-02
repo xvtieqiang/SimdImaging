@@ -12,14 +12,28 @@ public sealed partial class Image
     /// Copies the pixels and replaces the metadata blocks. The pixels are duplicated: an image owns its
     /// buffers, and handing the same buffer to two images would double-dispose it.
     /// </summary>
-    /// <param name="metadata">The blocks to attach; <see cref="ImageMetadata.Empty"/> strips them.</param>
+    /// <param name="metadata">The blocks to attach; <see cref="MediaMetadata.Empty"/> strips them.</param>
     /// <param name="pool">Where the copy is rented.</param>
     /// <exception cref="ObjectDisposedException">The image has been disposed.</exception>
-    public Image WithMetadata(ImageMetadata metadata, IPixelPool? pool = null)
+    public Image WithMetadata(MediaMetadata metadata, IPixelPool? pool = null)
     {
-        ArgumentNullException.ThrowIfNull(metadata);
+        var codecMetadata = MediaContractAdapter.ToCodec(metadata);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
-        return ReplaceBuffer(this[0].Pixels.Clone(pool), metadata, Info.Orientation);
+        return ReplaceBuffer(this[0].Pixels.Clone(pool), codecMetadata, (ImageOrientation)(int)Info.Orientation);
+    }
+
+    /// <summary>Copies the pixels and replaces the colour semantics. ICC has no slot in the codec's colour
+    /// value, so it is written into the encoder metadata block; <see cref="Image.Color"/> reads it back as
+    /// colour, keeping the two views of the same file consistent.</summary>
+    public Image WithColor(MediaColorInfo color, IPixelPool? pool = null)
+    {
+        var codecMetadata = new ImageMetadata
+        {
+            Exif = CodecMetadata.Exif,
+            Xmp = CodecMetadata.Xmp,
+            Icc = color.Icc,
+        };
+        return ReplaceBuffer(this[0].Pixels.Clone(pool), codecMetadata, (ImageOrientation)(int)Info.Orientation);
     }
 
     /// <summary>Takes <paramref name="source"/>'s metadata blocks onto a copy of this image's pixels.</summary>
@@ -49,7 +63,7 @@ public sealed partial class Image
     /// <param name="cancellationToken">Checked between coarse units of work.</param>
     /// <exception cref="InvalidDataException">The input is not a decodable image.</exception>
     /// <exception cref="NotSupportedException">The input has more than one frame.</exception>
-    public static void Transcode(string sourcePath, string destinationPath, ImageMetadata? metadata = null,
+    public static void Transcode(string sourcePath, string destinationPath, MediaMetadata? metadata = null,
         SaveOptions? options = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(sourcePath);
@@ -62,7 +76,7 @@ public sealed partial class Image
             return;
         }
 
-        using var stamped = image.WithMetadata(metadata);
+        using var stamped = image.WithMetadata(metadata.Value);
         Save(stamped, destinationPath, options, cancellationToken);
     }
 }

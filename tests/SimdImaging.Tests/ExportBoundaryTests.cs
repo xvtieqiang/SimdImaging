@@ -26,10 +26,10 @@ public class ExportBoundaryTests
     }
 
     [Theory]
-    [InlineData(ImageFormat.Png)]
-    [InlineData(ImageFormat.Jpeg)]
-    [InlineData(ImageFormat.Bmp)]
-    public void Encode_DelegatesToTheBoundary(ImageFormat format)
+    [InlineData(ContainerFormat.Png)]
+    [InlineData(ContainerFormat.Jpeg)]
+    [InlineData(ContainerFormat.Bmp)]
+    public void Encode_DelegatesToTheBoundary(ContainerFormat format)
     {
         using var image = Gradient(24, 18);
 
@@ -43,8 +43,8 @@ public class ExportBoundaryTests
     public void Encode_StillHonoursTheQualitySetting()
     {
         using var image = Gradient(24, 18);
-        var low = ImageExporter.Encode(image, ImageFormat.Jpeg, new SaveOptions { JpegQuality = 40 });
-        var high = ImageExporter.Encode(image, ImageFormat.Jpeg, new SaveOptions { JpegQuality = 95 });
+        var low = ImageExporter.Encode(image, ContainerFormat.Jpeg, new SaveOptions { JpegQuality = 40 });
+        var high = ImageExporter.Encode(image, ContainerFormat.Jpeg, new SaveOptions { JpegQuality = 95 });
 
         low.SequenceEqual(high).ShouldBeFalse("the quality setting must reach the encoder through the boundary");
         low.Length.ShouldBeLessThan(high.Length);
@@ -58,7 +58,7 @@ public class ExportBoundaryTests
         using var pair = Image.ComposeAnimation(8, 8, [first, second]);
         pair.FrameCount.ShouldBe(2);
 
-        Should.Throw<NotSupportedException>(() => ImageExporter.Encode(pair, ImageFormat.Png))
+        Should.Throw<NotSupportedException>(() => ImageExporter.Encode(pair, ContainerFormat.Png))
             .Message.ShouldContain("frames");
     }
 }

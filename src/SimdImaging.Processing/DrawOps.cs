@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Geometry;
 using SimdImaging.Processing.Internal;
@@ -20,7 +19,7 @@ public static class DrawOps
     }
 
     /// <summary>Fills <paramref name="rect"/>, clipped to the view. A rectangle entirely outside is a no-op.</summary>
-    public static void FillRect(PixelView destination, PixelRect rect, RgbaColor color)
+    public static void FillRect(PixelView destination, ImageRect rect, RgbaColor color)
     {
         var left = Math.Max(rect.X, 0);
         var top = Math.Max(rect.Y, 0);
@@ -39,16 +38,16 @@ public static class DrawOps
 
     /// <summary>Strokes a rectangle outline of <paramref name="thickness"/> pixels, clipped to the view.</summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="thickness"/> is not positive.</exception>
-    public static void Rect(PixelView destination, PixelRect rect, RgbaColor color, int thickness = 1)
+    public static void Rect(PixelView destination, ImageRect rect, RgbaColor color, int thickness = 1)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(thickness);
         if (rect.Width <= 0 || rect.Height <= 0)
             return;
 
-        FillRect(destination, new PixelRect(rect.X, rect.Y, rect.Width, thickness), color);
-        FillRect(destination, new PixelRect(rect.X, rect.Y + rect.Height - thickness, rect.Width, thickness), color);
-        FillRect(destination, new PixelRect(rect.X, rect.Y, thickness, rect.Height), color);
-        FillRect(destination, new PixelRect(rect.X + rect.Width - thickness, rect.Y, thickness, rect.Height), color);
+        FillRect(destination, new ImageRect(rect.X, rect.Y, rect.Width, thickness), color);
+        FillRect(destination, new ImageRect(rect.X, rect.Y + rect.Height - thickness, rect.Width, thickness), color);
+        FillRect(destination, new ImageRect(rect.X, rect.Y, thickness, rect.Height), color);
+        FillRect(destination, new ImageRect(rect.X + rect.Width - thickness, rect.Y, thickness, rect.Height), color);
     }
 
     /// <summary>
@@ -88,7 +87,7 @@ public static class DrawOps
     }
 
     /// <summary>Fills the ellipse inscribed in <paramref name="bounds"/>, clipped to the view.</summary>
-    public static void FillEllipse(PixelView destination, PixelRect bounds, RgbaColor color)
+    public static void FillEllipse(PixelView destination, ImageRect bounds, RgbaColor color)
     {
         if (bounds.Width <= 0 || bounds.Height <= 0)
             return;
@@ -114,7 +113,7 @@ public static class DrawOps
             if (right < left)
                 continue;
 
-            FillRect(destination, new PixelRect(left, y, right - left + 1, 1), color);
+            FillRect(destination, new ImageRect(left, y, right - left + 1, 1), color);
         }
     }
 
@@ -164,7 +163,7 @@ public static class DrawOps
                 if (right < left)
                     continue;
 
-                FillRect(destination, new PixelRect(left, y, right - left + 1, 1), color);
+                FillRect(destination, new ImageRect(left, y, right - left + 1, 1), color);
             }
         }
     }
@@ -263,7 +262,7 @@ public static class DrawOps
     /// <param name="from">Colour at the start of the gradient axis.</param>
     /// <param name="to">Colour at the end.</param>
     /// <param name="angleDegrees">0 = left to right, 90 = top to bottom.</param>
-    public static void LinearGradient(PixelView destination, PixelRect rect, RgbaColor from, RgbaColor to,
+    public static void LinearGradient(PixelView destination, ImageRect rect, RgbaColor from, RgbaColor to,
         float angleDegrees = 0f)
     {
         var left = Math.Max(rect.X, 0);
@@ -311,7 +310,7 @@ public static class DrawOps
     }
 
     /// <summary>Fills a rectangle with a radial gradient: <paramref name="inner"/> at the centre, <paramref name="outer"/> at the radius.</summary>
-    public static void RadialGradient(PixelView destination, PixelRect rect, float centreX, float centreY, float radius,
+    public static void RadialGradient(PixelView destination, ImageRect rect, float centreX, float centreY, float radius,
         RgbaColor inner, RgbaColor outer)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(radius);
@@ -355,7 +354,7 @@ public static class DrawOps
     /// <param name="from">Colour at the start angle.</param>
     /// <param name="to">Colour one turn later.</param>
     /// <param name="startAngleDegrees">Where the sweep begins and where the seam falls.</param>
-    public static void SweepGradient(PixelView destination, PixelRect rect, float centreX, float centreY,
+    public static void SweepGradient(PixelView destination, ImageRect rect, float centreX, float centreY,
         RgbaColor from, RgbaColor to, float startAngleDegrees = 0f)
     {
         var left = Math.Max(rect.X, 0);

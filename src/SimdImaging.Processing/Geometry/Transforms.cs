@@ -2,7 +2,6 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using System.Runtime.Intrinsics.X86;
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Internal;
 
@@ -36,7 +35,7 @@ public static class Transforms
 
     /// <summary>Copies a region out, row by row, keeping the working format.</summary>
     /// <exception cref="ArgumentException"><paramref name="region"/> does not lie inside the source.</exception>
-    public static WorkingBuffer Crop(PixelView source, PixelRect region, IPixelPool? pool = null)
+    public static WorkingBuffer Crop(PixelView source, ImageRect region, IPixelPool? pool = null)
     {
         if (!region.FitsIn(source.Width, source.Height))
             throw new ArgumentException($"The region {region} does not fit in {source.Width}x{source.Height}.", nameof(region));

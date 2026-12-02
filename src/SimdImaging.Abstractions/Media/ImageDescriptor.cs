@@ -26,17 +26,25 @@ public enum ImageLayout : byte
 public sealed class ImageDescriptor
 {
     /// <summary>Creates and validates a descriptor.</summary>
-    /// <exception cref="ArgumentOutOfRangeException">A dimension is not positive.</exception>
+    /// <exception cref="ArgumentOutOfRangeException">A dimension is not positive, or the visible region
+    /// does not lie inside the image.</exception>
     /// <exception cref="ArgumentException">The planes do not form a valid arrangement.</exception>
     public ImageDescriptor(
         int width, int height, ImageLayout layout, PixelFormatDescriptor primaryFormat,
-        IReadOnlyList<PlaneDescriptor> planes, MediaColorInfo color)
+        IReadOnlyList<PlaneDescriptor> planes, MediaColorInfo color, ImageRect? visibleRegion = null,
+        PixelOrientation orientation = PixelOrientation.Normal, ImageDensity? resolution = null)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
         ArgumentNullException.ThrowIfNull(planes);
 
         primaryFormat.Validate();
+
+        var visible = visibleRegion ?? new ImageRect(0, 0, width, height);
+        if (visible.X < 0 || visible.Y < 0
+            || (long)visible.X + visible.Width > width || (long)visible.Y + visible.Height > height)
+            throw new ArgumentOutOfRangeException(nameof(visibleRegion), visible,
+                $"The visible region must lie inside the {width}x{height} image.");
 
         var copy = new PlaneDescriptor[planes.Count];
         for (var i = 0; i < planes.Count; i++)
@@ -60,6 +68,9 @@ public sealed class ImageDescriptor
         PrimaryFormat = primaryFormat;
         Planes = copy;
         Color = color;
+        VisibleRegion = visible;
+        Orientation = orientation;
+        Resolution = resolution;
 
         ValidateArrangement();
     }
@@ -81,6 +92,32 @@ public sealed class ImageDescriptor
 
     /// <summary>What the numbers mean.</summary>
     public MediaColorInfo Color { get; }
+
+    /// <summary>The part of the logical image intended for display or processing; the rest is padding or
+    /// overscan. Defaults to the whole image. The planes still cover the full <see cref="Width"/> ×
+    /// <see cref="Height"/>; this only says which part is meaningful.</summary>
+    public ImageRect VisibleRegion { get; }
+
+    /// <summary>True when <see cref="VisibleRegion"/> covers the whole image.</summary>
+    public bool IsFullFrame => VisibleRegion.X == 0 && VisibleRegion.Y == 0
+        && VisibleRegion.Width == Width && VisibleRegion.Height == Height;
+
+    /// <summary>The orientation tag: how the stored pixels must be turned to appear upright. Defaults to
+    /// <see cref="PixelOrientation.Normal"/>.</summary>
+    public PixelOrientation Orientation { get; }
+
+    /// <summary>The declared pixel density, or null when none was declared.</summary>
+    public ImageDensity? Resolution { get; }
+
+    /// <summary>True when <see cref="Orientation"/> exchanges the axes (EXIF 5..8).</summary>
+    public bool SwapsDimensions => Orientation is PixelOrientation.Transpose or PixelOrientation.Rotate90
+        or PixelOrientation.Transverse or PixelOrientation.Rotate270;
+
+    /// <summary>Width after the orientation is applied; orientations 5..8 exchange the axes.</summary>
+    public int DisplayWidth => SwapsDimensions ? Height : Width;
+
+    /// <summary>Height after the orientation is applied; orientations 5..8 exchange the axes.</summary>
+    public int DisplayHeight => SwapsDimensions ? Width : Height;
 
     /// <summary>True when any chroma plane is subsampled.</summary>
     public bool IsSubsampled => Layout != ImageLayout.Packed
@@ -209,6 +246,13 @@ public sealed class ImageDescriptor
     private static int CeilDiv(int value, int divisor) => (value + divisor - 1) / divisor;
 
     /// <inheritdoc/>
-    public override string ToString() =>
-        $"{Width}x{Height} {Layout} {PrimaryFormat} {Planes.Count}p ({Color})";
+    public override string ToString()
+    {
+        var crop = IsFullFrame
+            ? string.Empty
+            : $" visible {VisibleRegion.Width}x{VisibleRegion.Height}+{VisibleRegion.X}+{VisibleRegion.Y}";
+        var orientation = Orientation == PixelOrientation.Normal ? string.Empty : $" {Orientation}";
+        var resolution = Resolution is { } density ? $" {density}" : string.Empty;
+        return $"{Width}x{Height} {Layout} {PrimaryFormat} {Planes.Count}p ({Color}){crop}{orientation}{resolution}";
+    }
 }

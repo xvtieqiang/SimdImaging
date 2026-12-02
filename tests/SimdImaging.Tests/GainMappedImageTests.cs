@@ -1,6 +1,7 @@
 using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Processing;
 using SimdImaging.Processing.Geometry;
+using SimdImaging.Abstractions;
 
 namespace SimdImaging.Tests;
 
@@ -39,7 +40,7 @@ public class GainMappedImageTests
         Bytes(actual).ShouldBe(Bytes(expected), what);
 
     // The derivation rules, written out again: floor at the origin, ceil at the far edge.
-    private static PixelRect DeriveCrop(PixelRect region, int width, int height, int gainWidth, int gainHeight)
+    private static ImageRect DeriveCrop(ImageRect region, int width, int height, int gainWidth, int gainHeight)
     {
         var x0 = (int)((long)region.X * gainWidth / width);
         var x1 = (int)(((long)(region.X + region.Width) * gainWidth + width - 1) / width);
@@ -51,7 +52,7 @@ public class GainMappedImageTests
         y0 = Math.Clamp(y0, 0, gainHeight - 1);
         y1 = Math.Clamp(y1, y0 + 1, gainHeight);
 
-        return new PixelRect(x0, y0, x1 - x0, y1 - y0);
+        return new ImageRect(x0, y0, x1 - x0, y1 - y0);
     }
 
     private static int Scaled(int value, int source, int target) =>
@@ -97,7 +98,7 @@ public class GainMappedImageTests
         int x, int y, int width, int height)
     {
         using var pair = Pair(baseWidth, baseHeight, gainWidth, gainHeight);
-        var region = new PixelRect(x, y, width, height);
+        var region = new ImageRect(x, y, width, height);
 
         using var cropped = pair.Crop(region);
         using var expectedBase = pair.Base.Pipe().Crop(region).ToImage();
@@ -116,7 +117,7 @@ public class GainMappedImageTests
         // two, or the last tenth of the region has no gain sample behind it.
         using var pair = Pair(100, 100, 7, 7);
 
-        using var cropped = pair.Crop(new PixelRect(10, 10, 10, 10));
+        using var cropped = pair.Crop(new ImageRect(10, 10, 10, 10));
 
         cropped.GainMap.Width.ShouldBe(2);
         cropped.GainMap.Height.ShouldBe(2);
@@ -133,7 +134,7 @@ public class GainMappedImageTests
                 for (var x = 0; x < baseWidth; x++)
                     for (var width = 1; x + width <= baseWidth; width++)
                     {
-                        var region = new PixelRect(x, y, width, height);
+                        var region = new ImageRect(x, y, width, height);
                         using var cropped = pair.Crop(region);
                         using var expected = pair.GainMap.Pipe().Crop(
                             DeriveCrop(region, baseWidth, baseHeight, gainWidth, gainHeight)).ToImage();
@@ -350,7 +351,7 @@ public class GainMappedImageTests
 
         Should.Throw<ObjectDisposedException>(() => baseImage.WritablePixels.ToArray());
         Should.Throw<ObjectDisposedException>(() => gainImage.WritablePixels.ToArray());
-        Should.Throw<ObjectDisposedException>(() => pair.Crop(new PixelRect(0, 0, 4, 4)));
+        Should.Throw<ObjectDisposedException>(() => pair.Crop(new ImageRect(0, 0, 4, 4)));
     }
 
     [Fact]

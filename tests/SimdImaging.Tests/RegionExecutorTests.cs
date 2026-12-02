@@ -25,9 +25,9 @@ public class RegionExecutorTests
 
         public int Calls { get; private set; }
 
-        public PixelRect LargestRequest { get; private set; }
+        public ImageRect LargestRequest { get; private set; }
 
-        public void ReadRegion(PixelRect region, PixelView destination)
+        public void ReadRegion(ImageRect region, PixelView destination)
         {
             if (!region.FitsIn(image.Width, image.Height))
                 throw new ArgumentException($"The region {region} does not lie inside {image.Width}x{image.Height}.");
@@ -56,9 +56,9 @@ public class RegionExecutorTests
 
         public WorkingFormat Format => format;
 
-        public PixelRect LargestRequest { get; private set; }
+        public ImageRect LargestRequest { get; private set; }
 
-        public void ReadRegion(PixelRect region, PixelView destination)
+        public void ReadRegion(ImageRect region, PixelView destination)
         {
             for (var y = 0; y < region.Height; y++)
             {
@@ -121,7 +121,7 @@ public class RegionExecutorTests
 
         using var destination = WorkingBuffer.Rent(53, 37, format);
         var result = plan.TryExecuteRegion(new ArrayRegionSource(image[0].Pixels.View),
-            new PixelRect(0, 0, 53, 37), destination.View);
+            new ImageRect(0, 0, 53, 37), destination.View);
 
         result.Succeeded.ShouldBeTrue($"{chain}/{format}: {result.Refusal} at '{result.RefusingStep}'");
         destination.View.Span.ToArray().ShouldBe(whole.View.Span.ToArray());
@@ -136,7 +136,7 @@ public class RegionExecutorTests
         var plan = Build("mixed");
         using var whole = plan.ExecuteWithOptions(image[0].Pixels.View, new ExecuteOptions(), out _);
 
-        var region = new PixelRect(x, y, width, height);
+        var region = new ImageRect(x, y, width, height);
         using var destination = WorkingBuffer.Rent(width, height, WorkingFormat.Rgba8);
         plan.TryExecuteRegion(new ArrayRegionSource(image[0].Pixels.View), region, destination.View)
             .Succeeded.ShouldBeTrue();
@@ -160,7 +160,7 @@ public class RegionExecutorTests
             .Add(PlanOps.Brightness(0.05f)).Add(PlanOps.GaussianBlur(1f)).Add(PlanOps.Contrast(1.1f));
         using var whole = plan.ExecuteWithOptions(image[0].Pixels.View, new ExecuteOptions(), out _);
 
-        var region = new PixelRect(9, 5, 23, 17);
+        var region = new ImageRect(9, 5, 23, 17);
         using var destination = WorkingBuffer.Rent(23, 17, WorkingFormat.Rgba8);
         plan.TryExecuteRegion(new ArrayRegionSource(image[0].Pixels.View), region, destination.View,
             new ExecuteOptions { MaxDegreeOfParallelism = degree }).Succeeded.ShouldBeTrue();
@@ -210,7 +210,7 @@ public class RegionExecutorTests
         plan.Add("box5x3", OpCategory.Neighborhood, Box(2, 1), 2, 1, null);
         using var whole = plan.ExecuteWithOptions(image[0].Pixels.View, new ExecuteOptions(), out _);
 
-        var region = new PixelRect(7, 6, 19, 11);
+        var region = new ImageRect(7, 6, 19, 11);
         using var destination = WorkingBuffer.Rent(19, 11, WorkingFormat.Rgba8);
         plan.TryExecuteRegion(new ArrayRegionSource(image[0].Pixels.View), region, destination.View)
             .Succeeded.ShouldBeTrue();
@@ -229,7 +229,7 @@ public class RegionExecutorTests
         var plan = new ProcessingPlan().Add(PlanOps.GaussianBlur(6f));
         using var whole = plan.ExecuteWithOptions(image[0].Pixels.View, new ExecuteOptions(), out _);
 
-        var region = new PixelRect(15, 11, 1, 1);
+        var region = new ImageRect(15, 11, 1, 1);
         using var destination = WorkingBuffer.Rent(1, 1, WorkingFormat.Rgba8);
         plan.TryExecuteRegion(new ArrayRegionSource(image[0].Pixels.View), region, destination.View)
             .Succeeded.ShouldBeTrue();
@@ -246,7 +246,7 @@ public class RegionExecutorTests
 
         using var destination = WorkingBuffer.Rent(8, 8, WorkingFormat.Rgba8, clear: true);
         var result = plan.TryExecuteRegion(new ArrayRegionSource(image[0].Pixels.View),
-            new PixelRect(4, 4, 8, 8), destination.View);
+            new ImageRect(4, 4, 8, 8), destination.View);
 
         result.Succeeded.ShouldBeFalse();
         result.Refusal.ShouldBe(RegionRefusal.GlobalStep);
@@ -280,7 +280,7 @@ public class RegionExecutorTests
         using var destination = WorkingBuffer.Rent(8, 8, WorkingFormat.Rgba8, clear: true);
 
         Should.Throw<OperationCanceledException>(() => plan.TryExecuteRegion(
-            new ArrayRegionSource(image[0].Pixels.View), new PixelRect(4, 4, 8, 8), destination.View,
+            new ArrayRegionSource(image[0].Pixels.View), new ImageRect(4, 4, 8, 8), destination.View,
             new ExecuteOptions { CancellationToken = new CancellationToken(canceled: true) }));
 
         destination.View.Span.ToArray().ShouldAllBe(b => b == 0);
@@ -295,7 +295,7 @@ public class RegionExecutorTests
             var plan = new ProcessingPlan().Add(PlanOps.Brightness(0.05f)).Add(PlanOps.GaussianBlur(1f));
             var pool = new FusionCountingPool(ArrayPixelPool.Shared);
             using var destination = WorkingBuffer.Rent(64, 64, WorkingFormat.Rgba8);
-            plan.TryExecuteRegion(source, new PixelRect(0, 0, 64, 64), destination.View, null, pool)
+            plan.TryExecuteRegion(source, new ImageRect(0, 0, 64, 64), destination.View, null, pool)
                 .Succeeded.ShouldBeTrue();
 
             // The window the source was asked for proves nothing larger was read.

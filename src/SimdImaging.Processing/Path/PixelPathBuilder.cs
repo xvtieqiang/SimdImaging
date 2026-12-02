@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 
 namespace SimdImaging.Processing;
@@ -101,7 +100,7 @@ public sealed class PixelPathBuilder
     }
 
     /// <summary>Appends a rectangle as its own closed subpath. A non-positive extent adds nothing.</summary>
-    public PixelPathBuilder AddRectangle(PixelRect rect)
+    public PixelPathBuilder AddRectangle(ImageRect rect)
     {
         if (rect.Width <= 0 || rect.Height <= 0)
             return this;
@@ -120,7 +119,7 @@ public sealed class PixelPathBuilder
     /// radius is clamped to half the short side, where the shape becomes an ellipse. A non-positive extent
     /// adds nothing.
     /// </summary>
-    public PixelPathBuilder AddRoundedRectangle(PixelRect rect, float radius)
+    public PixelPathBuilder AddRoundedRectangle(ImageRect rect, float radius)
     {
         if (rect.Width <= 0 || rect.Height <= 0)
             return this;

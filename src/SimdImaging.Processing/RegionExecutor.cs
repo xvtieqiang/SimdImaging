@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Fusion;
 using SimdImaging.Processing.Internal;
@@ -100,7 +99,7 @@ internal static class RegionExecutor
         };
     }
 
-    public static RegionResult Execute(ProcessingPlan plan, IRegionSource source, PixelRect region,
+    public static RegionResult Execute(ProcessingPlan plan, IRegionSource source, ImageRect region,
         PixelView destination, ExecuteOptions? options, IPixelPool? pool)
     {
         ArgumentNullException.ThrowIfNull(plan);
@@ -190,20 +189,20 @@ internal static class RegionExecutor
             cancellation.ThrowIfCancellationRequested();
             var bandHeight = Math.Min(bandRows, region.Height - bandTop);
 
-            var band = new PixelRect(region.X, region.Y + bandTop, region.Width, bandHeight);
+            var band = new ImageRect(region.X, region.Y + bandTop, region.Width, bandHeight);
             var window = SourceWindow(steps, band, width, height);
             var winX = window.X;
             var winY = window.Y;
             var winWidth = window.Width;
             var winHeight = window.Height;
 
-            var sourceView = sourceWindow.View.Slice(new PixelRect(0, 0, winWidth, winHeight));
-            source.ReadRegion(new PixelRect(winX, winY, winWidth, winHeight), sourceView);
+            var sourceView = sourceWindow.View.Slice(new ImageRect(0, 0, winWidth, winHeight));
+            source.ReadRegion(new ImageRect(winX, winY, winWidth, winHeight), sourceView);
 
-            var outputView = outputWindow.View.Slice(new PixelRect(0, 0, winWidth, winHeight));
-            var a = scratchA is null ? default : scratchA.View.Slice(new PixelRect(0, 0, winWidth, winHeight));
+            var outputView = outputWindow.View.Slice(new ImageRect(0, 0, winWidth, winHeight));
+            var a = scratchA is null ? default : scratchA.View.Slice(new ImageRect(0, 0, winWidth, winHeight));
             // A two-step chain never reads `next`: step 0 writes the first scratch, step 1 writes the output.
-            var b = scratchB is null ? a : scratchB.View.Slice(new PixelRect(0, 0, winWidth, winHeight));
+            var b = scratchB is null ? a : scratchB.View.Slice(new ImageRect(0, 0, winWidth, winHeight));
 
             // The window starts at winY and this call owns [bandTop, bandTop+bandHeight) in image rows, so every
             // step's rectangle shrinks by its remaining halo exactly as it does in the band pump.
@@ -227,7 +226,7 @@ internal static class RegionExecutor
     /// Maps a destination rectangle backwards through every step's declared footprint. The bounding box is enough
     /// for the region backend: it accepts only identity and constant-halo footprints, whose union is a rectangle.
     /// </summary>
-    private static PixelRect SourceWindow(IReadOnlyList<PlanStep> steps, PixelRect destination, int width,
+    private static ImageRect SourceWindow(IReadOnlyList<PlanStep> steps, ImageRect destination, int width,
         int height)
     {
         var current = destination;

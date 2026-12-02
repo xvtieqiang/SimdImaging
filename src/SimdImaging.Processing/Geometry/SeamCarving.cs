@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Internal;
 
@@ -217,7 +216,7 @@ public static class SeamCarving
             }
 
             start = Stopwatch.GetTimestamp();
-            var cropped = Transforms.Crop(work.View, new PixelRect(0, 0, logical, height), pool);
+            var cropped = Transforms.Crop(work.View, new ImageRect(0, 0, logical, height), pool);
             if (ProfilePhases)
                 Close(start, ref TicksCrop);
 

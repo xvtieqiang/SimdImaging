@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 
 namespace SimdImaging.Processing.Geometry;
@@ -40,14 +39,14 @@ public static class Orientation
 
     /// <summary>
     /// Applies the EXIF orientation to the pixels, so the stored raster matches what a viewer shows. The result
-    /// is always <see cref="ImageOrientation.Normal"/>: leaving the tag in place would rotate twice.
+    /// is always <see cref="PixelOrientation.Normal"/>: leaving the tag in place would rotate twice.
     /// </summary>
     /// <param name="source">The pixels.</param>
     /// <param name="orientation">The EXIF / TIFF orientation, 1..8.</param>
     /// <param name="pool">Where the destination is rented.</param>
-    public static WorkingBuffer AutoOrient(PixelView source, ImageOrientation orientation, IPixelPool? pool = null)
+    public static WorkingBuffer AutoOrient(PixelView source, PixelOrientation orientation, IPixelPool? pool = null)
     {
-        if (orientation == ImageOrientation.Normal)
+        if (orientation == PixelOrientation.Normal)
             return Transforms.Copy(source, pool);
 
         var sourceWidth = source.Width;
@@ -69,31 +68,31 @@ public static class Orientation
                 int sx, sy;
                 switch (orientation)
                 {
-                    case ImageOrientation.FlipHorizontal:
+                    case PixelOrientation.FlipHorizontal:
                         sx = sourceWidth - 1 - x;
                         sy = y;
                         break;
-                    case ImageOrientation.Rotate180:
+                    case PixelOrientation.Rotate180:
                         sx = sourceWidth - 1 - x;
                         sy = sourceHeight - 1 - y;
                         break;
-                    case ImageOrientation.FlipVertical:
+                    case PixelOrientation.FlipVertical:
                         sx = x;
                         sy = sourceHeight - 1 - y;
                         break;
-                    case ImageOrientation.Transpose:
+                    case PixelOrientation.Transpose:
                         sx = y;
                         sy = x;
                         break;
-                    case ImageOrientation.Rotate90:
+                    case PixelOrientation.Rotate90:
                         sx = y;
                         sy = sourceHeight - 1 - x;
                         break;
-                    case ImageOrientation.Transverse:
+                    case PixelOrientation.Transverse:
                         sx = sourceWidth - 1 - y;
                         sy = sourceHeight - 1 - x;
                         break;
-                    case ImageOrientation.Rotate270:
+                    case PixelOrientation.Rotate270:
                         sx = sourceWidth - 1 - y;
                         sy = x;
                         break;

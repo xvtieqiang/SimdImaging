@@ -27,17 +27,17 @@ public sealed class RegionPlanningTests
             SourceHeight = 100,
             SourceFormat = WorkingFormat.Rgba8,
             Source = SourceCapabilities.Seekable | SourceCapabilities.RandomRegion,
-            Region = new PixelRect(10, 10, 10, 10),
+            Region = new ImageRect(10, 10, 10, 10),
         });
 
         plan.StepInfo.Count.ShouldBe(2);
         var blur = plan.StepInfo[0];
         blur.Name.ShouldBe("GaussianBlur");
-        blur.SourceRegions[0].Region.ShouldBe(new PixelRect(15, 15, 30, 30));
+        blur.SourceRegions[0].Region.ShouldBe(new ImageRect(15, 15, 30, 30));
 
         var resize = plan.StepInfo[1];
         resize.IsGeometry.ShouldBeTrue();
-        resize.SourceRegions[0].Region.ShouldBe(new PixelRect(18, 18, 24, 24));
+        resize.SourceRegions[0].Region.ShouldBe(new ImageRect(18, 18, 24, 24));
 
         plan.RegionCost.OutputArea.ShouldBe(100);
         plan.RegionCost.SourceArea.ShouldBe(900);
@@ -47,16 +47,16 @@ public sealed class RegionPlanningTests
     [Fact]
     public void Crop_OffsetsTheRegion()
     {
-        var recipe = Recipe(GeometrySteps.Crop(new PixelRect(8, 6, 64, 48)));
+        var recipe = Recipe(GeometrySteps.Crop(new ImageRect(8, 6, 64, 48)));
         var plan = Compile(recipe, new CompileOptions
         {
             SourceWidth = 96,
             SourceHeight = 72,
             SourceFormat = WorkingFormat.Rgba8,
-            Region = new PixelRect(5, 4, 10, 10),
+            Region = new ImageRect(5, 4, 10, 10),
         });
 
-        plan.StepInfo[0].SourceRegions[0].Region.ShouldBe(new PixelRect(13, 10, 10, 10));
+        plan.StepInfo[0].SourceRegions[0].Region.ShouldBe(new ImageRect(13, 10, 10, 10));
     }
 
     [Fact]
@@ -68,10 +68,10 @@ public sealed class RegionPlanningTests
             SourceWidth = 40,
             SourceHeight = 30,
             SourceFormat = WorkingFormat.Rgba8,
-            Region = new PixelRect(5, 4, 10, 8),
+            Region = new ImageRect(5, 4, 10, 8),
         });
 
-        plan.StepInfo[0].SourceRegions[0].Region.ShouldBe(new PixelRect(4, 15, 8, 10));
+        plan.StepInfo[0].SourceRegions[0].Region.ShouldBe(new ImageRect(4, 15, 8, 10));
     }
 
     [Fact]
@@ -80,16 +80,16 @@ public sealed class RegionPlanningTests
         var rotate = Compile(Recipe(GeometrySteps.Rotate180()), new CompileOptions
         {
             SourceWidth = 40, SourceHeight = 30, SourceFormat = WorkingFormat.Rgba8,
-            Region = new PixelRect(5, 4, 10, 8),
+            Region = new ImageRect(5, 4, 10, 8),
         });
-        rotate.StepInfo[0].SourceRegions[0].Region.ShouldBe(new PixelRect(25, 18, 10, 8));
+        rotate.StepInfo[0].SourceRegions[0].Region.ShouldBe(new ImageRect(25, 18, 10, 8));
 
         var flip = Compile(Recipe(GeometrySteps.FlipVertical()), new CompileOptions
         {
             SourceWidth = 40, SourceHeight = 30, SourceFormat = WorkingFormat.Rgba8,
-            Region = new PixelRect(5, 4, 10, 8),
+            Region = new ImageRect(5, 4, 10, 8),
         });
-        flip.StepInfo[0].SourceRegions[0].Region.ShouldBe(new PixelRect(5, 18, 10, 8));
+        flip.StepInfo[0].SourceRegions[0].Region.ShouldBe(new ImageRect(5, 18, 10, 8));
     }
 
     [Fact]
@@ -98,16 +98,16 @@ public sealed class RegionPlanningTests
         var normal = Compile(Recipe(GeometrySteps.Transpose(anti: false)), new CompileOptions
         {
             SourceWidth = 40, SourceHeight = 30, SourceFormat = WorkingFormat.Rgba8,
-            Region = new PixelRect(5, 4, 10, 8),
+            Region = new ImageRect(5, 4, 10, 8),
         });
-        normal.StepInfo[0].SourceRegions[0].Region.ShouldBe(new PixelRect(4, 5, 8, 10));
+        normal.StepInfo[0].SourceRegions[0].Region.ShouldBe(new ImageRect(4, 5, 8, 10));
 
         var anti = Compile(Recipe(GeometrySteps.Transpose(anti: true)), new CompileOptions
         {
             SourceWidth = 40, SourceHeight = 30, SourceFormat = WorkingFormat.Rgba8,
-            Region = new PixelRect(5, 4, 10, 8),
+            Region = new ImageRect(5, 4, 10, 8),
         });
-        anti.StepInfo[0].SourceRegions[0].Region.ShouldBe(new PixelRect(28, 15, 8, 10));
+        anti.StepInfo[0].SourceRegions[0].Region.ShouldBe(new ImageRect(28, 15, 8, 10));
     }
 
     [Theory]
@@ -124,10 +124,10 @@ public sealed class RegionPlanningTests
         var plan = Compile(Recipe(GeometrySteps.RotateFlip(turns, flip)), new CompileOptions
         {
             SourceWidth = 40, SourceHeight = 30, SourceFormat = WorkingFormat.Rgba8,
-            Region = new PixelRect(5, 4, 10, 8),
+            Region = new ImageRect(5, 4, 10, 8),
         });
 
-        plan.StepInfo[0].SourceRegions[0].Region.ShouldBe(new PixelRect(x, y, width, height));
+        plan.StepInfo[0].SourceRegions[0].Region.ShouldBe(new ImageRect(x, y, width, height));
     }
 
     [Fact]
@@ -137,17 +137,17 @@ public sealed class RegionPlanningTests
             new CompileOptions
             {
                 SourceWidth = 40, SourceHeight = 30, SourceFormat = WorkingFormat.Rgba8,
-                Region = new PixelRect(5, 4, 10, 8),
+                Region = new ImageRect(5, 4, 10, 8),
             });
-        identity.StepInfo[0].SourceRegions[0].Region.ShouldBe(new PixelRect(4, 3, 12, 10));
+        identity.StepInfo[0].SourceRegions[0].Region.ShouldBe(new ImageRect(4, 3, 12, 10));
 
         var shifted = Compile(Recipe(GeometrySteps.Affine(AffineMatrix.Translation(3, 2), 40, 30, default)),
             new CompileOptions
             {
                 SourceWidth = 40, SourceHeight = 30, SourceFormat = WorkingFormat.Rgba8,
-                Region = new PixelRect(5, 4, 10, 8),
+                Region = new ImageRect(5, 4, 10, 8),
             });
-        shifted.StepInfo[0].SourceRegions[0].Region.ShouldBe(new PixelRect(1, 1, 12, 10));
+        shifted.StepInfo[0].SourceRegions[0].Region.ShouldBe(new ImageRect(1, 1, 12, 10));
     }
 
     [Fact]
@@ -156,7 +156,7 @@ public sealed class RegionPlanningTests
         var plan = Compile(Recipe(GeometrySteps.Rotate(90f, default)), new CompileOptions
         {
             SourceWidth = 40, SourceHeight = 30, SourceFormat = WorkingFormat.Rgba8,
-            Region = new PixelRect(5, 4, 10, 8),
+            Region = new ImageRect(5, 4, 10, 8),
         });
 
         // The exact image of the rectangle under Rotate90 is (4, 15, 8, 10); the general affine path adds the
@@ -180,10 +180,10 @@ public sealed class RegionPlanningTests
             SourceWidth = 64,
             SourceHeight = 48,
             SourceFormat = WorkingFormat.Rgba8,
-            Region = new PixelRect(9, 9, 2, 2),
+            Region = new ImageRect(9, 9, 2, 2),
         });
 
-        plan.StepInfo[0].SourceRegions[0].Region.ShouldBe(new PixelRect(8, 8, 8, 8));
+        plan.StepInfo[0].SourceRegions[0].Region.ShouldBe(new ImageRect(8, 8, 8, 8));
     }
 
     [Fact]
@@ -195,10 +195,10 @@ public sealed class RegionPlanningTests
             SourceWidth = 64,
             SourceHeight = 48,
             SourceFormat = WorkingFormat.Rgba8,
-            Region = new PixelRect(5, 5, 10, 10),
+            Region = new ImageRect(5, 5, 10, 10),
         });
 
-        plan.StepInfo[0].SourceRegions[0].Region.ShouldBe(new PixelRect(0, 0, 64, 48));
+        plan.StepInfo[0].SourceRegions[0].Region.ShouldBe(new ImageRect(0, 0, 64, 48));
     }
 
     [Fact]
@@ -213,12 +213,12 @@ public sealed class RegionPlanningTests
             SourceWidth = 32,
             SourceHeight = 32,
             SourceFormat = WorkingFormat.Rgba8,
-            Region = new PixelRect(10, 10, 4, 4),
+            Region = new ImageRect(10, 10, 4, 4),
         });
 
         var regions = plan.StepInfo[0].SourceRegions;
-        regions.ShouldContain(new PortRegion(0, new PixelRect(0, 0, 32, 32)));
-        regions.ShouldContain(new PortRegion(1, new PixelRect(2, 3, 8, 6)));
+        regions.ShouldContain(new PortRegion(0, new ImageRect(0, 0, 32, 32)));
+        regions.ShouldContain(new PortRegion(1, new ImageRect(2, 3, 8, 6)));
     }
 
     [Fact]
@@ -231,7 +231,7 @@ public sealed class RegionPlanningTests
             SourceHeight = 64,
             SourceFormat = WorkingFormat.Rgba8,
             Source = SourceCapabilities.Seekable | SourceCapabilities.RandomRegion,
-            Region = new PixelRect(10, 10, 4, 4),
+            Region = new ImageRect(10, 10, 4, 4),
             MaxRegionReadAmplification = 2.0,
         });
 
@@ -254,7 +254,7 @@ public sealed class RegionPlanningTests
             TileHeight = 12,
         });
 
-        plan.StepInfo[0].SourceRegions[0].Region.ShouldBe(new PixelRect(0, 0, 19, 15));
+        plan.StepInfo[0].SourceRegions[0].Region.ShouldBe(new ImageRect(0, 0, 19, 15));
         plan.RegionCost.OutputArea.ShouldBe(16 * 12);
     }
 
@@ -266,7 +266,7 @@ public sealed class RegionPlanningTests
             SourceWidth = 64,
             SourceHeight = 48,
             SourceFormat = WorkingFormat.Rgba8,
-            Region = new PixelRect(10, 10, 8, 8),
+            Region = new ImageRect(10, 10, 8, 8),
         });
 
         plan.Explanation.ShouldContain(line => line.Contains("source port 0 7,7 14x14"));
@@ -278,11 +278,11 @@ public sealed class RegionPlanningTests
         using var image = TestImages.Gradient(64, 48, WorkingFormat.Rgba8);
         var plan = new ProcessingPlan().Add(PlanOps.GaussianBlur(1f));
 
-        var info = image.Explain(plan, new PixelRect(10, 10, 8, 8));
+        var info = image.Explain(plan, new ImageRect(10, 10, 8, 8));
 
         info.Steps.Count.ShouldBe(1);
         info.Steps[0].Name.ShouldBe("GaussianBlur");
-        info.Steps[0].SourceRegions[0].Region.ShouldBe(new PixelRect(7, 7, 14, 14));
+        info.Steps[0].SourceRegions[0].Region.ShouldBe(new ImageRect(7, 7, 14, 14));
         info.Steps[0].Amplification.ShouldBe(196.0 / 64.0, 1e-9);
         info.Output.RegionSourceArea.ShouldBe(196);
         info.Output.RegionOutputArea.ShouldBe(64);

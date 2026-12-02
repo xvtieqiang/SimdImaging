@@ -6,6 +6,12 @@
 #   bash benchmarks/gates.sh --perf     # also the versioned performance-baseline check (opt-in)
 #   bash benchmarks/gates.sh --realworld # also the real-photograph operator sweep (opt-in)
 #
+# Step 7 runs the two real-data gates: the AVIF planar path (needs a locally built codec main and the
+# corpus) and the video frame pump (needs the clips tests/Fixtures/make-video.sh wrote; it defaults to
+# tests/Fixtures/.cache/video). A skip names what is missing, why the repo does not carry it, and the command
+# that produces it; once the corpus is there a skipped test run counts as a failure. The
+# synthetic pins stay in step 2 (YuvConversionTests.Bt2020Ncl_UsesItsOwnLumaCoefficients_NotBt709s).
+#
 # Every step prints the criterion it enforces and the value it observed. That is deliberate: most of the
 # measurement mistakes in this repo came from reading a green summary without checking what it summarised,
 # so each gate states its own number instead of just exiting 0.
@@ -35,7 +41,7 @@ nope()   { printf 'FAIL  %s\n' "$1"; fail=1; }
 # ---------------------------------------------------------------- 1. build, zero warnings
 # The repo rule is "no new warnings", and there is no suppression budget. A warning count above zero is a
 # gate failure here, not a note.
-report "1/6 build (Release, zero warnings required)"
+report "1/7 build (Release, zero warnings required)"
 # An up-to-date build prints no "N Warning(s)" line at all, so a missing count means "nothing was rebuilt", not
 # "the count is unknown". The exit status is the authority on whether the build worked; the counts only refine it.
 build_status=0
@@ -80,7 +86,7 @@ fi
 # ---------------------------------------------------------------- 2. full test suite
 # Fails on any failed test, and also on a suspiciously small total — a suite that silently stopped
 # discovering tests would otherwise look like a pass.
-report "2/6 tests (all, none failed)"
+report "2/7 tests (all, none failed)"
 test_log="$(dotnet test tests/SimdImaging.Tests/SimdImaging.Tests.csproj -c Release --no-build --nologo 2>&1)"
 failed=$(printf '%s' "$test_log" | grep -oE 'Failed: +[0-9]+' | grep -oE '[0-9]+' | tail -1)
 passed=$(printf '%s' "$test_log" | grep -oE 'Passed: +[0-9]+' | grep -oE '[0-9]+' | tail -1)
@@ -95,7 +101,7 @@ fi
 # ---------------------------------------------------------------- 3. public API snapshot
 # docs/public-api.txt is the lock. This step must never be "fixed" by regenerating the file inside the gate:
 # the regeneration is a reviewed diff, done by hand with SIMDIMAGING_UPDATE_PUBLIC_API=1.
-report "3/6 public API snapshot (no drift)"
+report "3/7 public API snapshot (no drift)"
 api_log="$(dotnet test tests/SimdImaging.Tests/SimdImaging.Tests.csproj -c Release --no-build --nologo \
     --filter "FullyQualifiedName~PublicApi" 2>&1)"
 if printf '%s' "$api_log" | grep -qE 'Passed: +1|Failed: +0'; then
@@ -122,7 +128,7 @@ done
 # Two publishes (avx2 and the SSE2 baseline), each compared byte-for-byte against the JIT run. Slow, and
 # needs the C++ workload, so it is opt-in rather than part of the default gate.
 if [ "$want_aot" = "1" ]; then
-    report "4/6 NativeAOT smoke (publish twice, compare bytes)"
+    report "4/7 NativeAOT smoke (publish twice, compare bytes)"
     if bash tests/SimdImaging.AotSmoke/run.sh; then
         pass "AOT output matches the JIT baseline"
     else
@@ -165,7 +171,7 @@ if [ "$want_cores" = "1" ]; then
 fi
 
 if [ "$want_perf" = "1" ]; then
-    report "5/6 performance baseline (opt-in; same machine + same binary only)"
+    report "5/7 performance baseline (opt-in; same machine + same binary only)"
 
     # Let the machine settle before timing. Run straight after the AOT publishes, `gainmap resize 1080p->720p` read
     # +42.6% against a 38% threshold and failed the gate; twenty seconds later the same run read +1.3%. The publish
@@ -190,7 +196,7 @@ fi
 # "ls -t | head -1" and reports a green gate. The exit status is read as well — the harness sets ExitCode=1
 # on an unhandled exception, which leaves a partial report that may contain no failure row at all.
 if [ "$want_real" = "1" ]; then
-    report "6/6 real photographs (every operator, every photograph found)"
+    report "6/7 real photographs (every operator, every photograph found)"
     if [ ! -d tests/Fixtures/.cache ] || ! ls tests/Fixtures/.cache/*.jpg >/dev/null 2>&1; then
         echo "SKIP  no photographs in tests/Fixtures/.cache (run tests/Fixtures/download-corpus.sh)"
     else
@@ -224,6 +230,106 @@ if [ "$want_real" = "1" ]; then
                 fi
             fi
         fi
+    fi
+fi
+
+# ---------------------------------------------------------------- 7. real-data gates
+# Two checks that need artifacts the repo may not commit, and both exist because a defect got past every
+# synthetic test:
+#
+#   planar  The BT.2020 NCL coefficient defect (2026-12-03) passed every unit test: both matrices produce a
+#           plausible photograph. It was found by comparing the planar path against the codec's own RGBA
+#           decode on a real CICP 9-16-9 file.
+#   video   The frame pump's promises were only ever checked on synthetic buffers. Real decoded frames bring
+#           4:2:0 chroma, limited range and inter-frame motion, which is what a decoder actually hands over.
+#
+# Prerequisites are reported, not excused: a missing corpus prints SKIP with what is missing, but once the
+# gate can run, a skipped test run counts as a failure — a permanently green skip is how a gate stops
+# verifying anything.
+report "7/7 real-data gates (needs codec main + AVIF corpus, ffmpeg + video corpus)"
+
+# A skip states what is missing, why the repo does not carry it, and the command that produces it — a bare
+# "skipped" sends the reader into the source to work out what to do next.
+skip() { # label line...
+    printf 'SKIP  %s\n' "$1"
+    shift
+    local line
+    for line in "$@"; do printf '      %s\n' "$line"; done
+}
+
+run_gated_tests() { # label filter min_passed extra-dotnet-args...
+    local label=$1 filter=$2 min_passed=$3
+    shift 3
+    local log
+    log="$(dotnet test tests/SimdImaging.Tests/SimdImaging.Tests.csproj -c Release --nologo \
+        "$@" --filter "FullyQualifiedName~$filter" 2>&1)"
+    local failed passed skipped
+    failed=$(printf '%s' "$log" | grep -oE 'Failed: +[0-9]+' | grep -oE '[0-9]+' | tail -1)
+    passed=$(printf '%s' "$log" | grep -oE 'Passed: +[0-9]+' | grep -oE '[0-9]+' | tail -1)
+    skipped=$(printf '%s' "$log" | grep -oE 'Skipped: +[0-9]+' | grep -oE '[0-9]+' | tail -1)
+    printf '[%s] observed: failed=%s passed=%s skipped=%s\n' \
+        "$label" "${failed:-?}" "${passed:-?}" "${skipped:-?}"
+    if [ "${failed:-1}" = "0" ] && [ "${passed:-0}" -ge "$min_passed" ] && [ "${skipped:-1}" = "0" ]; then
+        return 0
+    fi
+    printf '%s\n' "$log" | grep -E '^[[:space:]]+Failed |Error Message|Shouldly|disagree by|differs from' | head -12
+    return 1
+}
+
+# --- planar: needs a codec with a registered planar decoder (the NuGet 2.1.x package has none) and the AVIF
+# corpus. Neither can be committed, so both are named rather than guessed.
+codec_root="${SIMDIMAGING_LOCAL_CODEC:-}"
+if [ -z "$codec_root" ]; then
+    # One source of truth: the default the build itself uses. If the props file ever stops declaring it,
+    # this yields nothing and the check skips rather than guessing a path.
+    codec_root="$(sed -n 's:.*<LocalCodecRoot[^>]*>\([^<]*\)</LocalCodecRoot>.*:\1:p' Directory.Build.props | head -1)"
+fi
+avif_corpus="${SIMDIMAGING_AVIF_CORPUS:-}"
+if [ -z "$codec_root" ] || [ ! -f "$codec_root/Sdcb.SimdCodecs.dll" ]; then
+    skip planar \
+        "missing: a codec build with a registered planar decoder (the NuGet 2.1.x package ships none)" \
+        "codec:   SIMDIMAGING_LOCAL_CODEC=<dir holding Sdcb.SimdCodecs.dll>," \
+        "         or build codec main into the Directory.Build.props LocalCodecRoot default" \
+        "         (currently: ${codec_root:-<not declared>})"
+elif [ -z "$avif_corpus" ] || [ ! -d "$avif_corpus" ]; then
+    skip planar \
+        "missing: SIMDIMAGING_AVIF_CORPUS — a directory of *.avif samples covering 4:2:0, 4:4:4," \
+        "         10-bit, and the CICP 9-16-9 (BT.2020 NCL) matrix" \
+        "why not committed: those samples are not CC0, so the repository never carries them" \
+        "then:    SIMDIMAGING_AVIF_CORPUS=<dir> bash benchmarks/gates.sh"
+elif ! ls "$avif_corpus"/*.avif >/dev/null 2>&1; then
+    skip planar \
+        "SIMDIMAGING_AVIF_CORPUS=$avif_corpus holds no *.avif files" \
+        "an empty directory is a half-set-up corpus, not an absent one: point the variable at the samples"
+else
+    # No --no-build: this compiles with a different codec source, which is the whole point.
+    if SIMDIMAGING_AVIF_CORPUS="$avif_corpus" \
+        run_gated_tests planar RealAvifPlanarTests 2 -p:CodecSource=local-main -p:LocalCodecRoot="$codec_root"; then
+        pass "planar decode matches the codec on the pinned corpus (BT.2020 included)"
+    else
+        nope "the planar corpus gate did not run clean (a skip here means the decoder or corpus is wrong)"
+    fi
+fi
+
+# --- video: needs the clips make-video.sh wrote. Raw 4:2:0 frames, so no codec source is involved. The
+# default is the documented cache, so running the script once is enough to arm this gate.
+video_corpus="${SIMDIMAGING_VIDEO_CORPUS:-tests/Fixtures/.cache/video}"
+if [ ! -d "$video_corpus" ]; then
+    skip video \
+        "missing: $video_corpus — <clip>.<codec>.yuv + <clip>.<codec>.txt pairs" \
+        "         (raw yuv420p, frames concatenated, no row padding)" \
+        "make:    bash tests/Fixtures/make-video.sh               # synthetic: CC0 photo + gradients, needs ffmpeg" \
+        "         bash tests/Fixtures/make-video.sh --real <dir>  # your own 8-bit 4:2:0 limited BT.709 footage" \
+        "then:    SIMDIMAGING_VIDEO_CORPUS=<dir> bash benchmarks/gates.sh"
+elif ! ls "$video_corpus"/*.yuv >/dev/null 2>&1; then
+    skip video \
+        "$video_corpus holds no *.yuv clips" \
+        "an empty directory is a half-run script, not an absent corpus: bash tests/Fixtures/make-video.sh"
+else
+    if SIMDIMAGING_VIDEO_CORPUS="$video_corpus" run_gated_tests video RealVideoFrameTests 2; then
+        pass "frame pump matches the still path on decoded H.264 / HEVC / AV1 frames"
+    else
+        nope "the real-video gate did not run clean (a skip here means the fixture is missing or malformed)"
     fi
 fi
 

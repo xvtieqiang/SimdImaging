@@ -3,6 +3,7 @@ using Sdcb.SimdCodecs;
 using Sdcb.SimdCodecs.Abstractions;
 using Sdcb.SimdCodecs.Jpeg;
 using SimdImaging.Processing;
+using SimdImaging.Abstractions;
 
 namespace SimdImaging.Tests;
 
@@ -65,7 +66,7 @@ public class GainMapTests
 
         using var baseImage = Image.Create(Width, Height, WorkingFormat.Rgba8);
         sdr.CopyTo(baseImage.WritablePixels);
-        var baseJpeg = Image.Encode(baseImage, ImageFormat.Jpeg, new SaveOptions { JpegQuality = 95 });
+        var baseJpeg = Image.Encode(baseImage, ContainerFormat.Jpeg, new SaveOptions { JpegQuality = 95 });
 
         gainJpeg = EncodeGray(computed.GainMapGray8, computed.Width, computed.Height);
         return JpegGainMap.Assemble(baseJpeg, gainJpeg, computed.Metadata);
@@ -198,7 +199,7 @@ public class GainMapTests
     public void Load_RejectsBytesThatAreNotAnUltraHdrJpeg()
     {
         using var plain = Image.Create(8, 8, WorkingFormat.Rgba8);
-        var jpeg = Image.Encode(plain, ImageFormat.Jpeg);
+        var jpeg = Image.Encode(plain, ContainerFormat.Jpeg);
 
         Should.Throw<InvalidDataException>(() => GainMappedImage.Load(jpeg));
     }
@@ -209,7 +210,7 @@ public class GainMapTests
         var ultraHdr = AssembleUltraHdr(out _, out _);
 
         Should.Throw<NotSupportedException>(() => GainMappedImage.Load(ultraHdr,
-            new LoadOptions { Region = new Sdcb.SimdCodecs.Abstractions.PixelRect(0, 0, 8, 8) }));
+            new LoadOptions { Region = new ImageRect(0, 0, 8, 8) }));
         Should.Throw<NotSupportedException>(() => GainMappedImage.Load(ultraHdr,
             new LoadOptions { ScaleDenominator = 2 }));
     }

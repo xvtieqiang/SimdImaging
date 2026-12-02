@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using SimdImaging.Processing;
+using SimdImaging.Abstractions;
 
 namespace SimdImaging.Tests;
 
@@ -158,7 +159,7 @@ public class HdrTests
         using var second = Image.Create(16, 16, WorkingFormat.Rgba8);
         first.Fill(RgbaColor.Black);
         second.Fill(RgbaColor.Black);
-        second.FillRect(new Sdcb.SimdCodecs.Abstractions.PixelRect(0, 0, 16, 8), RgbaColor.White);
+        second.FillRect(new ImageRect(0, 0, 16, 8), RgbaColor.White);
 
         var score = first.Ssim(second);
 

@@ -88,7 +88,7 @@ public sealed class TwoPassStreamingTests
 
             // The analysis must see the pixels the table is applied to; a leading crop would need its own pass.
             var report = ImageTranscode.From(source)
-                .Crop(new PixelRect(16, 12, 128, 96))
+                .Crop(new ImageRect(16, 12, 128, 96))
                 .Equalize()
                 .Run(destination);
 
@@ -236,7 +236,7 @@ public sealed class TwoPassStreamingTests
             using var stream = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read);
             using var output = new MemoryStream();
             var materialized = ImageTranscode.From(stream).Equalize()
-                .Run(output, ImageFormat.Png);
+                .Run(output, ContainerFormat.Png);
             materialized.Mode.ShouldBe(ProcessMode.Materialized);
             materialized.Execution.SourceReads.ShouldBe(1,
                 "a materialised run reads the source once, whatever the chain contains");

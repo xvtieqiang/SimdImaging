@@ -44,7 +44,7 @@ public sealed class TileEncoderTests
         using var expected = Image.ProcessTiles(new ViewRegionSource(image[0].Pixels.View), plan, 16, 12, new ExecuteOptions(), null, out _);
 
         using var encoded = new MemoryStream();
-        var report = Image.ProcessTilesTo(new ViewRegionSource(image[0].Pixels.View), encoded, ImageFormat.Png,
+        var report = Image.ProcessTilesTo(new ViewRegionSource(image[0].Pixels.View), encoded, ContainerFormat.Png,
             plan, 16, 12);
 
         report.Mode.ShouldBe(ProcessMode.Tiled);
@@ -71,7 +71,7 @@ public sealed class TileEncoderTests
         using var encoded = new MemoryStream();
 
         Should.Throw<InvalidOperationException>(() => Image.ProcessTilesTo(
-            new ViewRegionSource(image[0].Pixels.View), encoded, ImageFormat.Png,
+            new ViewRegionSource(image[0].Pixels.View), encoded, ContainerFormat.Png,
             plan, 16, 12, new ExecuteOptions { Workspace = manager }));
 
         encoded.Length.ShouldBe(0,
@@ -146,7 +146,7 @@ public sealed class TileEncoderTests
         using var encoded = new MemoryStream();
 
         var report = Image.ProcessTilesTo(new ViewRegionSource(image[0].Pixels.View), encoded,
-            ImageFormat.Png, plan, 8, 8);
+            ContainerFormat.Png, plan, 8, 8);
 
         report.Mode.ShouldBe(ProcessMode.Materialized);
         encoded.Position = 0;
@@ -163,7 +163,7 @@ public sealed class TileEncoderTests
         using var encoded = new MemoryStream();
 
         var report = Image.ProcessTilesTo(new ViewRegionSource(image[0].Pixels.View), encoded,
-            ImageFormat.Png, plan, 8, 8);
+            ContainerFormat.Png, plan, 8, 8);
 
         report.Mode.ShouldBe(ProcessMode.Materialized);
         report.Width.ShouldBe(12);
@@ -197,7 +197,7 @@ public sealed class TileEncoderTests
         public int Height => view.Height;
         public WorkingFormat Format => view.Format;
 
-        public void ReadRegion(PixelRect region, PixelView destination)
+        public void ReadRegion(ImageRect region, PixelView destination)
         {
             var bytes = view.Format.BytesPerPixel();
             for (var y = 0; y < region.Height; y++)

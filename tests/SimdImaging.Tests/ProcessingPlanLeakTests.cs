@@ -125,7 +125,7 @@ public class ProcessingPlanLeakTests
         var op = new ImageOp(contract, new KernelImplementations((input, output, destination, _) =>
         {
             Interlocked.Increment(ref calls);
-            destination.ShouldBe(new PixelRect(0, 0, Width, Height));
+            destination.ShouldBe(new ImageRect(0, 0, Width, Height));
             CopyRows(input, output, destination, destination);
         }));
 
@@ -149,7 +149,7 @@ public class ProcessingPlanLeakTests
         var op = new ImageOp(contract, new KernelImplementations((input, output, destination, _) =>
         {
             Interlocked.Increment(ref calls);
-            destination.ShouldBe(new PixelRect(0, 0, Width, Height));
+            destination.ShouldBe(new ImageRect(0, 0, Width, Height));
             var now = Interlocked.Increment(ref active);
             UpdateMaximum(ref maxActive, now);
             Thread.SpinWait(20_000);
@@ -201,7 +201,7 @@ public class ProcessingPlanLeakTests
     }
 
     private static void VerticalThreeForTest(PixelView source, PixelView destination,
-        PixelRect destinationRect, PixelRect _)
+        ImageRect destinationRect, ImageRect _)
     {
         for (var y = destinationRect.Y; y < destinationRect.Y + destinationRect.Height; y++)
         for (var x = destinationRect.X; x < destinationRect.X + destinationRect.Width; x++)

@@ -93,4 +93,27 @@ public class PixelFormatDescriptorTests
     public void Equality_IsByValue() =>
         PixelFormatDescriptor.Rgba8.ShouldBe(new PixelFormatDescriptor(
             ColorModel.Rgb, ComponentOrder.Rgba, SampleType.UInt8, 8, 8, alpha: AlphaSemantics.Straight));
+
+    [Fact]
+    public void Endianness_DefaultsToLittleAndIsPartOfEquality()
+    {
+        var little = new PixelFormatDescriptor(ColorModel.Rgb, ComponentOrder.Rgb, SampleType.UInt16, 16, 16);
+        var big = new PixelFormatDescriptor(ColorModel.Rgb, ComponentOrder.Rgb, SampleType.UInt16, 16, 16,
+            endianness: SampleEndianness.BigEndian);
+
+        little.Endianness.ShouldBe(SampleEndianness.LittleEndian);
+        big.Endianness.ShouldBe(SampleEndianness.BigEndian);
+        little.ShouldNotBe(big);
+        big.Validate();
+        big.ToString().ShouldContain("/BE");
+        little.ToString().ShouldNotContain("/BE");
+    }
+
+    [Fact]
+    public void EightBitSampleWithBigEndian_IsRejectedAsNonCanonical()
+    {
+        var format = new PixelFormatDescriptor(ColorModel.Gray, ComponentOrder.Gray, SampleType.UInt8, 8, 8,
+            endianness: SampleEndianness.BigEndian);
+        Should.Throw<ArgumentException>(format.Validate).Message.ShouldContain("no byte order");
+    }
 }

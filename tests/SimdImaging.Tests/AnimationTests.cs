@@ -1,6 +1,7 @@
 using Sdcb.SimdCodecs.Abstractions;
 using Sdcb.SimdCodecs.Gif;
 using SimdImaging.Processing;
+using SimdImaging.Abstractions;
 
 namespace SimdImaging.Tests;
 
@@ -88,10 +89,10 @@ public class AnimationTests
     public void ComposeAnimation_AccumulatesEachFrame()
     {
         using var first = Image.Create(4, 4, WorkingFormat.Rgba8);
-        first.FillRect(new PixelRect(0, 0, 2, 2), new RgbaColor(255, 0, 0, 255));
+        first.FillRect(new ImageRect(0, 0, 2, 2), new RgbaColor(255, 0, 0, 255));
 
         using var second = Image.Create(4, 4, WorkingFormat.Rgba8);
-        second.FillRect(new PixelRect(2, 2, 2, 2), new RgbaColor(0, 0, 255, 255));
+        second.FillRect(new ImageRect(2, 2, 2, 2), new RgbaColor(0, 0, 255, 255));
 
         using var animation = Image.ComposeAnimation(4, 4, new[] { first, second }, TimeSpan.FromMilliseconds(50));
 

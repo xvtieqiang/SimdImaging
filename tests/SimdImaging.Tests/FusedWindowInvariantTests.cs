@@ -108,8 +108,8 @@ public sealed class FusedWindowInvariantTests
         using var scratchB = WorkingBuffer.Rent(Width, 6, WorkingFormat.Rgba8);
         var plan = Build([new(1, false), new(1, false)], bandRows: 2);
 
-        var sourceWindow = source.View.Slice(new PixelRect(0, 0, Width, 4));
-        var outputWindow = output.View.Slice(new PixelRect(0, 0, Width, 4));
+        var sourceWindow = source.View.Slice(new ImageRect(0, 0, Width, 4));
+        var outputWindow = output.View.Slice(new ImageRect(0, 0, Width, 4));
 
         var error = Should.Throw<InvalidOperationException>(() => FusedExecutor.RunWindow(
             Width, 6, sourceWindow, outputWindow, winTop: 0, top: 0, bottom: 2,
@@ -130,7 +130,7 @@ public sealed class FusedWindowInvariantTests
         return plan;
     }
 
-    private static void PointKernel(PixelView source, PixelView destination, PixelRect rect, PixelRect _)
+    private static void PointKernel(PixelView source, PixelView destination, ImageRect rect, ImageRect _)
     {
         for (var y = rect.Y; y < rect.Y + rect.Height; y++)
         {

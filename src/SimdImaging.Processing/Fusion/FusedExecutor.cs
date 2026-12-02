@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Internal;
 
@@ -118,9 +117,9 @@ internal static class FusedExecutor
         // The scratch buffers are rented at maxWindowRows; hand the kernel only the rows this window owns.
         // A kernel clamps against source.Height, so a taller view would expose rows the last step never wrote
         // (they hold the previous band's data) instead of clamping at the image edge.
-        var scratchRect = new PixelRect(0, 0, width, windowRows);
-        var sourceBand = source.Slice(new PixelRect(0, winTop, width, windowRows));
-        var outputBand = output.Slice(new PixelRect(0, winTop, width, windowRows));
+        var scratchRect = new ImageRect(0, 0, width, windowRows);
+        var sourceBand = source.Slice(new ImageRect(0, winTop, width, windowRows));
+        var outputBand = output.Slice(new ImageRect(0, winTop, width, windowRows));
         var scratch = window.Slice(scratchRect);
         if (haloTotal == 0)
         {
@@ -167,7 +166,7 @@ internal static class FusedExecutor
         EnsureWindow(width, height, sourceWindow, outputWindow, winTop, top, bottom, count, window, next);
 
         PixelView previous = sourceWindow;
-        var previousRect = new PixelRect(0, 0, width, windowRows);
+        var previousRect = new ImageRect(0, 0, width, windowRows);
 
         // remaining starts at Σ all halos and loses step k's halo before step k's rect is computed:
         // after the subtraction it is R_k = Σ_{j>k} h_j, the distance step k must extend past the band.
@@ -180,7 +179,7 @@ internal static class FusedExecutor
 
             var dstTop = Math.Max(0, top - remaining);
             var dstBottom = Math.Min(height, bottom + remaining);
-            var destinationRect = new PixelRect(0, dstTop - winTop, width, dstBottom - dstTop);
+            var destinationRect = new ImageRect(0, dstTop - winTop, width, dstBottom - dstTop);
 
             // The last step writes the band itself; the others ping-pong between the two windows.
             PixelView destination = isLast ? outputWindow : (k & 1) == 0 ? window : next;
@@ -241,7 +240,7 @@ internal static class FusedExecutor
         var rows = sourceBand.Height;
         EnsureWindow(width, height, sourceBand, outputBand, winTop, winTop, winTop + rows, count, scratch, scratch);
 
-        var rect = new PixelRect(0, 0, width, rows);
+        var rect = new ImageRect(0, 0, width, rows);
         var previous = sourceBand;
         for (var k = 0; k < count; k++)
         {
@@ -262,7 +261,7 @@ internal static class FusedExecutor
         }
     }
 
-    private static void EnsureRect(PixelView view, PixelRect rect, string name, int stepIndex)
+    private static void EnsureRect(PixelView view, ImageRect rect, string name, int stepIndex)
     {
         if (rect.X < 0 || rect.Y < 0 || rect.Width < 0 || rect.Height < 0 ||
             rect.X + rect.Width > view.Width || rect.Y + rect.Height > view.Height)

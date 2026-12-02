@@ -1,5 +1,6 @@
 using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Processing;
+using SimdImaging.Abstractions;
 
 namespace SimdImaging.Tests;
 
@@ -35,7 +36,7 @@ public class GeometryTests
     public void Crop_ReturnsTheRequestedRegion()
     {
         using var source = Pattern(8, 6);
-        using var cropped = source.Pipe().Crop(new PixelRect(2, 1, 3, 4)).ToImage();
+        using var cropped = source.Pipe().Crop(new ImageRect(2, 1, 3, 4)).ToImage();
 
         cropped.Width.ShouldBe(3);
         cropped.Height.ShouldBe(4);

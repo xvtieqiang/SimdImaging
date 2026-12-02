@@ -27,7 +27,7 @@ dotnet add package SimdImaging.Abstractions --prerelease
 
 ## 依赖
 
-只依赖 `Sdcb.SimdCodecs.Abstractions`（`PixelFormat` / `SampleFormat` / `ImageInfo`）。不引用编解码实现，也不引用 `SimdImaging.Processing`——依赖方向是单向的。
+不依赖任何编解码包，也不引用 `SimdImaging.Processing`——依赖方向是单向的。编解码类型（`PixelFormat` / `SampleFormat` / `ImageFormat` 等）只出现在 `SimdImaging` 外观层的内部边界，公共契约全部使用本库自己的 `PixelFormatDescriptor` / `SampleType` / `ContainerFormat` / `ImageRect` 等类型。
 
 ## 版本
 

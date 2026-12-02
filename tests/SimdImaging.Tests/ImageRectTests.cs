@@ -1,8 +1,9 @@
+using SimdImaging.Abstractions;
 namespace SimdImaging.Tests;
 
 /// <summary>
 /// The contract's own rectangle. It exists because the shipped surface already exposes the codec's
-/// <c>PixelRect</c> in dozens of signatures; new types must not add more of it.
+/// <c>ImageRect</c> in dozens of signatures; new types must not add more of it.
 /// </summary>
 public class ImageRectTests
 {

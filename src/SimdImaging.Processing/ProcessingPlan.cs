@@ -1,7 +1,6 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.Threading;
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Compilation;
 using SimdImaging.Processing.Fusion;
@@ -23,8 +22,8 @@ namespace SimdImaging.Processing;
 /// <param name="destinationRect">The rectangle this call must fill, in destination coordinates.</param>
 /// <param name="sourceRect">The part of <paramref name="source"/> that rectangle may read, halo included and
 /// clamped to the image.</param>
-public delegate void OpKernel(PixelView source, PixelView destination, PixelRect destinationRect,
-    PixelRect sourceRect);
+public delegate void OpKernel(PixelView source, PixelView destination, ImageRect destinationRect,
+    ImageRect sourceRect);
 
 /// <summary>
 /// A step kernel that reads a second input as well: the overlay view the plan carries on the step, not one captured
@@ -35,8 +34,8 @@ public delegate void OpKernel(PixelView source, PixelView destination, PixelRect
 /// <param name="destination">The buffer this call fills.</param>
 /// <param name="destinationRect">The rectangle this call must fill.</param>
 /// <param name="sourceRect">The part of <paramref name="source"/> that rectangle may read.</param>
-public delegate void OpKernel2(PixelView source, PixelView second, PixelView destination, PixelRect destinationRect,
-    PixelRect sourceRect);
+public delegate void OpKernel2(PixelView source, PixelView second, PixelView destination, ImageRect destinationRect,
+    ImageRect sourceRect);
 
 /// <summary>
 /// Writes <paramref name="rows"/> rows into <paramref name="destination"/> starting at
@@ -88,12 +87,12 @@ public readonly record struct PlanStep
 
     /// <summary>The exact rectangle the injected second input occupies in its declared coordinates, or null when the
     /// operator declares no injected rectangle.</summary>
-    internal PixelRect? SecondaryRegion => Secondary is { } view && Definition.InjectedRect is { } rect
+    internal ImageRect? SecondaryRegion => Secondary is { } view && Definition.InjectedRect is { } rect
         ? rect(view)
         : null;
 
     /// <summary>Dispatches to the second-input kernel when the step has one, and checks that the view is present.</summary>
-    internal void Invoke(PixelView source, PixelView destination, PixelRect destinationRect, PixelRect sourceRect)
+    internal void Invoke(PixelView source, PixelView destination, ImageRect destinationRect, ImageRect sourceRect)
     {
         if (SecondKernel is not { } kernel)
         {
@@ -425,7 +424,7 @@ public sealed class ProcessingPlan
     /// cannot be enforced because a step declares no scratch and
     /// <see cref="ExecuteOptions.AllowUnestimatedScratch"/> is false.</exception>
     /// <exception cref="OperationCanceledException">The token in <paramref name="options"/> was cancelled.</exception>
-    public RegionResult TryExecuteRegion(IRegionSource source, PixelRect region, PixelView destination,
+    public RegionResult TryExecuteRegion(IRegionSource source, ImageRect region, PixelView destination,
         ExecuteOptions? options = null, IPixelPool? pool = null) =>
         RegionExecutor.Execute(this, source, region, destination, options, pool);
 
@@ -809,7 +808,7 @@ public sealed class ProcessingPlan
                     var step = execution[first];
                     destination = WorkingBuffer.Rent(width, height, current.Format, execPool);
                     pending = destination;
-                    var whole = new PixelRect(0, 0, width, height);
+                    var whole = new ImageRect(0, 0, width, height);
 
                     var requirements = step.Definition.Contract.Requirements;
                     if (step.Category is OpCategory.Global or OpCategory.Composite ||
@@ -844,7 +843,7 @@ public sealed class ProcessingPlan
                             for (var b = 0; b < bands; b++)
                             {
                                 var top = b * bandRows;
-                                var band = new PixelRect(0, top, width, Math.Min(bandRows, height - top));
+                                var band = new ImageRect(0, top, width, Math.Min(bandRows, height - top));
                                 step.Invoke(current, destination.View, band,
                                     MapSource(band, step.HaloX, step.HaloY, width, height));
                             }
@@ -863,7 +862,7 @@ public sealed class ProcessingPlan
                                 for (var b = start; b < end; b++)
                                 {
                                     var top = b * stepwiseRows;
-                                    var band = new PixelRect(0, top, width, Math.Min(stepwiseRows, height - top));
+                                    var band = new ImageRect(0, top, width, Math.Min(stepwiseRows, height - top));
                                     step.Invoke(current, destination.View, band,
                                         MapSource(band, step.HaloX, step.HaloY, width, height));
                                 }
@@ -1217,6 +1216,6 @@ public sealed class ProcessingPlan
     /// <summary>The destination band widened by the halo and clamped to the image.</summary>
     /// <summary>The read rectangle of one band, clamped to the image. The stepwise band loop's only use of the halo
     /// contract; it delegates so there is one implementation of the clamping, not two that agree today.</summary>
-    private static PixelRect MapSource(PixelRect band, int haloX, int haloY, int width, int height) =>
+    private static ImageRect MapSource(ImageRect band, int haloX, int haloY, int width, int height) =>
         HaloFootprint.Expand(band, haloX, haloY, width, height);
 }

@@ -78,7 +78,7 @@ public sealed class RequirementsSelectionTests
         public int Height => view.Height;
         public WorkingFormat Format => view.Format;
 
-        public void ReadRegion(PixelRect region, PixelView destination)
+        public void ReadRegion(ImageRect region, PixelView destination)
         {
             var bytes = view.Format.BytesPerPixel();
             for (var y = 0; y < region.Height; y++)

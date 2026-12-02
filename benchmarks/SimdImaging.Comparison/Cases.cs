@@ -49,7 +49,7 @@ internal static class Cases
                 i => i.Clone(x => x.Resize(dw, dh, KnownResamplers.Triangle)), pixels),
 
             new Case("crop", "GEO-1", $"Crop to {dw}x{dh}",
-                i => i.Pipe().Crop(new PixelRect(0, 0, dw, dh)).ToImage(),
+                i => i.Pipe().Crop(new SimdImaging.Abstractions.ImageRect(0, 0, dw, dh)).ToImage(),
                 i => i.Clone(x => x.Crop(new Rectangle(0, 0, dw, dh))), pixels),
 
             new Case("rotate90", "GEO-9", "Rotate 90 degrees",

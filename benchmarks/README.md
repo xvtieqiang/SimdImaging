@@ -49,6 +49,7 @@ dotnet run -c Release --project benchmarks/SimdImaging.Benchmarks -- [轮次]
 | `icc` | ICC 变换的自洽验证（恒等 / 往返 / 中性轴） |
 | `chainab <宽x高>` | 同一条点链的三条路径（融合 / 不融合 / 直调） |
 | `cores <宽x高>` | 各算子的有效核数（`gates.sh --cores` 用） |
+| `video` | 真实解码视频的帧流水：每个片段的 ms/帧、帧/秒、工作区峰值（`SIMDIMAGING_VIDEO_CORPUS`，默认 `tests/Fixtures/.cache/video`；每轮至少 150 ms 连续工作） |
 | `realworld` | 真实照片跑全部算子（`SIMDIMAGING_DUMP_DIR` 可导出对比图） |
 | `disposecheck` | 忘记 `using` 的代价 |
 | `nlm-ablate` | NLM 内层消融 |
@@ -59,7 +60,8 @@ dotnet run -c Release --project benchmarks/SimdImaging.Benchmarks -- [轮次]
 
 | 脚本 | 内容 |
 |---|---|
-| `bash benchmarks/gates.sh [--aot] [--perf] [--realworld]` | 构建零告警 → 全量测试 → 公开 API 快照 →（可选）AOT、性能基线、真图跑通 |
+| `bash benchmarks/gates.sh [--aot] [--perf] [--realworld]` | 构建零告警 → 全量测试 → 公开 API 快照 →（可选）AOT、性能基线、真图跑通 → 真实 AVIF 平面色度门禁（有本地 codec main + 语料就跑，缺任一打印 SKIP） |
+| `bash tests/Fixtures/make-video.sh` | 用 ffmpeg 生成真实编码片段（H.264 / HEVC / AV1）并解回 raw 4:2:0，供 `video` 与 `RealVideoFrameTests` 使用；`--real <dir>` 改为从本地 8-bit 4:2:0 limited BT.709 素材抽帧（每段 16 帧，几何原样，sidecar 记源路径与 SHA-256） | |
 | `bash benchmarks/simd-tiers.sh [--aot]` | 在 AVX2 / Vector128 / 标量三档下跑全量并用 body SHA 比对 |
 | `bash benchmarks/repeat.sh <模式> <宽x高> <轮次>` | 多轮取中位，标出真落后与噪声 |
 | `bash benchmarks/check-baseline.sh` | 与 `baselines/*.json` 的记录值比，越阈值即失败 |

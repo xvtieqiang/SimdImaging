@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.InteropServices;
 using Sdcb.SimdCodecs;
 using Sdcb.SimdCodecs.Abstractions;
@@ -54,23 +55,25 @@ public static class ImageImporter
 {
     /// <summary>Describes a decoded raster. The result borrows the decoded image; it must stay alive while the
     /// description is used to convert.</summary>
-    /// <param name="decoded">The decoded raster.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="decoded"/> is null.</exception>
-    public static ImportedImage Import(IDecodedImage decoded)
+    /// <param name="source">The decoded raster.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="source"/> is null.</exception>
+    public static ImportedImage Import(DecodedImage source)
     {
-        ArgumentNullException.ThrowIfNull(decoded);
+        ArgumentNullException.ThrowIfNull(source);
+        var decoded = source.CodecValue;
         var metadata = new MediaMetadata(decoded.Metadata.Exif, decoded.Metadata.Xmp);
         return new ImportedImage(decoded, Describe(decoded), metadata);
     }
 
     /// <summary>Describes a decoded raster without taking ownership of it.</summary>
-    /// <param name="decoded">The decoded raster.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="decoded"/> is null.</exception>
+    /// <param name="source">The decoded raster.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="source"/> is null.</exception>
     /// <exception cref="InvalidDataException">The raster's channel count or sample format is not one this
     /// contract reads, or the data is shorter than the layout requires.</exception>
-    public static ImageDescriptor Describe(IDecodedImage decoded)
+    public static ImageDescriptor Describe(DecodedImage source)
     {
-        ArgumentNullException.ThrowIfNull(decoded);
+        ArgumentNullException.ThrowIfNull(source);
+        var decoded = source.CodecValue;
 
         var (order, alpha, model) = decoded.Channels switch
         {
@@ -82,19 +85,7 @@ public static class ImageImporter
                 $"A decoded raster has 1 to 4 channels; the decoder reported {channels}."),
         };
 
-        var (sample, containerBits) = decoded.SampleFormat switch
-        {
-            SampleFormat.UInt8 => (SampleType.UInt8, 8),
-            SampleFormat.UInt16 => (SampleType.UInt16, 16),
-            SampleFormat.Float32 => (SampleType.Float32, 32),
-            var other => throw new InvalidDataException($"Unsupported sample format {other}."),
-        };
-
-        // A decoder may report a depth narrower than its container (10-bit video in 16-bit words). Both are
-        // kept, so a later conversion can tell "full 16 bits" from "10 bits in 16" instead of assuming.
-        var reported = decoded.BitDepth;
-        var validBits = reported > 0 && reported <= containerBits ? reported : containerBits;
-        var format = new PixelFormatDescriptor(model, order, sample, containerBits, validBits, alpha: alpha);
+        var format = NativeFormatOf(decoded);
 
         var plane = new PlaneDescriptor(PlaneRole.Color, format, decoded.Width, decoded.Height);
         var descriptor = new ImageDescriptor(decoded.Width, decoded.Height, ImageLayout.Packed, format, [plane],
@@ -109,16 +100,46 @@ public static class ImageImporter
         return descriptor;
     }
 
+    /// <summary>The source's storage format: container width plus the number of valid bits the decoder reported.
+    /// Kept separate from the working format so "10 bits in 16" is never mistaken for "full 16 bits".</summary>
+    /// <exception cref="ArgumentNullException"><paramref name="source"/> is null.</exception>
+    /// <exception cref="InvalidDataException">The channel count or sample format is not one this contract reads.</exception>
+    public static PixelFormatDescriptor NativeFormatOf(DecodedImage source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var decoded = source.CodecValue;
+        var (order, alpha, model) = decoded.Channels switch
+        {
+            1 => (ComponentOrder.Gray, AlphaSemantics.None, ColorModel.Gray),
+            2 => (ComponentOrder.GrayAlpha, AlphaSemantics.Straight, ColorModel.Gray),
+            3 => (ComponentOrder.Rgb, AlphaSemantics.None, ColorModel.Rgb),
+            4 => (ComponentOrder.Rgba, AlphaSemantics.Straight, ColorModel.Rgb),
+            var channels => throw new InvalidDataException(
+                $"A decoded raster has 1 to 4 channels; the decoder reported {channels}."),
+        };
+        var (sample, containerBits) = decoded.SampleFormat switch
+        {
+            SampleFormat.UInt8 => (SampleType.UInt8, 8),
+            SampleFormat.UInt16 => (SampleType.UInt16, 16),
+            SampleFormat.Float32 => (SampleType.Float32, 32),
+            var other => throw new InvalidDataException($"Unsupported sample format {other}."),
+        };
+        var reported = decoded.BitDepth;
+        var validBits = reported > 0 && reported <= containerBits ? reported : containerBits;
+        return new PixelFormatDescriptor(model, order, sample, containerBits, validBits, alpha: alpha);
+    }
+
     /// <summary>Rents a working buffer and converts a decoded raster into it. This is the one conversion path
     /// every decode entry shares.</summary>
-    /// <param name="decoded">The decoded raster.</param>
+    /// <param name="source">The decoded raster.</param>
     /// <param name="format">The working format to produce.</param>
     /// <param name="pool">The pool to rent from; null uses the shared pool.</param>
-    /// <exception cref="ArgumentNullException"><paramref name="decoded"/> is null.</exception>
+    /// <exception cref="ArgumentNullException"><paramref name="source"/> is null.</exception>
     /// <exception cref="NotSupportedException">Integer output was asked for but the samples are float.</exception>
-    public static WorkingBuffer ToBuffer(IDecodedImage decoded, WorkingFormat format, IPixelPool? pool = null)
+    public static WorkingBuffer ToBuffer(DecodedImage source, WorkingFormat format, IPixelPool? pool = null)
     {
-        ArgumentNullException.ThrowIfNull(decoded);
+        ArgumentNullException.ThrowIfNull(source);
+        var decoded = source.CodecValue;
         var buffer = WorkingBuffer.Rent(decoded.Width, decoded.Height, format, pool);
         try
         {
@@ -130,6 +151,91 @@ public static class ImageImporter
             buffer.Dispose();
             throw;
         }
+    }
+
+    /// <summary>Rents a working buffer, converting to it under an explicit loss policy.</summary>
+    /// <param name="source">The decoded raster.</param>
+    /// <param name="format">The working format to produce.</param>
+    /// <param name="pool">The pool to rent from; null uses the shared pool.</param>
+    /// <param name="policy">What the caller authorised losing.</param>
+    /// <param name="report">What the conversion actually gave up.</param>
+    /// <exception cref="ConversionNotAllowedException">The source has more valid bits than the destination can
+    /// hold and the policy did not authorise narrowing.</exception>
+    /// <exception cref="NotSupportedException">Integer output was asked for but the samples are float.</exception>
+    public static WorkingBuffer ToBuffer(
+        DecodedImage source, WorkingFormat format, IPixelPool? pool, ConversionPolicy policy,
+        out ConversionReport report)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var decoded = source.CodecValue;
+
+        var containerBits = decoded.SampleFormat switch
+        {
+            SampleFormat.UInt8 => 8,
+            SampleFormat.UInt16 => 16,
+            SampleFormat.Float32 => 32,
+            _ => throw new NotSupportedException($"Unsupported sample format {decoded.SampleFormat}."),
+        };
+        var validBits = decoded.BitDepth > 0 && decoded.BitDepth <= containerBits
+            ? decoded.BitDepth
+            : containerBits;
+
+        if (format == WorkingFormat.Rgba8 && validBits > 8)
+        {
+            var loss = new ConversionLoss(ConversionLossKind.BitDepth, validBits, 8,
+                $"{validBits}-bit samples narrowed to 8 bits");
+            if ((policy & ConversionPolicy.AllowBitDepthReduction) == 0)
+                throw new ConversionNotAllowedException(loss, policy);
+
+            return NarrowTo8(decoded, pool, loss, out report);
+        }
+
+        report = ConversionReport.Empty;
+        return ToBuffer(decoded, format, pool);
+    }
+
+    // PixelConverter's 16->8 path takes the high byte. For a 10-bit source held in 16-bit words that maps
+    // 0..1023 to 0..3 — a nearly black image, not a narrowing. Going through Rgba16 and rescaling by the
+    // source's real valid bits makes the authorised loss behave like a loss instead of a corruption.
+    private static WorkingBuffer NarrowTo8(
+        IDecodedImage decoded, IPixelPool? pool, ConversionLoss loss, out ConversionReport report)
+    {
+        var wide = WorkingBuffer.Rent(decoded.Width, decoded.Height, WorkingFormat.Rgba16, pool);
+        try
+        {
+            DecodedConverter.Copy(decoded, wide.View);
+            var narrow = WorkingBuffer.Rent(decoded.Width, decoded.Height, WorkingFormat.Rgba8, pool);
+            try
+            {
+                RescaleNarrow(MemoryMarshal.Cast<byte, ushort>(wide.View.Span), narrow.View.Span, loss.From);
+
+                report = new ConversionReport([loss]);
+                return narrow;
+            }
+            catch
+            {
+                narrow.Dispose();
+                throw;
+            }
+        }
+        finally
+        {
+            wide.Dispose();
+        }
+    }
+
+    /// <summary>Rescales samples that occupy only <paramref name="validBits"/> of a ushort into full-width bytes.
+    /// Rounding is to nearest, with the half-sum added once, so the endpoints are exact.</summary>
+    internal static void RescaleNarrow(ReadOnlySpan<ushort> source, Span<byte> destination, int validBits)
+    {
+        if (validBits is < 1 or > 16)
+            throw new ArgumentOutOfRangeException(nameof(validBits), validBits, "Valid bits must be 1..16.");
+        if (destination.Length < source.Length)
+            throw new ArgumentException("The destination is shorter than the source.", nameof(destination));
+
+        var maxIn = (1 << validBits) - 1;
+        for (var i = 0; i < source.Length; i++)
+            destination[i] = (byte)Math.Clamp((source[i] * 255 + maxIn / 2) / maxIn, 0, 255);
     }
 
     /// <summary>
@@ -144,12 +250,20 @@ public static class ImageImporter
     /// <param name="encoded">The whole encoded file. Planar decoding takes the bytes, not a stream.</param>
     /// <param name="pool">The pool to rent the plane buffer from; null uses the shared pool.</param>
     /// <param name="surface">The decoded surface, when the codec offers a planar path for this format.</param>
-    /// <returns>False when this format has no planar decoder; the caller should fall back to
-    /// <see cref="ToBuffer(IDecodedImage, WorkingFormat, IPixelPool?)"/>.</returns>
+    /// <returns>False when this format has no planar decoder, or the image carries an alpha channel the three
+    /// planes cannot hold; the caller should fall back to
+    /// <see cref="ToBuffer(DecodedImage, WorkingFormat, IPixelPool?)"/>.</returns>
     /// <exception cref="InvalidDataException">The layout was read but the planes could not be decoded.</exception>
     public static bool TryImportPlanar(ReadOnlySpan<byte> encoded, IPixelPool? pool, out PixelSurface? surface)
     {
         surface = null;
+
+        // The planar contract is Y, Cb and Cr. An image with an alpha channel has a fourth sample this path
+        // cannot carry, and a three-plane surface would make a transparent frame opaque without saying so —
+        // the caller must fall back to the RGBA decode instead.
+        if (ImageCodecs.TryReadInfo(encoded, out var header) && (header.Channels is 2 or 4))
+            return false;
+
         if (!ImageCodecs.TryReadPlanarInfo(encoded, out var info))
             return false;
 
@@ -206,7 +320,9 @@ public static class ImageImporter
         }
     }
 
-    /// <summary>Converts a planar YCbCr surface into a working buffer.</summary>
+    /// <summary>Converts a native surface into a working buffer: planar YCbCr through the matrix and range it
+    /// declares, or a packed integer raster through the same row mapping <see cref="WorkingBuffer.TryCopyTo"/>
+    /// writes.</summary>
     /// <param name="surface">The surface to convert.</param>
     /// <param name="format">The working format to produce: <see cref="WorkingFormat.Rgba8"/> or
     /// <see cref="WorkingFormat.Rgba16"/>.</param>
@@ -214,7 +330,8 @@ public static class ImageImporter
     /// <param name="policy">What the caller authorised losing.</param>
     /// <param name="report">What the conversion gave up.</param>
     /// <exception cref="ArgumentNullException"><paramref name="surface"/> is null.</exception>
-    /// <exception cref="NotSupportedException">The surface is not planar YCbCr, or its matrix is not implemented.</exception>
+    /// <exception cref="NotSupportedException">The layout is not one this boundary reads, or a planar surface's
+    /// matrix is not implemented.</exception>
     /// <exception cref="ConversionNotAllowedException">The conversion would lose something the policy does not
     /// authorise.</exception>
     public static WorkingBuffer ToBuffer(
@@ -223,24 +340,49 @@ public static class ImageImporter
     {
         ArgumentNullException.ThrowIfNull(surface);
         var descriptor = surface.Descriptor;
-        if (descriptor.Layout != ImageLayout.Planar || descriptor.PrimaryFormat.Model != ColorModel.YCbCr)
+
+        if (descriptor.Layout == ImageLayout.SemiPlanar && descriptor.PrimaryFormat.Model == ColorModel.YCbCr)
+            return ConvertSemiPlanarYuv(surface, descriptor, format, pool, policy, out report);
+
+        if (descriptor.Layout == ImageLayout.Planar && descriptor.PrimaryFormat.Model == ColorModel.YCbCr)
+            return ConvertPlanarYuv(surface, descriptor, format, pool, policy, out report);
+
+        if (descriptor.Layout != ImageLayout.Packed)
             throw new NotSupportedException(
-                "Only planar YCbCr surfaces convert here; a packed surface arrives through IDecodedImage.");
+                $"A {descriptor.Layout} {descriptor.PrimaryFormat.Model} surface has no conversion here.");
 
-        var luma = MemoryMarshal.Cast<byte, ushort>(surface.Planes[0].Span);
-        var cb = MemoryMarshal.Cast<byte, ushort>(surface.Planes[1].Span);
-        var cr = MemoryMarshal.Cast<byte, ushort>(surface.Planes[2].Span);
-        var chroma = descriptor.Planes[1];
+        return ConvertPacked(surface, descriptor, format, pool, policy, out report);
+    }
 
-        var layout = new YuvLayout(
-            descriptor.Width, descriptor.Height, chroma.Width, chroma.Height,
-            chroma.SubsamplingX, chroma.SubsamplingY, descriptor.PrimaryFormat.ValidBits,
-            descriptor.Color.Matrix, descriptor.Color.FullRange, descriptor.Color.Chroma);
+    private static WorkingBuffer ConvertPacked(
+        PixelSurface surface, ImageDescriptor descriptor, WorkingFormat format, IPixelPool? pool,
+        ConversionPolicy policy, out ConversionReport report)
+    {
+        NativeSurfaceImport.EnsureSupported(descriptor);
+
+        var destBits = format switch
+        {
+            WorkingFormat.Rgba8 => 8,
+            WorkingFormat.Rgba16 => 16,
+            _ => throw new NotSupportedException(
+                $"A packed surface imports to Rgba8 or Rgba16, not {format}."),
+        };
+
+        var sourceBits = descriptor.PrimaryFormat.ValidBits;
+        ConversionLoss? loss = null;
+        if (sourceBits > destBits)
+        {
+            loss = new ConversionLoss(ConversionLossKind.BitDepth, sourceBits, destBits,
+                $"{sourceBits}-bit samples narrowed to {destBits} bits");
+            if ((policy & ConversionPolicy.AllowBitDepthReduction) == 0)
+                throw new ConversionNotAllowedException(loss.Value, policy);
+        }
 
         var buffer = WorkingBuffer.Rent(descriptor.Width, descriptor.Height, format, pool);
         try
         {
-            report = YuvConversion.ToRgba(luma, cb, cr, layout, buffer.View, policy);
+            NativeSurfaceImport.Copy(surface, buffer.View);
+            report = loss is { } narrowed ? new ConversionReport([narrowed]) : ConversionReport.Empty;
             return buffer;
         }
         catch
@@ -249,6 +391,229 @@ public static class ImageImporter
             throw;
         }
     }
+
+    /// <summary>Converts NV12 / NV21 / P010: luma in one plane, Cb and Cr alternating in a second one. The
+    /// interleaved plane stays where it is for a 16-bit surface; an 8-bit one is widened into pooled scratch
+    /// because the conversion indexes 16-bit samples.</summary>
+    private static WorkingBuffer ConvertSemiPlanarYuv(
+        PixelSurface surface, ImageDescriptor descriptor, WorkingFormat format, IPixelPool? pool,
+        ConversionPolicy policy, out ConversionReport report)
+    {
+        if (descriptor.Planes.Count != 2)
+            throw new NotSupportedException(
+                "A semi-planar surface with an alpha plane is not converted: dropping it silently would " +
+                "turn a transparent frame opaque.");
+
+        var lumaPlane = descriptor.Planes[0];
+        var chromaPlane = descriptor.Planes[1];
+        var componentBytes = descriptor.PrimaryFormat.BytesPerComponent;
+        if (chromaPlane.Format.BytesPerComponent != componentBytes)
+            throw new NotSupportedException("Luma and chroma must use the same sample width.");
+        if (chromaPlane.PixelStride != 2 * componentBytes)
+            throw new NotSupportedException(
+                $"A chroma pair is {2 * componentBytes} bytes; this plane declares {chromaPlane.PixelStride}.");
+
+        var cbFirst = chromaPlane.Format.Order == ComponentOrder.CbCr;
+        IMemoryOwner<byte>? scratch = null;
+        try
+        {
+            ReadOnlySpan<ushort> y, chroma;
+            int lumaStride, chromaPairStride;
+            if (componentBytes == 2)
+            {
+                if ((lumaPlane.RowStride & 1) != 0 || (chromaPlane.RowStride & 3) != 0)
+                    throw new NotSupportedException(
+                        "A 16-bit semi-planar surface needs even luma and four-byte-aligned chroma strides.");
+                var samples = MemoryMarshal.Cast<byte, ushort>(surface.Bytes);
+                y = samples[(int)(lumaPlane.Offset / 2)..];
+                chroma = samples[(int)(chromaPlane.Offset / 2)..];
+                lumaStride = lumaPlane.RowStride / 2;
+                chromaPairStride = chromaPlane.RowStride / 4;
+            }
+            else if (componentBytes == 1)
+            {
+                var lumaSamples = checked(lumaPlane.RowStride * lumaPlane.Height);
+                var chromaSamples = checked(chromaPlane.RowStride * chromaPlane.Height);
+                if ((chromaPlane.RowStride & 1) != 0)
+                    throw new NotSupportedException("An interleaved 8-bit chroma row needs an even byte stride.");
+
+                scratch = (pool ?? ArrayPixelPool.Shared).Rent(checked((lumaSamples + chromaSamples) * 2));
+                var all = MemoryMarshal.Cast<byte, ushort>(
+                    scratch.Memory.Span[..checked((lumaSamples + chromaSamples) * 2)]);
+                Widen(surface.Bytes, lumaPlane, all[..lumaSamples]);
+                Widen(surface.Bytes, chromaPlane, all.Slice(lumaSamples, chromaSamples));
+                y = all[..lumaSamples];
+                chroma = all.Slice(lumaSamples, chromaSamples);
+                lumaStride = lumaPlane.RowStride;
+                chromaPairStride = chromaPlane.RowStride / 2;
+            }
+            else
+            {
+                throw new NotSupportedException($"{descriptor.PrimaryFormat} has no semi-planar conversion.");
+            }
+
+            var layout = new YuvLayout(
+                descriptor.Width, descriptor.Height, chromaPlane.Width, chromaPlane.Height,
+                chromaPlane.SubsamplingX, chromaPlane.SubsamplingY, descriptor.PrimaryFormat.ValidBits,
+                descriptor.Color.Matrix, descriptor.Color.FullRange, descriptor.Color.Chroma,
+                lumaStride, chromaPairStride, 2, cbFirst ? 0 : 1, cbFirst ? 1 : 0);
+
+            var buffer = WorkingBuffer.Rent(descriptor.Width, descriptor.Height, format, pool);
+            try
+            {
+                // Both views address the same interleaved plane; the layout's offsets pick the component.
+                report = YuvConversion.ToRgba(y, chroma, chroma, layout, buffer.View, policy);
+                return buffer;
+            }
+            catch
+            {
+                buffer.Dispose();
+                throw;
+            }
+        }
+        finally
+        {
+            scratch?.Dispose();
+        }
+    }
+
+    private static WorkingBuffer ConvertPlanarYuv(
+        PixelSurface surface, ImageDescriptor descriptor, WorkingFormat format, IPixelPool? pool,
+        ConversionPolicy policy, out ConversionReport report)
+    {
+        if (descriptor.Planes.Count != 3)
+            throw new NotSupportedException(
+                "A planar YCbCr surface with an alpha plane is not converted: dropping it silently would " +
+                "turn a transparent frame opaque.");
+
+        var lumaPlane = descriptor.Planes[0];
+        var chromaPlane = descriptor.Planes[1];
+        var crPlane = descriptor.Planes[2];
+        var componentBytes = descriptor.PrimaryFormat.BytesPerComponent;
+
+        // The conversion indexes samples one after another, so a padded pixel stride has no meaning to it.
+        // Refusing here beats reading the padding as chroma.
+        foreach (var plane in descriptor.Planes)
+        {
+            if (plane.PixelStride != plane.Format.BytesPerPixel)
+                throw new NotSupportedException(
+                    $"{plane.Role} declares a {plane.PixelStride}-byte pixel stride; a planar YCbCr plane is " +
+                    $"addressed at its {plane.Format.BytesPerPixel}-byte sample size.");
+        }
+
+        // Address the planes inside the lease at their own offsets and strides. A decoder's padded 16-bit
+        // planes convert in place; nothing is copied into a tight buffer just to be read row by row. An 8-bit
+        // surface is widened into a pooled scratch instead, because the conversion indexes 16-bit samples: one
+        // pass over the frame, and nothing allocated per frame once the pool is warm.
+        IMemoryOwner<byte>? scratch = null;
+        try
+        {
+            ReadOnlySpan<ushort> luma, cb, cr;
+            int lumaStride, chromaStride;
+            if (componentBytes == 2)
+            {
+                if ((lumaPlane.RowStride & 1) != 0 || (chromaPlane.RowStride & 1) != 0)
+                    throw new NotSupportedException(
+                        "A 16-bit sample needs an even byte stride; this surface declares an odd one.");
+
+                var samples = MemoryMarshal.Cast<byte, ushort>(surface.Bytes);
+                luma = samples[(int)(lumaPlane.Offset / 2)..];
+                cb = samples[(int)(chromaPlane.Offset / 2)..];
+                cr = samples[(int)(crPlane.Offset / 2)..];
+                lumaStride = lumaPlane.RowStride / 2;
+                chromaStride = chromaPlane.RowStride / 2;
+            }
+            else if (componentBytes == 1)
+            {
+                var (lumaLength, chromaLength, crLength) =
+                    WidenPlanes(surface, lumaPlane, chromaPlane, crPlane, pool, out scratch);
+                var widened = MemoryMarshal.Cast<byte, ushort>(
+                    scratch.Memory.Span[..checked((lumaLength + chromaLength + crLength) * 2)]);
+                luma = widened[..lumaLength];
+                cb = widened.Slice(lumaLength, chromaLength);
+                cr = widened.Slice(lumaLength + chromaLength, crLength);
+                lumaStride = lumaPlane.RowStride;
+                chromaStride = chromaPlane.RowStride;
+            }
+            else
+            {
+                throw new NotSupportedException($"{descriptor.PrimaryFormat} has no planar YCbCr conversion.");
+            }
+
+            var layout = new YuvLayout(
+                descriptor.Width, descriptor.Height, chromaPlane.Width, chromaPlane.Height,
+                chromaPlane.SubsamplingX, chromaPlane.SubsamplingY, descriptor.PrimaryFormat.ValidBits,
+                descriptor.Color.Matrix, descriptor.Color.FullRange, descriptor.Color.Chroma,
+                lumaRowStride: lumaStride, chromaRowStride: chromaStride);
+
+            var buffer = WorkingBuffer.Rent(descriptor.Width, descriptor.Height, format, pool);
+            try
+            {
+                report = YuvConversion.ToRgba(luma, cb, cr, layout, buffer.View, policy);
+                return buffer;
+            }
+            catch
+            {
+                buffer.Dispose();
+                throw;
+            }
+        }
+        finally
+        {
+            scratch?.Dispose();
+        }
+    }
+
+    /// <summary>Widens three 8-bit planes into one pooled block of 16-bit samples, keeping each plane's row
+    /// padding so the conversion still addresses it with the strides the descriptor declared.</summary>
+    private static (int LumaLength, int ChromaLength, int CrLength) WidenPlanes(
+        PixelSurface surface, PlaneDescriptor luma, PlaneDescriptor cb, PlaneDescriptor cr,
+        IPixelPool? pool, out IMemoryOwner<byte> owner)
+    {
+        var lumaLength = checked(luma.RowStride * luma.Height);
+        var chromaLength = checked(cb.RowStride * cb.Height);
+        var crLength = checked(cr.RowStride * cr.Height);
+        var total = checked(lumaLength + chromaLength + crLength);
+
+        owner = (pool ?? ArrayPixelPool.Shared).Rent(checked(total * 2));
+        var samples = MemoryMarshal.Cast<byte, ushort>(owner.Memory.Span[..checked(total * 2)]);
+
+        Widen(surface.Bytes, luma, samples[..lumaLength]);
+        Widen(surface.Bytes, cb, samples.Slice(lumaLength, chromaLength));
+        Widen(surface.Bytes, cr, samples.Slice(lumaLength + chromaLength, crLength));
+        return (lumaLength, chromaLength, crLength);
+    }
+
+    private static void Widen(ReadOnlySpan<byte> source, PlaneDescriptor plane, Span<ushort> destination)
+    {
+        var rowBytes = checked((int)plane.RowBytes);
+        for (var y = 0; y < plane.Height; y++)
+        {
+            var row = source.Slice(checked((int)(plane.Offset + (long)y * plane.RowStride)), rowBytes);
+            var target = destination.Slice(y * plane.RowStride, plane.RowStride);
+            for (var x = 0; x < rowBytes; x++)
+                target[x] = row[x];
+
+            // The padding is never read; filling it keeps a pooled scratch from making the result depend on
+            // whoever used the buffer last.
+            target[rowBytes..].Fill(128);
+        }
+    }
+
+    // Internal codec-facing overloads: the decode paths already hold an IDecodedImage. They wrap once here
+    // instead of at every call site; the public surface only ever names our own type.
+    internal static ImageDescriptor Describe(IDecodedImage decoded) => Describe(new DecodedImage(decoded));
+
+    internal static PixelFormatDescriptor NativeFormatOf(IDecodedImage decoded) =>
+        NativeFormatOf(new DecodedImage(decoded));
+
+    internal static WorkingBuffer ToBuffer(IDecodedImage decoded, WorkingFormat format, IPixelPool? pool = null) =>
+        ToBuffer(new DecodedImage(decoded), format, pool);
+
+    internal static WorkingBuffer ToBuffer(
+        IDecodedImage decoded, WorkingFormat format, IPixelPool? pool, ConversionPolicy policy,
+        out ConversionReport report) =>
+        ToBuffer(new DecodedImage(decoded), format, pool, policy, out report);
 
     private static MediaMatrixCoefficients MapMatrix(MatrixCoefficients matrix) => matrix switch
     {

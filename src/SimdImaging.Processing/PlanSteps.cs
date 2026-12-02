@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Geometry;
 using SimdImaging.Processing.Internal;
@@ -225,7 +224,7 @@ internal static class PlanSteps
         };
 
     /// <summary>The injected form of the draw-image step.</summary>
-    public static OpKernel2 DrawImageInto(PixelRect placement, float opacity) =>
+    public static OpKernel2 DrawImageInto(ImageRect placement, float opacity) =>
         (source, second, destination, _, _) =>
         {
             CopyRows(source, 0, destination, 0, source.Height);

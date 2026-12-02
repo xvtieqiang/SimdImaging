@@ -154,7 +154,7 @@ public sealed class CompilerTests
             SourceHeight = 200,
             SourceFormat = WorkingFormat.Rgba8,
             Source = SourceCapabilities.Seekable | SourceCapabilities.RandomRegion,
-            Region = new PixelRect(8, 6, 64, 40),
+            Region = new ImageRect(8, 6, 64, 40),
         };
 
         var plan = PipelineCompiler.Compile(Recipe(PlanOps.Invert()), options);
@@ -173,7 +173,7 @@ public sealed class CompilerTests
             SourceFormat = WorkingFormat.Rgba8,
             Source = SourceCapabilities.Seekable | SourceCapabilities.RandomRegion,
             Sink = SinkCapabilities.RowWritable,
-            Region = new PixelRect(8, 6, 64, 40),
+            Region = new ImageRect(8, 6, 64, 40),
         };
 
         var plan = PipelineCompiler.Compile(Recipe(PlanOps.Invert(), FixedGeometry(64, 40)), options);

@@ -1,11 +1,10 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Contracts;
 
 namespace SimdImaging.Processing.Compilation;
 
 /// <summary>One input port's source rectangle for a step's output region.</summary>
-internal readonly record struct PortRegion(int Port, PixelRect Region);
+internal readonly record struct PortRegion(int Port, ImageRect Region);
 
 /// <summary>The execution requirements a step declared, flattened for the plan explanation.</summary>
 internal readonly record struct StepRequirements(Partitioning Partitioning, PassModel Pass, StateScope State,

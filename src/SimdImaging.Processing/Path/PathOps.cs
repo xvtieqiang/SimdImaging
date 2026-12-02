@@ -1,5 +1,4 @@
 using System.Runtime.InteropServices;
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 
 namespace SimdImaging.Processing;
@@ -684,7 +683,7 @@ public static class PathOps
                     while (x < width && coverage[x] >= 1f)
                         x++;
 
-                    DrawOps.FillRect(destination, new PixelRect(start, y, x - start, 1), color);
+                    DrawOps.FillRect(destination, new ImageRect(start, y, x - start, 1), color);
                     continue;
                 }
 

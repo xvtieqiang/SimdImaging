@@ -1,5 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
-
 namespace SimdImaging.Abstractions;
 
 /// <summary>
@@ -28,5 +26,5 @@ public interface IRegionSink
     /// </summary>
     /// <exception cref="ArgumentException"><paramref name="region"/> is not inside the destination, or
     /// <paramref name="source"/> is not the region's size or format.</exception>
-    void WriteRegion(PixelRect region, PixelView source);
+    void WriteRegion(ImageRect region, PixelView source);
 }

@@ -1,4 +1,4 @@
-using Sdcb.SimdCodecs.Abstractions;
+using SimdImaging.Abstractions;
 
 namespace SimdImaging.Processing.Contracts;
 
@@ -9,9 +9,9 @@ namespace SimdImaging.Processing.Contracts;
 /// </summary>
 internal sealed class SourceRegionSet
 {
-    private readonly PixelRect[] _regions;
+    private readonly ImageRect[] _regions;
 
-    private SourceRegionSet(PixelRect[] regions)
+    private SourceRegionSet(ImageRect[] regions)
     {
         _regions = regions;
         BoundingBox = ComputeBounds(regions);
@@ -20,12 +20,12 @@ internal sealed class SourceRegionSet
 
     internal static SourceRegionSet Empty { get; } = new([]);
 
-    internal static SourceRegionSet Of(PixelRect region) =>
+    internal static SourceRegionSet Of(ImageRect region) =>
         region.Width <= 0 || region.Height <= 0 ? Empty : new([region]);
 
-    internal IReadOnlyList<PixelRect> Regions => _regions;
+    internal IReadOnlyList<ImageRect> Regions => _regions;
 
-    internal PixelRect BoundingBox { get; }
+    internal ImageRect BoundingBox { get; }
 
     /// <summary>Pixels read, counting overlaps once per region (the executor may read them twice).</summary>
     internal long Area { get; }
@@ -38,7 +38,7 @@ internal sealed class SourceRegionSet
         if (_regions.Length == 0)
             return this;
 
-        var clamped = new List<PixelRect>(_regions.Length);
+        var clamped = new List<ImageRect>(_regions.Length);
         foreach (var region in _regions)
         {
             var left = Math.Max(0, region.X);
@@ -46,7 +46,7 @@ internal sealed class SourceRegionSet
             var right = Math.Min(width, region.X + region.Width);
             var bottom = Math.Min(height, region.Y + region.Height);
             if (right > left && bottom > top)
-                clamped.Add(new PixelRect(left, top, right - left, bottom - top));
+                clamped.Add(new ImageRect(left, top, right - left, bottom - top));
         }
 
         return clamped.Count == _regions.Length && clamped.SequenceEqual(_regions)
@@ -64,7 +64,7 @@ internal sealed class SourceRegionSet
         if (_regions.Length <= 1)
             return this;
 
-        var merged = new List<PixelRect>(_regions);
+        var merged = new List<ImageRect>(_regions);
         var changed = true;
         while (changed)
         {
@@ -97,20 +97,20 @@ internal sealed class SourceRegionSet
         _ => $"{_regions.Length} regions in {BoundingBox.Width}x{BoundingBox.Height}",
     };
 
-    private static bool IntersectsOrTouches(PixelRect a, PixelRect b) =>
+    private static bool IntersectsOrTouches(ImageRect a, ImageRect b) =>
         a.X <= b.X + b.Width && b.X <= a.X + a.Width &&
         a.Y <= b.Y + b.Height && b.Y <= a.Y + a.Height;
 
-    private static PixelRect Union(PixelRect a, PixelRect b)
+    private static ImageRect Union(ImageRect a, ImageRect b)
     {
         var left = Math.Min(a.X, b.X);
         var top = Math.Min(a.Y, b.Y);
         var right = Math.Max(a.X + a.Width, b.X + b.Width);
         var bottom = Math.Max(a.Y + a.Height, b.Y + b.Height);
-        return new PixelRect(left, top, right - left, bottom - top);
+        return new ImageRect(left, top, right - left, bottom - top);
     }
 
-    private static long SumArea(PixelRect[] regions)
+    private static long SumArea(ImageRect[] regions)
     {
         long area = 0;
         foreach (var region in regions)
@@ -118,7 +118,7 @@ internal sealed class SourceRegionSet
         return area;
     }
 
-    private static PixelRect ComputeBounds(PixelRect[] regions)
+    private static ImageRect ComputeBounds(ImageRect[] regions)
     {
         if (regions.Length == 0)
             return default;
@@ -135,6 +135,6 @@ internal sealed class SourceRegionSet
             bottom = Math.Max(bottom, region.Y + region.Height);
         }
 
-        return new PixelRect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
+        return new ImageRect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top));
     }
 }

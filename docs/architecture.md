@@ -281,7 +281,7 @@ public readonly struct PixelView   // 算子唯一认识的形态
     public WorkingFormat Format { get; }
     public Span<byte> Span { get; }                 // 整块
     public Span<byte> Row(int y);                   // 单行，长度 Width*Bpp
-    public PixelView Slice(PixelRect r);            // 零拷贝子视图
+    public PixelView Slice(ImageRect r);            // 零拷贝子视图
 }
 ```
 
@@ -309,8 +309,11 @@ public sealed partial class Image : IDisposable
     public WorkingFormat Format { get; }
     public int FrameCount { get; }
     public ImageFrame this[int index] { get; }
-    public ColorEncoding ColorEncoding { get; }     // 直接复用 Abstractions 的类型
-    public ImageMetadata Metadata { get; }
+    public MediaColorInfo Color { get; }           // 假定 / 已声明可分
+    public MediaMetadata Metadata { get; }
+    public ImageProperties Info { get; }
+    public PixelFormatDescriptor NativeFormat { get; }
+    public ConversionReport Conversion { get; }
     public Image Clone(IPixelPool? pool = null);              // 复制一张，原图不动
     public Image Mutate(Action<ImagePipeline> steps, IPixelPool? pool = null);   // 原地跑一条链
     public Image Apply(ProcessingPlan plan, IPixelPool? pool = null, PlanObserver? observe = null);
@@ -420,14 +423,14 @@ public sealed partial class Image : IDisposable
     public static Task<Image?> TryLoadAsync(Stream stream, LoadOptions? options = null, CancellationToken ct = default);
     public static Task<Image?> TryLoadAsync(string path, LoadOptions? options = null, CancellationToken ct = default);
     public static void Save(Image image, string path, SaveOptions? options = null, CancellationToken ct = default);
-    public static byte[] Encode(Image image, ImageFormat format, SaveOptions? options = null, CancellationToken ct = default);
+    public static byte[] Encode(Image image, ContainerFormat format, SaveOptions? options = null, CancellationToken ct = default);
 }
 
 public sealed record LoadOptions
 {
     public WorkingFormat? Format { get; init; }        // null：按源位深自动选 Rgba8 / Rgba16 / Rgba32F
     public bool ApplyOrientation { get; init; }         // 下推 DecodeOptions.ApplyOrientation；默认 false：报告标签、不动像素
-    public PixelRect? Region { get; init; }             // 下推给 DecodeOptions
+    public ImageRect? Region { get; init; }             // 下推给 DecodeOptions
     public int? ScaleDenominator { get; init; }         // 2 的幂；输出恒为 ⌈w/d⌉，原生没有该档时解到原生档再 box 过滤
     public bool PreferNativeScale { get; init; }        // true：只取 codec 原生档，跳过 box 过滤（结果可能比请求的大）
     public IPixelPool? Pool { get; init; }
@@ -458,20 +461,33 @@ public sealed record LoadOptions
 
 | 层 | 类型 | 回答的问题 |
 |---|---|---|
-| Native 表示 | `PixelFormatDescriptor` / `PlaneDescriptor` / `ImageDescriptor` | 数据**实际**怎么存：packed / planar / semi-planar、分量顺序、有效位与对齐、平面子采样 |
-| 色彩语义 | `MediaColorInfo` / `MediaMetadata` | 数字**意味着**什么：Primaries / Transfer / Matrix / Range / Chroma siting / ICC / EXIF / XMP |
-| 资源 | `PixelLease` / `PixelSurface` / `PixelPlane` | 内存归谁、活多久、谁释放；多平面共享一个 owner，不重复释放 |
+| Native 表示 | `PixelFormatDescriptor` / `PlaneDescriptor` / `ImageDescriptor` | 数据**实际**怎么存：packed / planar / semi-planar、分量顺序、有效位与对齐、多字节样本字节序（`SampleEndianness`）、平面子采样、可见区域（`VisibleRegion`）、方向（`Orientation` 与派生 `DisplayWidth`/`DisplayHeight`）、像素密度（`Resolution`） |
+| 色彩语义 | `MediaColorInfo` / `MediaMetadata` | 数字**意味着**什么：Primaries / Transfer / Matrix / Range / Chroma siting / ICC / HDR 静态元数据 / EXIF / XMP |
+| 资源 | `PixelLease` / `PixelSurface` / `PixelPlane` | 内存归谁、活多久、谁释放（同步 `Dispose` 或异步 `DisposeAsync`）；多平面共享一个 owner，不重复释放 |
 | 转换 | `ConversionPolicy` / `ConversionReport` / `YuvConversion` | 从 Native 到 Working 允许损失什么、实际损失了什么 |
+| 入口 | `Image.FromSurface` / `ImageImporter.ToBuffer(PixelSurface, …)` | 外部帧**怎么进来**：packed 逐行重排、planar / semi-planar YCbCr 走它声明的矩阵与 range；同一份策略与报告，不另开一套规则 |
+| 出口 | `Image.CopyTo(PixelSurface, …)` / `PixelSurface.WritableBytes` | 外部帧**怎么出去**：packed 逐行写回调用方的 offset / row stride；只读租约在入口拒绝，不做半帧写入 |
 
 三条规矩：
 
-1. **契约不依赖 codec 类型。** `ImageRect` 是新契约自己的矩形；旧公开面里的 codec `PixelRect` 保持原样（37 处，移除即破坏 additive-only），两者通过门面的转换方法桥接。`ImageImporter` 是唯一允许点名 codec 的适配层，它产出的类型不点名。
+1. **契约不依赖 codec 类型，也不依赖 codec 包。** 公开面已全部换成本库自己的类型：`PixelRect` → `ImageRect`、`ImageFormat` → `ContainerFormat`、`ImageOrientation` → `PixelOrientation`、`ImageMetadata` → `MediaMetadata`、`IDecodedImage` → `DecodedImage`，`PixelFormat` / `SampleFormat` 只在内部编码边界出现。转换集中在门面的 `MediaContractAdapter`，`docs/public-api.txt` 中 `Sdcb.` 计数为 0。`SimdImaging.Abstractions` 与 `SimdImaging.Processing` 都不再引用 `Sdcb.SimdCodecs.Abstractions`；`WorkingBuffer.TryCopyTo` 的行转换由本库自己实现，以 codec 转换器为黑盒基准逐字节核对。codec 包只出现在 `SimdImaging` 外观层。
 2. **信息损失必须显式。** 默认 `ConversionPolicy.Strict`：降位深、色度重采样、Alpha 重解释、色彩变换、假定未声明的色彩，逐项授权。允许某损失不代表它没发生——`ConversionReport` 照记，且能回答「这次转换损失了什么」。YCbCr 遇到未实现的矩阵直接拒绝，不套一个「差不多的」矩阵——那会产出看起来正常的错色图。
-3. **有界内存和逐字节一致仍是执行器的规矩。** 新契约只负责把数据**接进来**；进入 `WorkingBuffer` 之后，行带、融合、拒绝与报告规则一个字没改。
+3. **信息不能丢。** `LoadOptions.Conversion` 默认 `Strict`：降位、色度重采样、Alpha 重解释、色彩变换、假定未声明色彩，逐项授权。10/12-bit 源降成 Rgba8 走按有效位的重缩放，不走 codec 的取高字节（那会毁掉图像）。损失记在 `Image.Conversion`，源布局记在 `Image.NativeFormat`。转码默认保留 EXIF/XMP/ICC；显式退出时流式与物化路径在同一处剥离，含义一致。
+4. **有界内存和逐字节一致仍是执行器的规矩。** 新契约只负责把数据**接进来**；进入 `WorkingBuffer` 之后，行带、融合、拒绝与报告规则一个字没改。
 
-导入边界：`ImageImporter.ToBuffer(IDecodedImage, …)` 是四个解码入口共用的唯一转换实现；`TryImportPlanar` 保留 codec 的 Y/Cb/Cr 三平面与它声明的矩阵、Range、siting。导出边界：`ImageExporter.Encode` 是唯一的编码实现，`Image.Save` / `Image.Encode` / 行式与 tile 写入都走它，编码器选项只在那里构造一次。
+2026-12-02 补齐四个描述字段：`PixelFormatDescriptor.Endianness`（`SampleEndianness`，8 位样本强制 `LittleEndian`，多字节样本可声明大端）和 `MediaColorInfo.Hdr`（`HdrMetadata`：ST 2086 主控显示 + CTA-861.3 内容光级）。`TryCopyTo` 的目标字节序由描述符决定，不再假设宿主字节序；`HdrMetadata` 是值相等的引用类型，避免把 `MediaColorInfo` 这个高频拷贝的值撑大。`ImageDescriptor.VisibleRegion` 区分存储尺寸与可见尺寸（planes 仍覆盖整幅存储图），`ImageDescriptor.Orientation` 记录把存储像素转正所需的方向，`SwapsDimensions` / `DisplayWidth` / `DisplayHeight` 给出方向应用后的显示尺寸（EXIF 5..8 交换长宽），`Resolution` 带上声明的像素密度与单位；`PixelLease` 与 `PixelSurface` 都实现 `IDisposable` / `IAsyncDisposable`，异步调用方可以用 `await using` 表达同一份单一 owner 生命周期；取消路径与长时循环的释放次数由 `PixelLeaseTests` 固定（`CancelledAsyncWork_StillReleasesTheLease`、`RepeatedSurfaceLifecycle_ReleasesEachOwnerExactlyOnce`）。
 
-2026-12-02 实测记在 [`known-gaps.md`](known-gaps.md)：当前 `Sdcb.SimdCodecs` 2.1.0 没有注册平面解码器、也没有注册 AVIF 编码器，所以平面路径虽然实现并有解析色单元测试，但**不能声称已被真实文件验证**；`PlanarImportTests` 按事实跳过，不伪造通过。
+2026-12-02 契约有了第一个消费方：`Image.FromSurface`（`SurfaceImportOptions`）把外部 `PixelSurface` 直接变成 `Image`，此前 `PixelSurface` 只能到 `WorkingBuffer` 为止，任何算子都碰不到外部帧。packed 布局按 plane 的 `Offset`/`RowStride`/`PixelStride` 逐行读，深度只有一条规则（16→8 取高字节，有效位不足的按有效位重缩放，MSB 对齐先右移），与 `TryCopyTo` 对称；8 位 planar 展宽成 16 位样本时从 `IPixelPool` 租用，4K 一帧的分配从 24.3 MiB 降到 1 KiB（见 `measurements.md`）。方向与密度随描述符进入 `Image.Info`，转换后只剩 primaries / transfer / ICC / HDR，矩阵与 range 标记为 `Identity` / 全范围——那是像素现在的事实，不是对它们的假设。明确拒绝而不是猜的三种输入：预乘 alpha（工作核心是 straight）、planar 平面声明了加宽 pixel stride（转换按样本逐个索引）、以及 float 目标格式（这一层没有 tone 策略）。`AotSmoke` 的 `import.surface` / `import.planar` 哈希把它钉在 ILC 下。
+
+2026-12-02 同一天补上出口：`Image.CopyTo(PixelSurface, …)` 写指定帧（默认第 0 帧），`PixelSurface.WritableBytes` 只给可写租约。packed 目标复用 `WorkingBuffer.TryCopyTo` 的唯一一套行映射（Bgra / Rgb / Gray 的布局规则、16→8 取高字节），因此导入—导出—导入是逐字节闭环；16 位工作图写进 8 位表面仍需 `AllowBitDepthReduction`，并把损失记进返回的 `ConversionReport`。**窄有效位（10/12-in-16）不再是拒绝**：LSB 对齐按有效位重标定、MSB 对齐保留高位，两条规则与导入对称且双射（`NarrowDepthTests`、`TenBitDestination_MapsTheFullRangeValueIntoItsValidBits`）。**planar / semi-planar YCbCr 也是写目标**：`Image.CopyYuv` 把每个平面的 offset / stride 直接交给 `YuvConversion.FromRgba`，矩阵、range 与色度几何与导入是同一份声明，色度在子采样块内先平均再量化（`YuvExportTests`）。明确拒绝预乘 alpha、加宽 pixel stride、带 alpha 平面的 YUV 目标；只读租约在任何像素被写之前抛 `InvalidOperationException`。`AotSmoke` 的 `export.surface` / `export.yuv` 哈希把它钉在 ILC 下，4K packed 实测 28.4–36.1 ms、0 KiB 分配（见 `measurements.md`）。
+
+2026-12-02 P0 的最后一种布局落地：`YuvLayout` 多出 `ChromaComponentStride` / `CbOffset` / `CrOffset`，同一个色度行循环既读三平面也读 NV12/NV21 的交错对（planar 是 stride=1、两个 offset 都是 0，原有逐字节结果不变）。`ImageImporter.ToBuffer` 对 `ImageLayout.SemiPlanar` 给出独立入口，16-bit P010 直接读租约里的交错样本，8-bit NV12 展宽到池化 scratch；交错 plane 的 `PixelStride` 必须是两个样本，奇字节 stride 被拒绝。`AotSmoke` 的 `import.semiplanar` 与 `import.planar` 哈希相同，就是 ILC 下的逐字节等价证明。
+
+导入边界：`ImageImporter.ToBuffer(DecodedImage, …)` 是四个解码入口共用的唯一转换实现（`DecodedImage` 对外只讲本库类型，内部借用 codec 像素）；`TryImportPlanar` 保留 codec 的 Y/Cb/Cr 三平面与它声明的矩阵、Range、siting。**带 alpha 的文件不走这条路**：平面契约只有三个平面，codec 的 `PlanarInfo` 也没有 alpha 平面，所以 `TryImportPlanar` 在头部报出 2 / 4 个通道时直接返回 `false`，由调用方退回 RGBA 解码——悄悄丢掉 alpha 会让透明帧变成不透明，这是拒绝而不是近似。导出边界：`ImageExporter.Encode` 是唯一的编码实现，`Image.Save` / `Image.Encode` / 行式与 tile 写入都走它，编码器选项只在那里构造一次。
+
+2026-12-02 P4：原生平面数据按自己的 offset / stride 就地转换。`YuvLayout` 新增 `LumaRowStride` / `ChromaRowStride`（以样本计，0 表示紧凑），`YuvConversion.ToRgba` 用它们定位每一行；`PixelSurface.Bytes` 暴露整块租约（含行间 padding），`ImageImporter.ToBuffer(PixelSurface, …)` 因此可以直接读解码器带对齐 padding 的 16-bit 平面，不再先复制成紧凑布局（8-bit 平面仍要加宽到 16-bit 样本，那一次拷贝是格式要求，不是 stride 造成的）。证据：`YuvConversionTests` 用 4 组（4:4:4 / 4:2:0 × 8-bit / 10-bit，含 limited range）把 padding 填满哨兵值后要求与紧凑布局**逐字节相同**、损失报告相同；4K 10-bit 4:2:0 实测就地 265–278 ms，复制后再转换 276–299 ms，少 23 MiB 临时内存。padding 永不被当作像素读，`SpanShorterThanTheStridedRows_IsRejected` 与两条 stride 下界校验固定这一点。
+
+2026-12-02 实测记在 [`known-gaps.md`](known-gaps.md)：默认依赖的 `Sdcb.SimdCodecs` 2.1.0 没有注册平面解码器、也没有注册 AVIF 编码器，所以 `PlanarImportTests` 按事实跳过，不伪造通过。真实文件验证走**可切换的 codec 源**：`-p:CodecSource=local-main` 直接引用本地 codec main 构建出的 DLL（`Directory.Build.props` 里的条件 `Reference`，不进仓库、不改默认依赖），`SIMDIMAGING_AVIF_CORPUS` 指向语料目录后 `RealAvifPlanarTests` 逐张校验 SHA-256 并比对字节。2026-12-03 用这条路查出并修掉了 BT.2020 NCL 被当成 BT.709 的系数错误；它现在是 `gates.sh` 的第 7 步，本地 codec main 与语料都在时真实执行，缺任一项打印 SKIP。
 
 ---
 
@@ -1021,7 +1037,7 @@ public interface IRowSink
 
 ```csharp
 ProcessReport report = ImageTranscode.From(sourcePath).GaussianBlur(1f).Run(destinationPath);
-// Stream 源/目标：ImageTranscode.From(requestBody).GaussianBlur(1f).Run(responseBody, ImageFormat.Png, ct)
+// Stream 源/目标：ImageTranscode.From(requestBody).GaussianBlur(1f).Run(responseBody, ContainerFormat.Png, ct)
 ```
 
 `ProcessReport` 把两层分开报：`Mode`（带泵还是物化）与 `ReaderIsStreaming` / `EncoderIsStreaming`
@@ -1168,7 +1184,7 @@ R ──expand(ΣHaloX, ΣHaloY)──► W ──clamp(图像)──► W'
 #### 6.6.1 契约
 
 `IRegionSource`（`SimdImaging.Abstractions`，不 import codec）：`Width/Height/Format` 描述**整图**，
-`ReadRegion(PixelRect region, PixelView destination)` 写一个绝对坐标的矩形，调用方保证它已在图内。
+`ReadRegion(ImageRect region, PixelView destination)` 写一个绝对坐标的矩形，调用方保证它已在图内。
 `ImageTranscode.From(path|stream).Region(rect)` 是门面入口（`ProcessRegion` 是内部路由目标），`DescribeRegion` 只读头部报能力。
 `ProcessingPlan.CanExecuteRegion` / `TryExecuteRegion` 是计划层入口，分类复用 `StreamingExecutor.Classify`
 （唯一分类器），`RegionRefusal` 是它的 1:1 映射。
@@ -1370,6 +1386,51 @@ Region 执行器产出（与 `Load → 处理 → Crop` 逐字节相同），随
 预测衡量的是引擎托管的活动内存，实测是进程 RSS（含未及时回收的 GC 垃圾与编解码器缓冲，后者是
 `WorkspacePlan` 明列在 `Unmanaged` 里的）。按预测值选后端会在 720p/1080p 把实测省 37% 的一侧翻成亏损，所以
 这条规则没有落地：选择仍按候选顺序，**内存问题在估算器和执行器里修，而不是在选路里猜**。
+
+### 6.8 批量与帧序列（P5，2026-12-02）
+
+两个编排层入口，都不新增算子、不新增执行策略，也都不进 `PlanStep`：
+
+| 类型 | 输入 | 复用方式 |
+|---|---|---|
+| `ImageBatch` | 一组同尺寸同格式的 `Image` | 一次 `PipelineCompiler.Compile`，`Parallel.For` 里逐图 `ExecuteFrame` |
+| `FrameSequence` | `IAsyncEnumerable<MediaFrame>` | 一次编译（第一帧的几何决定），逐帧 `ExecuteFrame` |
+
+**为什么不是循环。** `foreach (img) img.Pipe()...` 每张图都重编译一次 plan，各自新建 workspace，互不知道对方
+占了多少内存。两者都继承 `ImageOpPipeline<TSelf>`——算子集合与单图路径是**同一份声明**（AGENTS.md 的单一
+声明规矩），然后只编译一次。批量的 workspace 是整批共享的一个 `WorkspaceManager`，所以 `PeakWorkingBytes`
+按并发度增长，不按图片数增长（`WorkingMemory_IsBoundedByDegree_NotByImageCount`：8 张与 48 张峰值相同）。
+
+**帧序列的三条边界。**
+
+1. **几何绑定在第一帧**。一份 plan 只服务一种几何/格式；中途尺寸变化按 `InvalidDataException` 拒绝，不静默
+   重编译——重编译意味着中途换了一份 plan，而调用方拿到的报告会说不清跑的是哪一份。
+2. **背压来自有界 `Channel`**（`FullMode = Wait`）。生产者在满时等待，`MaxInFlightFrames` 是排队深度；
+   `FrameSequenceReport.PeakInFlightFrames` 是实测高水位，口径是「泵持有的帧」——等待入队 + 在队列 + 在 sink，
+   因此上界是 `MaxInFlightFrames + 2`。把等待入队的那一帧排除在外，背压发生时的数字就会少一。
+3. **`FromSurface` 先拷贝**。帧的 `PixelSurface` 借的是解码器内存，处理前必须拷进自有 buffer，之后输入租约
+   即可释放；因此 sink 里拿到的 `ProcessedFrame` 与原帧的解码器缓冲无别名，解码器下一帧可以直接复用
+   （`Import_CopiesPixelsBeforeTheFrameIsReleased`）。
+
+**单消费者是刻意的。** 每帧内部仍然行并行，帧之间串行。帧级并行需要重排序缓冲来维持输出顺序，那是另一种
+取舍（多一份在途内存、多一个乱序窗口），在没有真实吞吐需求前不加。
+
+**真实解码数据（2026-12-03）。** 合成缓冲能证明调度，证明不了「解码器的输出喂进来还对」。`tests/Fixtures/make-video.sh`
+用 ffmpeg 把一张 CC0 照片的横移和一段移动渐变编成 H.264 / HEVC / AV1，再解回 raw yuv420p；
+`make-video.sh --real <dir>` 则从本地实拍素材抽帧（只收已经是 8-bit 4:2:0 limited BT.709 的源，不转码）。
+`RealVideoFrameTests` 把每帧包成平面 4:2:0 `PixelSurface` 喂给 `FrameSequence`，逐帧断言帧路径与
+`Image.FromSurface(...).Pipe()...ToImage()` **逐字节相同**，并断言 8 帧与整段的工作区峰值相等。包装与
+测速共用 `src/Shared/VideoClipSet.cs`，所以 `benchmarks ... -- video` 量到的就是测试比对过的那条路径
+（640×360 约 1.6–2.3 ms/帧、1080p 约 15–17 ms/帧，见 `measurements.md`）。这一步是 `gates.sh` 第 7 步
+的一部分，缺语料时 SKIP 并打印生成命令。
+
+**YUV 转换的算术（2026-12-03）。** `YuvConversion.ToRgba` 四像素一组走 `Vector256<double>`，配一个逐字节
+相同的标量孪生（无 AVX2 的机器、AOT 的 SSE2 基线与 `ForceScalar` 测试钩子走的那条），行再按 `RowParallel`
+切开。表达式树与运算顺序两条路径完全相同：除法不换倒数、不做 FMA 合并、不跨 lane 求和——四个像素只是
+同一条式子的宽度。**没有换定点**：定点快一个数量级，但它是另一套算术，最低位会动，而这个输出被
+`import.planar` 哈希、被 `RealAvifPlanarTests` 与编解码器自己的 RGBA 解码对比、被 `YuvConversionTests`
+钉死。1080p 单帧导入因此从 36.2 ms（标量、单线程）降到 20.7 ms（向量、单线程）、再到 4.4 ms（向量 +
+行并行），整帧从 53.7 ms 降到 15–17 ms。
 
 ---
 

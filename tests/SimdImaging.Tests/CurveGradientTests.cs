@@ -1,5 +1,6 @@
 using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Processing;
+using SimdImaging.Abstractions;
 
 namespace SimdImaging.Tests;
 
@@ -78,7 +79,7 @@ public class CurveGradientTests
     public void LinearGradient_SpansTheRectangle()
     {
         using var image = Solid(4, 1, 0);
-        image.LinearGradient(new PixelRect(0, 0, 4, 1), RgbaColor.Black, RgbaColor.White, 0f);
+        image.LinearGradient(new ImageRect(0, 0, 4, 1), RgbaColor.Black, RgbaColor.White, 0f);
 
         At(image, 0, 0).ShouldBeLessThan((byte)40);
         At(image, 3, 0).ShouldBeGreaterThan((byte)215);
@@ -88,7 +89,7 @@ public class CurveGradientTests
     public void RadialGradient_IsInnerAtTheCentreAndOuterAtTheEdge()
     {
         using var image = Solid(5, 5, 0);
-        image.RadialGradient(new PixelRect(0, 0, 5, 5), 2.5f, 2.5f, 2.5f, RgbaColor.White, RgbaColor.Black);
+        image.RadialGradient(new ImageRect(0, 0, 5, 5), 2.5f, 2.5f, 2.5f, RgbaColor.White, RgbaColor.Black);
 
         At(image, 2, 2).ShouldBeGreaterThan((byte)240);
         At(image, 0, 0).ShouldBeLessThan((byte)10);
@@ -100,7 +101,7 @@ public class CurveGradientTests
         using var background = Solid(6, 6, 0);
         using var mark = Solid(2, 2, 255);
 
-        using var result = background.Pipe().DrawImage(mark, new PixelRect(2, 2, 2, 2)).ToImage();
+        using var result = background.Pipe().DrawImage(mark, new ImageRect(2, 2, 2, 2)).ToImage();
 
         At(result, 2, 2).ShouldBe((byte)255);
         At(result, 3, 3).ShouldBe((byte)255);

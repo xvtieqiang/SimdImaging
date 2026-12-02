@@ -26,6 +26,12 @@ if (args.Length > 0 && args[0] == "peakmem-child")
     return;
 }
 
+if (args.Length > 0 && args[0] == "surfacepeak-child")
+{
+    SurfacePeak.Child(args);
+    return;
+}
+
 if (args.Length > 0 && args[0] == "chainpeak-child")
 {
     PeakMemory.ChainChild(args);
@@ -192,7 +198,9 @@ report.Heading(1, "SimdImaging vs ImageSharp 4.1.3 — 实测原始结果");
 report.Line($"- 日期：**{Env.Date}**");
 report.Line($"- 机器：`{Env.MachineLine}`");
 report.Line($"- 对手：`SixLabors.ImageSharp` NuGet **4.1.3**，程序集信息版本 `{Env.OracleVersion}`");
-report.Line($"- 参数：`mode={mode}`，性能输入 {width}×{height}");
+report.Line(mode is "video"
+    ? "- 参数：`mode=video`，语料是 `SIMDIMAGING_VIDEO_CORPUS`（`make-video.sh` 生成片段 + `--real` 抽的本地素材）"
+    : $"- 参数：`mode={mode}`，性能输入 {width}×{height}");
 report.Line("- 方法：SimdCodecs 范式 —— 同进程 A/B、交错轮次取中位数、先正确性后计时、机器随结果记录。");
 report.Line("- 合规：**只**通过公开 API / 公开元数据与黑盒二进制对比；未读取、反编译或复述对手源码。密钥只按路径引用。");
 report.Line();
@@ -285,6 +293,18 @@ try
     {
         Console.WriteLine($"[peakmem] fresh-process peak working set at {width}x{height}...");
         PeakMemory.Write(report, width, height);
+    }
+
+    if (mode is "surfacepeak")
+    {
+        Console.WriteLine($"[surfacepeak] fresh-process peak working set for import/export/frames at {width}x{height}...");
+        SurfacePeak.Write(report, width, height);
+    }
+
+    if (mode is "video")
+    {
+        Console.WriteLine("[video] frame pump over real decoded H.264 / HEVC / AV1 clips...");
+        Video.Write(report);
     }
 
     if (mode is "memsteady")

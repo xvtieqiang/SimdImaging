@@ -3,13 +3,7 @@
   <PropertyGroup>
     <RootNamespace>SimdImaging.Abstractions</RootNamespace>
     <PackageId>SimdImaging.Abstractions</PackageId>
-    <Description>Contracts for SimdImaging: the three working formats, pooled pixel buffers with stride, and the operator contract every processing kernel implements. Depends only on Sdcb.SimdCodecs.Abstractions for PixelFormat / SampleFormat / ImageInfo.</Description>
+    <Description>Contracts for SimdImaging: the three working formats, pooled pixel buffers with stride, and the operator contract every processing kernel implements. No dependency on a codec package — codec types stop at the SimdImaging facade.</Description>
   </PropertyGroup>
-
-  <ItemGroup>
-    <!-- Contracts only: PixelFormat / SampleFormat / ImageInfo. Version lives in
-         Directory.Packages.props and must match Sdcb.SimdCodecs exactly. -->
-    <PackageReference Include="Sdcb.SimdCodecs.Abstractions" />
-  </ItemGroup>
 
 </Project>

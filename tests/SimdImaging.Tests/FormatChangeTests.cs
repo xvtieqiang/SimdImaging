@@ -134,7 +134,7 @@ public sealed class FormatChangeTests
         SourceHeight = 48,
         SourceFormat = WorkingFormat.Rgba8,
         Source = SourceCapabilities.Seekable | SourceCapabilities.RandomRegion,
-        Region = new Sdcb.SimdCodecs.Abstractions.PixelRect(8, 6, 32, 24),
+        Region = new ImageRect(8, 6, 32, 24),
     };
 
     private static byte[] Rows(PixelView view)

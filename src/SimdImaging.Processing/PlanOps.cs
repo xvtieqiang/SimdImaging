@@ -1,6 +1,5 @@
 using SimdImaging.Processing.Internal;
 using SimdImaging.Processing.Contracts;
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 
 namespace SimdImaging.Processing;
@@ -28,7 +27,7 @@ public static class PlanOps
         WorkingFormatMask formats = WorkingFormatMask.All, ExecutionRequirements? requirements = null,
         PassModel pass = PassModel.Single, PixelSemantics? semantics = null,
         int? haloX = null, int? haloY = null, InputPort? input = null, InputPort? input2 = null,
-        WorkingFormat? outputFormat = null, Func<PixelView, PixelRect>? injectedRect = null) =>
+        WorkingFormat? outputFormat = null, Func<PixelView, ImageRect>? injectedRect = null) =>
         new(OperatorContract.Create(name, category, formats, footprint, workspace, requirements, pass, semantics,
                 input: input, input2: input2, outputFormat: outputFormat, haloX: haloX, haloY: haloY),
             kernels, injectedRect);
@@ -508,7 +507,7 @@ public static class PlanOps
             input: new InputPort("source", PortRole.Source, WorkingFormatMask.All, Required: true),
             input2: new InputPort("overlay", PortRole.Overlay, WorkingFormatMask.All, Required: true,
                 WholeSourceFootprint.Instance),
-            injectedRect: view => new PixelRect(x, y, view.Width, view.Height));
+            injectedRect: view => new ImageRect(x, y, view.Width, view.Height));
 
     /// <summary>W3C blend whose overlay is supplied at <c>Add</c> time; same port rule as the injected composite.</summary>
     public static ImageOp Blend(int x, int y, BlendMode mode) =>
@@ -524,7 +523,7 @@ public static class PlanOps
             input: new InputPort("source", PortRole.Source, WorkingFormatMask.All, Required: true),
             input2: new InputPort("overlay", PortRole.Overlay, WorkingFormatMask.All, Required: true,
                 WholeSourceFootprint.Instance),
-            injectedRect: view => new PixelRect(x, y, view.Width, view.Height));
+            injectedRect: view => new ImageRect(x, y, view.Width, view.Height));
 
     /// <summary>
     /// Richardson-Lucy deconvolution of a Gaussian blur. The band halo is <c>2 × ceil(3σ) × iterations</c>: each
@@ -547,7 +546,7 @@ public static class PlanOps
 
     /// <summary>Draws an injected image at <paramref name="destination"/>; the overlay arrives through
     /// <see cref="ProcessingPlan.Add(ImageOp, PixelView)"/>.</summary>
-    public static ImageOp DrawImage(PixelRect destination, float opacity = 1f) =>
+    public static ImageOp DrawImage(ImageRect destination, float opacity = 1f) =>
         Create("draw-image", OpCategory.Composite, WholeSourceFootprint.Instance,
             WorkspaceModel.Of(
                 (_, _, _, format) => (long)destination.Width * destination.Height * format.BytesPerPixel()
@@ -562,7 +561,7 @@ public static class PlanOps
             input: new InputPort("source", PortRole.Source, WorkingFormatMask.All, Required: true),
             input2: new InputPort("overlay", PortRole.Overlay, WorkingFormatMask.All, Required: true,
                 WholeSourceFootprint.Instance),
-            injectedRect: view => new PixelRect(0, 0, view.Width, view.Height));
+            injectedRect: view => new ImageRect(0, 0, view.Width, view.Height));
 
     /// <summary>
     /// Applies an injected gain map and returns linear light in <see cref="WorkingFormat.Rgba32F"/>. The gain map
@@ -582,7 +581,7 @@ public static class PlanOps
             input2: new InputPort("gain-map", PortRole.Overlay, WorkingFormatMask.All, Required: true,
                 WholeSourceFootprint.Instance),
             outputFormat: WorkingFormat.Rgba32F,
-            injectedRect: view => new PixelRect(0, 0, view.Width, view.Height));
+            injectedRect: view => new ImageRect(0, 0, view.Width, view.Height));
 
     /// <summary>Thresholded bloom. The highlights and blurred copy are full frames, so the step runs as a
     /// whole-image operation; its returned output buffer is included by the Global workspace wrapper.</summary>
@@ -956,7 +955,7 @@ public static class PlanOps
             input: new InputPort("source", PortRole.Source, WorkingFormatMask.All, Required: true),
             input2: new InputPort("guide", PortRole.Guide, WorkingFormatMask.All, Required: true,
                 WholeSourceFootprint.Instance),
-            injectedRect: view => new PixelRect(0, 0, view.Width, view.Height));
+            injectedRect: view => new ImageRect(0, 0, view.Width, view.Height));
     }
 
     /// <summary>

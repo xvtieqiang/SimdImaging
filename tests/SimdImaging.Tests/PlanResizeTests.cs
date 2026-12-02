@@ -99,7 +99,7 @@ public class PlanResizeTests
 
             plan.CanExecuteRegion().ShouldBe(RegionRefusal.GeometricStep);
             Should.Throw<NotSupportedException>(() =>
-                Image.ProcessRegion(path, plan, new PixelRect(0, 0, 32, 24)));
+                Image.ProcessRegion(path, plan, new ImageRect(0, 0, 32, 24)));
         }
         finally
         {

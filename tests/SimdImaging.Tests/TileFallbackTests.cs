@@ -59,7 +59,7 @@ public sealed class TileFallbackTests
         public int Height => view.Height;
         public WorkingFormat Format => view.Format;
 
-        public void ReadRegion(PixelRect region, PixelView destination)
+        public void ReadRegion(ImageRect region, PixelView destination)
         {
             var bytes = Format.BytesPerPixel();
             for (var y = 0; y < region.Height; y++)
@@ -80,7 +80,7 @@ public sealed class TileFallbackTests
 
         public byte[] Bytes => _bytes;
 
-        public void WriteRegion(PixelRect region, PixelView source)
+        public void WriteRegion(ImageRect region, PixelView source)
         {
             var bytes = format.BytesPerPixel();
             for (var y = 0; y < region.Height; y++)
@@ -99,7 +99,7 @@ public sealed class TileFallbackTests
         var source = new ViewRegionSource(image[0].Pixels.View);
         using var stream = new MemoryStream();
 
-        var report = Image.ProcessTilesTo(source, stream, ImageFormat.Png, plan, 16, 16);
+        var report = Image.ProcessTilesTo(source, stream, ContainerFormat.Png, plan, 16, 16);
 
         report.Mode.ShouldBe(ProcessMode.Materialized);
         stream.Position = 0;

@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Contracts;
 using SimdImaging.Processing.Geometry;
@@ -255,7 +254,7 @@ internal static class CompiledPlanExecutor
     /// derived the source regions; the per-rectangle work is <see cref="RegionExecutor"/>'s.
     /// </summary>
     /// <exception cref="InvalidOperationException">The plan did not choose the region backend.</exception>
-    internal static RegionResult ExecuteRegion(CompiledExecutionPlan plan, IRegionSource source, PixelRect region,
+    internal static RegionResult ExecuteRegion(CompiledExecutionPlan plan, IRegionSource source, ImageRect region,
         PixelView destination, ExecuteOptions? options = null, IPixelPool? pool = null)
     {
         ArgumentNullException.ThrowIfNull(plan);

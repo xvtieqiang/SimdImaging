@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 
 namespace SimdImaging.Processing;
@@ -108,7 +107,7 @@ internal sealed class CropRowSource : IRowSource, IDisposable
             return false;
 
         var want = Math.Min(_band.Height, cropEnd - bandStart);
-        var view = _band.View.Slice(new PixelRect(0, 0, _source.Width, want));
+        var view = _band.View.Slice(new ImageRect(0, 0, _source.Width, want));
         var read = _source.ReadRows(view.Span, view.Stride, want);
         if (read <= 0)
         {

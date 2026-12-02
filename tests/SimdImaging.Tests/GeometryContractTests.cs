@@ -57,7 +57,7 @@ public sealed class GeometryContractTests
         resize.PixelSemantics.Alpha.ShouldBe(AlphaPolicy.Recomputes);
         resize.PixelSemantics.Border.ShouldBe(BorderMode.Clamp);
 
-        var crop = GeometrySteps.Crop(new PixelRect(0, 0, 8, 8));
+        var crop = GeometrySteps.Crop(new ImageRect(0, 0, 8, 8));
         crop.Requirements.Partition.ShouldBe(Partitioning.RowBands);
         crop.Wrap.ShouldNotBeNull();
         crop.MapRegions.ShouldNotBeNull();
@@ -81,7 +81,7 @@ public sealed class GeometryContractTests
         seam.StepInfo[0].Requirements.State.ShouldBe(StateScope.PerImage);
         seam.StepInfo[0].Requirements.Semantics.Alpha.ShouldBe(AlphaPolicy.Preserve);
 
-        var cropRecipe = new PipelineRecipeBuilder().Append(GeometrySteps.Crop(new PixelRect(0, 0, 8, 8))).Build();
+        var cropRecipe = new PipelineRecipeBuilder().Append(GeometrySteps.Crop(new ImageRect(0, 0, 8, 8))).Build();
         var crop = PipelineCompiler.Compile(cropRecipe, Options(24, 18));
 
         crop.Workspace.IsLowerBound.ShouldBeFalse();

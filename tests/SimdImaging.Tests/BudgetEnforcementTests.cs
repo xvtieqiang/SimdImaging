@@ -184,7 +184,7 @@ public sealed class BudgetEnforcementTests
         public int Height => height;
         public WorkingFormat Format => WorkingFormat.Rgba8;
 
-        public void WriteRegion(PixelRect region, PixelView source)
+        public void WriteRegion(ImageRect region, PixelView source)
         {
         }
     }
@@ -195,7 +195,7 @@ public sealed class BudgetEnforcementTests
         public int Height => view.Height;
         public WorkingFormat Format => view.Format;
 
-        public void ReadRegion(PixelRect region, PixelView destination)
+        public void ReadRegion(ImageRect region, PixelView destination)
         {
             var bpp = view.Format.BytesPerPixel();
             for (var y = 0; y < region.Height; y++)

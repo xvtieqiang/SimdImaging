@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Internal;
 
@@ -21,7 +20,7 @@ public static class AnalysisOps
     /// The tight box around pixels whose alpha exceeds <paramref name="threshold"/>. Returns an empty rect
     /// (zero width and height) when nothing qualifies — callers must not assume a non-empty result.
     /// </summary>
-    public static PixelRect AlphaBounds(PixelView source, float threshold = 0f)
+    public static ImageRect AlphaBounds(PixelView source, float threshold = 0f)
     {
         var minX = int.MaxValue;
         var minY = int.MaxValue;
@@ -72,9 +71,9 @@ public static class AnalysisOps
         }
 
         if (maxX < 0)
-            return new PixelRect(0, 0, 0, 0);
+            return new ImageRect(0, 0, 0, 0);
 
-        return new PixelRect(minX, minY, maxX - minX + 1, maxY - minY + 1);
+        return new ImageRect(minX, minY, maxX - minX + 1, maxY - minY + 1);
     }
 
     /// <summary>

@@ -1,4 +1,5 @@
 using Sdcb.SimdCodecs.Abstractions;
+using SimdImaging.Abstractions;
 
 namespace SimdImaging.Tests;
 
@@ -15,9 +16,9 @@ public class AnalysisTests
     public void AlphaBounds_FindsTheOpaqueRectangle()
     {
         using var image = Empty(8, 8);
-        image.FillRect(new PixelRect(2, 3, 4, 2), new RgbaColor(10, 20, 30, 255));
+        image.FillRect(new ImageRect(2, 3, 4, 2), new RgbaColor(10, 20, 30, 255));
 
-        image.AlphaBounds().ShouldBe(new PixelRect(2, 3, 4, 2));
+        image.AlphaBounds().ShouldBe(new ImageRect(2, 3, 4, 2));
     }
 
     [Fact]
@@ -34,11 +35,11 @@ public class AnalysisTests
     public void AlphaBounds_HonoursTheThreshold()
     {
         using var image = Empty(6, 6);
-        image.FillRect(new PixelRect(0, 0, 6, 6), new RgbaColor(0, 0, 0, 40));
-        image.FillRect(new PixelRect(3, 3, 2, 2), new RgbaColor(0, 0, 0, 200));
+        image.FillRect(new ImageRect(0, 0, 6, 6), new RgbaColor(0, 0, 0, 40));
+        image.FillRect(new ImageRect(3, 3, 2, 2), new RgbaColor(0, 0, 0, 200));
 
-        image.AlphaBounds(0.5f).ShouldBe(new PixelRect(3, 3, 2, 2));
-        image.AlphaBounds().ShouldBe(new PixelRect(0, 0, 6, 6));
+        image.AlphaBounds(0.5f).ShouldBe(new ImageRect(3, 3, 2, 2));
+        image.AlphaBounds().ShouldBe(new ImageRect(0, 0, 6, 6));
     }
 
     [Fact]
@@ -46,7 +47,7 @@ public class AnalysisTests
     {
         using var image = Empty(8, 8);
         image.Fill(RgbaColor.Black);
-        image.FillRect(new PixelRect(0, 0, 4, 8), RgbaColor.White);
+        image.FillRect(new ImageRect(0, 0, 4, 8), RgbaColor.White);
 
         var stats = image.Statistics();
 

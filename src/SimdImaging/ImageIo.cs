@@ -58,7 +58,7 @@ public sealed partial class Image
 
         var decodeOptions = new DecodeOptions
         {
-            Region = options.Region,
+            Region = MediaContractAdapter.ToCodecRect(options.Region),
             ScaleDenominator = scaleDenominator,
             ApplyOrientation = options.ApplyOrientation,
         };
@@ -81,11 +81,11 @@ public sealed partial class Image
 
         using (decoded)
         {
-            var format = options.Format ?? WorkingFormatExtensions.FromSampleFormat(decoded.SampleFormat);
-            var buffer = ImageImporter.ToBuffer(decoded, format, options.Pool);
+            var format = options.Format ?? MediaContractAdapter.FromCodecSampleFormat(decoded.SampleFormat);
+            var buffer = ImageImporter.ToBuffer(decoded, format, options.Pool, options.Conversion, out var conversion);
             try
             {
-                var outputInfo = new ImageInfo(decoded.Width, decoded.Height, 4, format.ToSampleFormat())
+                var outputInfo = new ImageInfo(decoded.Width, decoded.Height, 4, MediaContractAdapter.ToCodecSampleFormat(format))
                 {
                     Format = info.Format,
                     BitDepth = info.BitDepth,
@@ -97,7 +97,13 @@ public sealed partial class Image
                     Resolution = info.Resolution,
                     HasThumbnail = info.HasThumbnail,
                 };
-                return new Image([new ImageFrame(buffer, null)], outputInfo, format, decoded.ColorEncoding, decoded.Metadata);
+                var image = new Image([new ImageFrame(buffer, null)], outputInfo, format,
+                    decoded.ColorEncoding, decoded.Metadata)
+                {
+                    NativeFormat = ImageImporter.Describe(decoded).PrimaryFormat,
+                    Conversion = conversion,
+                };
+                return image;
             }
             catch
             {
@@ -157,6 +163,8 @@ public sealed partial class Image
         ColorEncoding encoding = ColorEncoding.AssumedSrgb;
         var width = 0;
         var height = 0;
+        PixelFormatDescriptor nativeFormat = PixelFormatDescriptor.Rgba8;
+        ConversionReport conversion = ConversionReport.Empty;
 
         try
         {
@@ -165,12 +173,18 @@ public sealed partial class Image
                 var frame = session.GetFrame(i);
                 using var decoded = frame.Decode(decodeOptions, cancellationToken);
 
-                format ??= WorkingFormatExtensions.FromSampleFormat(decoded.SampleFormat);
+                format ??= MediaContractAdapter.FromCodecSampleFormat(decoded.SampleFormat);
                 if (decoded.Width * decoded.Height > options.MaxPixels)
                     throw new InvalidOperationException(
                         $"Frame {i} decodes to {decoded.Width}x{decoded.Height}, above the {options.MaxPixels} pixel limit.");
 
-                var buffer = ImageImporter.ToBuffer(decoded, format.Value, options.Pool);
+                var buffer = ImageImporter.ToBuffer(decoded, format.Value, options.Pool, options.Conversion,
+                    out var frameConversion);
+                if (i == 0)
+                {
+                    nativeFormat = ImageImporter.NativeFormatOf(decoded);
+                    conversion = frameConversion;
+                }
 
                 frames[i] = new ImageFrame(buffer, frame.Duration);
                 metadata = decoded.Metadata;
@@ -187,7 +201,7 @@ public sealed partial class Image
         }
 
         var workingFormat = format ?? WorkingFormat.Rgba8;
-        var outputInfo = new ImageInfo(width, height, 4, workingFormat.ToSampleFormat())
+        var outputInfo = new ImageInfo(width, height, 4, MediaContractAdapter.ToCodecSampleFormat(workingFormat))
         {
             Format = info.Format,
             BitDepth = info.BitDepth,
@@ -199,7 +213,11 @@ public sealed partial class Image
             HasThumbnail = info.HasThumbnail,
         };
 
-        return new Image(frames, outputInfo, workingFormat, encoding, metadata);
+        return new Image(frames, outputInfo, workingFormat, encoding, metadata)
+        {
+            NativeFormat = nativeFormat,
+            Conversion = conversion,
+        };
     }
 
     /// <summary>Like <see cref="Load(ReadOnlySpan{byte}, LoadOptions?, CancellationToken)"/>, but returns false instead
@@ -336,27 +354,36 @@ public sealed partial class Image
     /// <param name="format">The container to write.</param>
     /// <param name="options">Quality and metadata; null uses the image's own metadata and encoder defaults.</param>
     /// <param name="cancellationToken">Checked between coarse units of work.</param>
-    /// <exception cref="ArgumentException"><paramref name="format"/> is <see cref="ImageFormat.Unknown"/>, or
+    /// <exception cref="ArgumentException"><paramref name="format"/> is <see cref="ContainerFormat.Unknown"/>, or
     /// <see cref="SaveOptions.JpegQuality"/> is set for a non-JPEG format.</exception>
     /// <exception cref="NotSupportedException">Float32 pixels: there is no integer projection without a tone map.</exception>
-    public static byte[] Encode(Image image, ImageFormat format, SaveOptions? options = null,
+    public static byte[] Encode(Image image, ContainerFormat format, SaveOptions? options = null,
         CancellationToken cancellationToken = default) =>
         ImageExporter.Encode(image, format, options, cancellationToken);
 
+    /// <summary>Encodes and reports what the encode gave up, including an authorised bit-depth reduction.</summary>
+    public static byte[] Encode(Image image, ContainerFormat format, SaveOptions? options,
+        CancellationToken cancellationToken, out ConversionReport report) =>
+        ImageExporter.Encode(image, format, options, cancellationToken, out report);
+
     internal static Image FromDecodedImage(IDecodedImage decoded, WorkingFormat? format, IPixelPool? pool)
     {
-        var working = format ?? WorkingFormatExtensions.FromSampleFormat(decoded.SampleFormat);
-        var buffer = ImageImporter.ToBuffer(decoded, working, pool);
+        var working = format ?? MediaContractAdapter.FromCodecSampleFormat(decoded.SampleFormat);
+        var buffer = ImageImporter.ToBuffer(decoded, working, pool, ConversionPolicy.Strict, out var conversion);
         try
         {
-            var info = new ImageInfo(decoded.Width, decoded.Height, 4, working.ToSampleFormat())
+            var info = new ImageInfo(decoded.Width, decoded.Height, 4, MediaContractAdapter.ToCodecSampleFormat(working))
             {
                 Orientation = ImageOrientation.Normal,
                 FrameCount = 1,
                 ColorEncoding = decoded.ColorEncoding,
             };
 
-            return new Image([new ImageFrame(buffer, null)], info, working, decoded.ColorEncoding, decoded.Metadata);
+            return new Image([new ImageFrame(buffer, null)], info, working, decoded.ColorEncoding, decoded.Metadata)
+            {
+                NativeFormat = ImageImporter.NativeFormatOf(decoded),
+                Conversion = conversion,
+            };
         }
         catch
         {
@@ -365,20 +392,20 @@ public sealed partial class Image
         }
     }
 
-    internal static ImageFormat FormatFromExtension(string extension) => extension.ToLowerInvariant() switch
+    internal static ContainerFormat FormatFromExtension(string extension) => extension.ToLowerInvariant() switch
     {
-        ".png" => ImageFormat.Png,
-        ".jpg" or ".jpeg" or ".jpe" or ".jfif" => ImageFormat.Jpeg,
-        ".bmp" or ".dib" => ImageFormat.Bmp,
-        ".gif" => ImageFormat.Gif,
-        ".webp" => ImageFormat.Webp,
-        ".tif" or ".tiff" => ImageFormat.Tiff,
-        ".qoi" => ImageFormat.Qoi,
-        ".pbm" or ".pgm" or ".ppm" or ".pnm" or ".pam" => ImageFormat.Pnm,
-        ".ico" => ImageFormat.Ico,
-        ".cur" => ImageFormat.Cur,
-        ".jp2" or ".j2k" or ".jpc" or ".jpf" => ImageFormat.Jpeg2000,
-        ".jb2" or ".jbig2" => ImageFormat.Jbig2,
+        ".png" => ContainerFormat.Png,
+        ".jpg" or ".jpeg" or ".jpe" or ".jfif" => ContainerFormat.Jpeg,
+        ".bmp" or ".dib" => ContainerFormat.Bmp,
+        ".gif" => ContainerFormat.Gif,
+        ".webp" => ContainerFormat.Webp,
+        ".tif" or ".tiff" => ContainerFormat.Tiff,
+        ".qoi" => ContainerFormat.Qoi,
+        ".pbm" or ".pgm" or ".ppm" or ".pnm" or ".pam" => ContainerFormat.Pnm,
+        ".ico" => ContainerFormat.Ico,
+        ".cur" => ContainerFormat.Cur,
+        ".jp2" or ".j2k" or ".jpc" or ".jpf" => ContainerFormat.Jpeg2000,
+        ".jb2" or ".jbig2" => ContainerFormat.Jbig2,
         _ => throw new NotSupportedException($"No encoder is registered for '{extension}'."),
     };
 }

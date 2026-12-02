@@ -1,5 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
-
 namespace SimdImaging.Abstractions;
 
 /// <summary>
@@ -81,7 +79,7 @@ public readonly struct PixelView
 
     /// <summary>A zero-copy sub-view. The stride is preserved, so the result is usually not tightly packed.</summary>
     /// <exception cref="ArgumentException"><paramref name="rect"/> does not lie inside this view.</exception>
-    public PixelView Slice(PixelRect rect)
+    public PixelView Slice(ImageRect rect)
     {
         if (!rect.FitsIn(Width, Height))
             throw new ArgumentException($"The region {rect} does not fit in {Width}x{Height}.", nameof(rect));

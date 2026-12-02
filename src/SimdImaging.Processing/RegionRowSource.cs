@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 
 namespace SimdImaging.Processing;
@@ -13,7 +12,7 @@ namespace SimdImaging.Processing;
 internal sealed class RegionRowSource : IRowSource, IDisposable
 {
     private readonly IRegionSource _source;
-    private readonly PixelRect _region;
+    private readonly ImageRect _region;
     private readonly WorkingBuffer _band;
     private readonly int _rowBytes;
 
@@ -22,7 +21,7 @@ internal sealed class RegionRowSource : IRowSource, IDisposable
     private int _bandPos;  // next row to hand out
     private bool _disposed;
 
-    public RegionRowSource(IRegionSource source, PixelRect region, int bandRows, IPixelPool? pool = null)
+    public RegionRowSource(IRegionSource source, ImageRect region, int bandRows, IPixelPool? pool = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         if (!region.FitsIn(source.Width, source.Height) || region.Width <= 0 || region.Height <= 0)
@@ -57,8 +56,8 @@ internal sealed class RegionRowSource : IRowSource, IDisposable
                     break;
 
                 var rows = Math.Min(_band.Height, _region.Height - _loaded);
-                var view = _band.View.Slice(new PixelRect(0, 0, _region.Width, rows));
-                _source.ReadRegion(new PixelRect(_region.X, _region.Y + _loaded, _region.Width, rows), view);
+                var view = _band.View.Slice(new ImageRect(0, 0, _region.Width, rows));
+                _source.ReadRegion(new ImageRect(_region.X, _region.Y + _loaded, _region.Width, rows), view);
                 _loaded += rows;
                 _bandRows = rows;
                 _bandPos = 0;

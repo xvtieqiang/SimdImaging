@@ -1,6 +1,7 @@
 using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Processing;
 using SimdImaging.Processing.Geometry;
+using SimdImaging.Abstractions;
 
 namespace SimdImaging.Tests;
 
@@ -188,7 +189,7 @@ public class GeometryExtraTests
     {
         using var image = Image.Create(21, 21, WorkingFormat.Rgba8);
         image.Fill(RgbaColor.Black);
-        image.SweepGradient(new PixelRect(0, 0, 21, 21), 10.5f, 10.5f, RgbaColor.White, RgbaColor.Black);
+        image.SweepGradient(new ImageRect(0, 0, 21, 21), 10.5f, 10.5f, RgbaColor.White, RgbaColor.Black);
 
         Red(image, 20, 10).ShouldBeGreaterThan((byte)250);   // angle 0 is the start colour
         Red(image, 10, 0).ShouldBeLessThan((byte)80);        // three quarters round is near the end colour
@@ -199,7 +200,7 @@ public class GeometryExtraTests
     {
         using var image = Image.Create(10, 10, WorkingFormat.Rgba8);
         image.Fill(RgbaColor.Black);
-        image.SweepGradient(new PixelRect(20, 20, 5, 5), 5f, 5f, RgbaColor.White, RgbaColor.White);
+        image.SweepGradient(new ImageRect(20, 20, 5, 5), 5f, 5f, RgbaColor.White, RgbaColor.White);
 
         Red(image, 0, 0).ShouldBe((byte)0);
     }

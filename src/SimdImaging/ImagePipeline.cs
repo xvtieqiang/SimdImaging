@@ -49,7 +49,7 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
     {
         _source = source;
         _pool = pool;
-        _orientation = source.Info.Orientation;
+        _orientation = (ImageOrientation)(int)source.Info.Orientation;
     }
 
     /// <summary>Rows per band; 0 lets the executor size it, a positive value pins the geometry.</summary>
@@ -70,7 +70,7 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
         AppendGeometry(GeometrySteps.Resize(width, height, mode, anchor, resampler, background));
 
     /// <summary>Crops to <paramref name="region"/>. Ends the current band pass.</summary>
-    public ImagePipeline Crop(PixelRect region) => AppendGeometry(GeometrySteps.Crop(region));
+    public ImagePipeline Crop(ImageRect region) => AppendGeometry(GeometrySteps.Crop(region));
 
     /// <summary>Rotates by a quarter turn. Ends the current band pass.</summary>
     public ImagePipeline Rotate90(bool clockwise = true) => AppendGeometry(GeometrySteps.Rotate90(clockwise));
@@ -475,7 +475,7 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
     /// <summary>Draws <paramref name="source"/> into <paramref name="destination"/>, resized to fit and faded by
     /// <paramref name="opacity"/>.</summary>
     /// <remarks>The overlay is read when the chain runs, not here: keep it alive until <see cref="ToImage"/>.</remarks>
-    public ImagePipeline DrawImage(Image source, PixelRect destination, float opacity = 1f)
+    public ImagePipeline DrawImage(Image source, ImageRect destination, float opacity = 1f)
     {
         ArgumentNullException.ThrowIfNull(source);
         EnsureOverlayFormat(source);
@@ -503,7 +503,7 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
             WatermarkPosition.BottomLeft or WatermarkPosition.BottomRight => image.Height - mark.Height - margin,
             _ => (image.Height - mark.Height) / 2,
         };
-        return DrawImage(mark, new PixelRect(x, y, mark.Width, mark.Height), opacity);
+        return DrawImage(mark, new ImageRect(x, y, mark.Width, mark.Height), opacity);
     }
 
     /// <summary>
@@ -547,7 +547,7 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
 
         var compiled = PipelineCompiler.Compile(recipe, options);
         var buffer = CompiledPlanExecutor.ExecuteFrame(compiled, input[0].Pixels.View, _pool);
-        var result = input.ReplaceBuffer(buffer, input.Metadata, _orientation);
+        var result = input.ReplaceBuffer(buffer, input.CodecMetadata, _orientation);
         if (!ReferenceEquals(input, _source))
             input.Dispose();
 

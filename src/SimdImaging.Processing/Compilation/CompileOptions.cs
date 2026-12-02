@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Fusion;
 
@@ -41,7 +40,7 @@ internal sealed record CompileOptions
     internal int BandRows { get; init; }
 
     /// <summary>The rectangle the caller asked for, when the region backend is being considered.</summary>
-    internal PixelRect? Region { get; init; }
+    internal ImageRect? Region { get; init; }
 
     /// <summary>True when the caller asked for a two-dimensional tile execution.</summary>
     internal bool TileRequested { get; init; }

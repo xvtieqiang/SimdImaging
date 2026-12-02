@@ -24,8 +24,11 @@ public sealed record TranscodeOptions
     /// <summary>Band height, degree, working-set ceiling and cancellation.</summary>
     public ExecuteOptions Execute { get; init; } = new();
 
-    /// <summary>Carry the source's Exif / XMP / ICC into the output; costs a full pass over the source.</summary>
-    public bool PreserveMetadata { get; init; }
+    /// <summary>Carry the source's Exif / XMP / ICC into the output; costs a full pass over the source.
+    /// <para>On by default: metadata is information, and dropping it silently is a defect. Opting out is an
+    /// explicit, recorded decision, not the natural state of a transcode.</para>
+    /// </summary>
+    public bool PreserveMetadata { get; init; } = true;
 
     /// <summary>Page, working format, segment ceiling and pool for the region path. Null means the first page and the
     /// native format.</summary>
@@ -37,7 +40,7 @@ public sealed record TranscodeOptions
 /// The chain is one <see cref="PipelineRecipe"/>, the same object <see cref="ImagePipeline"/> builds; the compiler
 /// decides whether it runs as rows or has to be materialised, and why. <see cref="Run(string, CancellationToken)"/>
 /// routes the compiled result to the existing executors.
-/// <para>Without <see cref="Region(PixelRect)"/> every stage streams or materialises as one chain, holding a band and
+/// <para>Without <see cref="Region(ImageRect)"/> every stage streams or materialises as one chain, holding a band and
 /// a ring. With a region only the rectangle is decoded (TIFF), and <see cref="ToImage"/> materialises the result by
 /// nature.</para>
 /// <para>A chain is single use over a stream: the source stream is read once and destination streams are written once.
@@ -48,7 +51,7 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
     private readonly string? _path;
     private readonly Stream? _stream;
     private readonly PipelineRecipeBuilder _recipe = new();
-    private PixelRect? _region;
+    private ImageRect? _region;
     private TranscodeOptions _options = TranscodeOptions.Default;
     private long _predictedBytes;
     private byte[]? _twoPassTable;
@@ -82,7 +85,7 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
     /// strips or tiles it intersects, and the plan and resize see it at its own size.
     /// </summary>
     /// <exception cref="InvalidOperationException">A region is already set.</exception>
-    public ImageTranscode Region(PixelRect region)
+    public ImageTranscode Region(ImageRect region)
     {
         if (_region is not null)
             throw new InvalidOperationException("The region is already set.");
@@ -95,7 +98,7 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
     /// see the crop as their image; with <see cref="Region"/> the rectangle is already chosen, and this is refused.
     /// </summary>
     /// <exception cref="InvalidOperationException">A region is already set.</exception>
-    public ImageTranscode Crop(PixelRect rect)
+    public ImageTranscode Crop(ImageRect rect)
     {
         if (_region is not null)
             throw new InvalidOperationException(
@@ -226,14 +229,14 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
                 cancellationToken);
             var decode = new DecodeOptions
             {
-                Region = load.Region,
+                Region = MediaContractAdapter.ToCodecRect(load.Region),
                 ScaleDenominator = load.ScaleDenominator ?? 1,
                 ApplyOrientation = load.ApplyOrientation,
             };
 
             int width;
             int height;
-            using (var reader = ImageCodecs.OpenRowReader(rowStream, working.ToPixelFormat(), decode,
+            using (var reader = ImageCodecs.OpenRowReader(rowStream, MediaContractAdapter.ToCodecPixelFormat(working), decode,
                        leaveOpen: true, cancellationToken))
             {
                 width = reader.Width;
@@ -289,7 +292,7 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
         Run(destinationPath, cancellationToken);
 
     /// <summary>The stream form of <see cref="Save(string, CancellationToken)"/>.</summary>
-    public void Save(Stream destination, ImageFormat format, CancellationToken cancellationToken = default) =>
+    public void Save(Stream destination, ContainerFormat format, CancellationToken cancellationToken = default) =>
         Run(destination, format, cancellationToken);
 
     /// <summary>
@@ -302,9 +305,9 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
     public Task<ProcessReport> RunAsync(string destinationPath, CancellationToken cancellationToken = default) =>
         Task.Run(() => Run(destinationPath, cancellationToken), cancellationToken);
 
-    /// <summary>The asynchronous form of <see cref="Run(Stream, ImageFormat, CancellationToken)"/>; same caveat as
+    /// <summary>The asynchronous form of <see cref="Run(Stream, ContainerFormat, CancellationToken)"/>; same caveat as
     /// <see cref="RunAsync(string, CancellationToken)"/>.</summary>
-    public Task<ProcessReport> RunAsync(Stream destination, ImageFormat format,
+    public Task<ProcessReport> RunAsync(Stream destination, ContainerFormat format,
         CancellationToken cancellationToken = default) =>
         Task.Run(() => Run(destination, format, cancellationToken), cancellationToken);
 
@@ -312,8 +315,8 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
     public async Task SaveAsync(string destinationPath, CancellationToken cancellationToken = default) =>
         await RunAsync(destinationPath, cancellationToken).ConfigureAwait(false);
 
-    /// <summary>The asynchronous form of <see cref="Save(Stream, ImageFormat, CancellationToken)"/>.</summary>
-    public async Task SaveAsync(Stream destination, ImageFormat format,
+    /// <summary>The asynchronous form of <see cref="Save(Stream, ContainerFormat, CancellationToken)"/>.</summary>
+    public async Task SaveAsync(Stream destination, ContainerFormat format,
         CancellationToken cancellationToken = default) =>
         await RunAsync(destination, format, cancellationToken).ConfigureAwait(false);
 
@@ -335,10 +338,10 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
 
     /// <summary>The stream form of <see cref="Run(string, CancellationToken)"/>; the container is
     /// <paramref name="format"/>.</summary>
-    public ProcessReport Run(Stream destination, ImageFormat format, CancellationToken cancellationToken = default)
+    public ProcessReport Run(Stream destination, ContainerFormat format, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(destination);
-        if (format == ImageFormat.Unknown)
+        if (format == ContainerFormat.Unknown)
             throw new ArgumentException("Unknown is not an encodable format.", nameof(format));
         if (_stream is not null && ReferenceEquals(_stream, destination))
             throw new ArgumentException(
@@ -348,7 +351,7 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
         return Execute(null, destination, format, cancellationToken);
     }
 
-    private ProcessReport Execute(string? destinationPath, Stream? destination, ImageFormat format,
+    private ProcessReport Execute(string? destinationPath, Stream? destination, ContainerFormat format,
         CancellationToken cancellationToken)
     {
         // Each run accounts for its reservations; a caller-supplied account is used as-is, otherwise one is created
@@ -375,7 +378,7 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
         }
     }
 
-    private ProcessReport ExecuteCore(string? destinationPath, Stream? destination, ImageFormat format,
+    private ProcessReport ExecuteCore(string? destinationPath, Stream? destination, ContainerFormat format,
         CancellationToken cancellationToken)
     {
         var recipe = _recipe.Build();
@@ -570,19 +573,26 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
     private IDisposable? ReserveImage(Image image) => _options.Execute.Workspace?.Reserve(
         (long)image.Width * image.Height * image.Format.BytesPerPixel(), "materialized image");
 
-    private ProcessReport Write(Image image, string? destinationPath, Stream? destination, ImageFormat format,
+    private ProcessReport Write(Image image, string? destinationPath, Stream? destination, ContainerFormat format,
         StreamRefusal refusal, CancellationToken cancellationToken)
     {
+        // Both backends reach this method: the row-fed stream carries whatever the header probe read, and the
+        // materialised fallback carries whatever Image.Load kept. Applying the opt-out here makes the flag mean
+        // the same thing on either path instead of depending on which backend the compiler happened to pick.
+        var save = _options.PreserveMetadata
+            ? _options.Save
+            : _options.Save with { Metadata = MediaMetadata.Empty };
+
         if (destinationPath is not null)
         {
             return WritePathAtomically(destinationPath, temporaryPath =>
             {
-                Image.Save(image, temporaryPath, _options.Save, cancellationToken);
+                Image.Save(image, temporaryPath, save, cancellationToken);
                 return MaterializedReport(image, refusal);
             });
         }
 
-        var bytes = Image.Encode(image, format, _options.Save, cancellationToken);
+        var bytes = Image.Encode(image, format, save, cancellationToken);
         destination!.Write(bytes, 0, bytes.Length);
         return MaterializedReport(image, refusal);
     }
@@ -678,11 +688,11 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
                 preserveMetadata: false, cancellationToken);
             var decode = new DecodeOptions
             {
-                Region = load.Region,
+                Region = MediaContractAdapter.ToCodecRect(load.Region),
                 ScaleDenominator = load.ScaleDenominator ?? 1,
                 ApplyOrientation = load.ApplyOrientation,
             };
-            using var reader = ImageCodecs.OpenRowReader(rowStream, working.ToPixelFormat(), decode,
+            using var reader = ImageCodecs.OpenRowReader(rowStream, MediaContractAdapter.ToCodecPixelFormat(working), decode,
                 leaveOpen: true, cancellationToken);
             return (reader.Width, reader.Height, working);
         }
@@ -787,7 +797,7 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
 
     /// <summary>The region path: operator steps over the decoded rectangle, then at most one trailing resize on the
     /// materialised result. Anything else would silently produce a different image from the whole-file path.</summary>
-    private Image ToRegionCore(PixelRect region, CancellationToken cancellationToken)
+    private Image ToRegionCore(ImageRect region, CancellationToken cancellationToken)
     {
         var recipe = _recipe.Build();
         var steps = new List<PlanStep>(recipe.Count);
@@ -904,5 +914,5 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
             OutputStrategy = OutputStrategy.Buffered,
         }, refusal, ReaderIsStreaming: false, EncoderIsStreaming: false,
             image.Width, image.Height, image.Height,
-            _options.Save.Metadata is not null || !image.Metadata.IsEmpty);
+            _options.Save.Metadata is not null || (_options.PreserveMetadata && !image.Metadata.IsEmpty));
 }

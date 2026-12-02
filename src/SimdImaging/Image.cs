@@ -1,5 +1,7 @@
 using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
+using SimdImaging.Processing;
+using SimdImaging.Processing.Color;
 
 namespace SimdImaging;
 
@@ -21,10 +23,21 @@ public sealed partial class Image : IDisposable
         ColorEncoding colorEncoding, ImageMetadata metadata)
     {
         _frames = frames;
-        Info = info;
+        CodecInfo = info;
+        Info = MediaContractAdapter.FromHeader(info);
         Format = format;
-        ColorEncoding = colorEncoding;
-        Metadata = metadata;
+        CodecColor = colorEncoding;
+        CodecMetadata = metadata;
+        Color = MediaContractAdapter.FromCodec(colorEncoding, metadata);
+        Metadata = MediaContractAdapter.FromCodec(metadata);
+        // An in-memory image has no decoder report, but its native layout is still its working layout.
+        // Leaving this at Rgba8 would make a 16-bit image narrow as if it had 8 valid bits.
+        NativeFormat = format switch
+        {
+            WorkingFormat.Rgba8 => PixelFormatDescriptor.Rgba8,
+            WorkingFormat.Rgba16 => PixelFormatDescriptor.Rgba16,
+            _ => PixelFormatDescriptor.Rgba32F,
+        };
     }
 
     /// <summary>Pixel width.</summary>
@@ -36,18 +49,37 @@ public sealed partial class Image : IDisposable
     /// <summary>The layout every frame is stored in.</summary>
     public WorkingFormat Format { get; private set; }
 
+    /// <summary>The source's storage layout as the decoder reported it: container width, valid bits and alpha
+    /// semantics. Kept so a later conversion can tell "10 bits in 16" from "full 16 bits".</summary>
+    public PixelFormatDescriptor NativeFormat { get; internal set; } = PixelFormatDescriptor.Rgba8;
+
+    /// <summary>What importing this image gave up. Empty for an image created in memory.</summary>
+    public ConversionReport Conversion { get; internal set; } = ConversionReport.Empty;
+
     /// <summary>Number of frames. One in this milestone; multi-frame arrives with the frame reader.</summary>
     public int FrameCount => _frames.Length;
 
-    /// <summary>Header information: format, real bit depth, orientation, resolution, colour encoding.</summary>
-    /// <remarks>Private setter only so <see cref="Mutate"/> can adopt a result; callers see a getter.</remarks>
-    public ImageInfo Info { get; private set; }
+    /// <summary>What the file said about itself: geometry, stored depth, orientation, frame count and density.
+    /// None of these fields is a codec type.</summary>
+    public ImageProperties Info { get; private set; }
 
-    /// <summary>How the samples encode colour. Informational: no operator rescales pixels because of it.</summary>
-    public ColorEncoding ColorEncoding { get; private set; }
+    /// <summary>The codec's original header, kept verbatim for encoders that need its colour value.</summary>
+    internal ImageInfo CodecInfo { get; private set; }
 
-    /// <summary>The Exif / XMP / ICC blocks the file carried, for passing on to an encoder.</summary>
-    public ImageMetadata Metadata { get; private set; }
+    /// <summary>What the samples mean: primaries, transfer, matrix, range, siting and ICC. Unknown and assumed
+    /// are different values, so an unstated colour is never silently promoted to a fact.</summary>
+    public MediaColorInfo Color { get; private set; }
+
+    /// <summary>The Exif / XMP blocks the file carried. ICC lives on <see cref="Color"/> because it is colour
+    /// semantics, not a metadata attachment.</summary>
+    public MediaMetadata Metadata { get; private set; }
+
+    /// <summary>The codec's original colour value, kept verbatim for encoders: <see cref="Color"/> cannot be
+    /// mapped back to it, because the codec exposes no constructor for that type.</summary>
+    internal ColorEncoding CodecColor { get; private set; }
+
+    /// <summary>The codec's original metadata blocks, kept for encoders alongside the contract view.</summary>
+    internal ImageMetadata CodecMetadata { get; private set; }
 
     /// <summary>One frame.</summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is outside the image.</exception>
@@ -75,8 +107,249 @@ public sealed partial class Image : IDisposable
     public static Image Create(int width, int height, WorkingFormat format, IPixelPool? pool = null)
     {
         var buffer = WorkingBuffer.Rent(width, height, format, pool, clear: true);
-        var info = new ImageInfo(width, height, 4, format.ToSampleFormat());
+        var info = new ImageInfo(width, height, 4, MediaContractAdapter.ToCodecSampleFormat(format));
         return new Image([new ImageFrame(buffer, null)], info, format, ColorEncoding.AssumedSrgb, ImageMetadata.Empty);
+    }
+
+    /// <summary>
+    /// Wraps an external surface as an image, converting it into the working format under an explicit loss
+    /// policy. This is the entry for pixels that did not come from a file: a decoder frame, a camera buffer, a
+    /// caller's own plane.
+    /// <para>
+    /// The descriptor's orientation and declared density travel into <see cref="Info"/>, so a later save writes
+    /// the same tag instead of silently dropping it. The colour that survives is primaries, transfer, ICC and
+    /// HDR: a YCbCr matrix and its range are consumed by the conversion, so the resulting RGB reports
+    /// <see cref="MediaMatrixCoefficients.Identity"/> and full range — that is what the pixels now are, not an
+    /// assumption about them.
+    /// </para>
+    /// <para>
+    /// <see cref="NativeFormat"/> describes the buffer this method produced, not the surface it read. A 10-bit
+    /// surface imported into Rgba16 is full-range 16-bit data, and reporting 10 there would make a later
+    /// 16-to-8 narrowing rescale by the wrong depth.
+    /// </para>
+    /// </summary>
+    /// <param name="surface">The surface to adopt. It stays the caller's; nothing is taken over or disposed.</param>
+    /// <param name="options">Format, pool, loss policy and metadata; null uses the defaults.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="surface"/> is null.</exception>
+    /// <exception cref="ObjectDisposedException">The surface has been disposed.</exception>
+    /// <exception cref="NotSupportedException">The layout or working format has no conversion.</exception>
+    /// <exception cref="ConversionNotAllowedException">The conversion would lose something the policy does not
+    /// authorise.</exception>
+    public static Image FromSurface(PixelSurface surface, SurfaceImportOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        if (!surface.IsValid)
+            throw new ObjectDisposedException(nameof(surface), "The surface has been disposed; its lease no longer covers the pixels.");
+        options ??= SurfaceImportOptions.Default;
+
+        var descriptor = surface.Descriptor;
+        var buffer = ImageImporter.ToBuffer(surface, options.Format, options.Pool, options.Conversion, out var report);
+        try
+        {
+            var properties = new ImageProperties(
+                descriptor.Width, descriptor.Height, buffer.Format.BytesPerSample() * 8, 4,
+                buffer.Format == WorkingFormat.Rgba16 ? SampleType.UInt16 : SampleType.UInt8,
+                descriptor.Orientation, 1, ContainerFormat.Unknown, descriptor.Resolution);
+
+            var image = new Image([new ImageFrame(buffer, null)], MediaContractAdapter.ToHeader(properties),
+                buffer.Format, ColorEncoding.AssumedSrgb,
+                MediaContractAdapter.ToCodec(options.Metadata ?? surface.Metadata))
+            {
+                NativeFormat = buffer.Format == WorkingFormat.Rgba16
+                    ? PixelFormatDescriptor.Rgba16
+                    : PixelFormatDescriptor.Rgba8,
+                Conversion = report,
+            };
+
+            image.Color = new MediaColorInfo(
+                descriptor.Color.Signalling,
+                descriptor.Color.Primaries,
+                descriptor.Color.Transfer,
+                MediaMatrixCoefficients.Identity,
+                fullRange: true,
+                MediaChromaLocation.Unspecified,
+                descriptor.Color.FloatSemantics,
+                descriptor.Color.Icc,
+                descriptor.Color.Hdr);
+            return image;
+        }
+        catch
+        {
+            buffer.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Writes the first frame into a caller-owned packed surface, at the plane's own offset and row stride.
+    /// <para>
+    /// This is the outbound twin of <see cref="FromSurface"/>: the descriptor says the layout, and one
+    /// conversion writes it. A narrow destination (10 or 12 valid bits in a 16-bit container) is written by
+    /// mapping the full-range value into the bits the container carries, honouring
+    /// <see cref="BitAlignment"/>; writing 16-bit working samples into fewer valid bits needs
+    /// <see cref="ConversionPolicy.AllowBitDepthReduction"/>. Anything the row writer cannot express without
+    /// inventing a rule — premultiplied alpha, padded pixels, a planar or YUV layout — is refused rather than
+    /// approximated.
+    /// </para>
+    /// </summary>
+    /// <param name="surface">The destination. Its lease must be writable and stay valid for the call.</param>
+    /// <param name="policy">What losses the caller authorises. Narrowing Rgba16 to fewer valid bits needs
+    /// <see cref="ConversionPolicy.AllowBitDepthReduction"/>.</param>
+    /// <returns>What the conversion gave up, whether or not the policy allowed it.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="surface"/> is null.</exception>
+    /// <exception cref="ArgumentException">The surface is a different size, or its plane does not fit the lease.</exception>
+    /// <exception cref="ObjectDisposedException">The image or the surface has been disposed.</exception>
+    /// <exception cref="InvalidOperationException">The lease is read-only.</exception>
+    /// <exception cref="NotSupportedException">The layout has no integer row writer.</exception>
+    /// <exception cref="ConversionNotAllowedException">The conversion would lose something the policy does not
+    /// authorise.</exception>
+    public ConversionReport CopyTo(PixelSurface surface, ConversionPolicy policy = ConversionPolicy.Strict) =>
+        CopyTo(surface, frameIndex: 0, policy);
+
+    /// <summary>Writes one frame of this image into <paramref name="surface"/>, converting depth and layout.</summary>
+    /// <param name="surface">The destination. Its lease must be writable and stay valid for the call.</param>
+    /// <param name="frameIndex">Which frame to write; 0 is the first.</param>
+    /// <param name="policy">What losses the caller authorises.</param>
+    /// <returns>What the conversion gave up, whether or not the policy allowed it.</returns>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="frameIndex"/> is not a frame of this image.</exception>
+    public ConversionReport CopyTo(PixelSurface surface, int frameIndex, ConversionPolicy policy)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if ((uint)frameIndex >= (uint)_frames.Length)
+            throw new ArgumentOutOfRangeException(
+                nameof(frameIndex), frameIndex, $"The image has {_frames.Length} frame(s).");
+        if (!surface.IsValid)
+            throw new ObjectDisposedException(nameof(surface),
+                "The surface has been disposed; its lease no longer covers the pixels.");
+
+        var descriptor = surface.Descriptor;
+        if (descriptor.Layout != ImageLayout.Packed)
+        {
+            if (descriptor.PrimaryFormat.Model == ColorModel.YCbCr)
+                return CopyYuv(surface, descriptor, frameIndex, policy);
+
+            throw new NotSupportedException(
+                $"Only a packed surface with one colour plane can be written; this one is " +
+                $"{descriptor.Layout} with {descriptor.Planes.Count} planes.");
+        }
+
+        if (descriptor.Planes.Count != 1)
+            throw new NotSupportedException(
+                $"Only a packed surface with one colour plane can be written; this one is " +
+                $"{descriptor.Layout} with {descriptor.Planes.Count} planes.");
+
+        var plane = descriptor.Planes[0];
+        var format = plane.Format;
+        if (format.Sample is not (SampleType.UInt8 or SampleType.UInt16))
+            throw new NotSupportedException($"No integer row writer for {format}.");
+        if (format.Alpha == AlphaSemantics.Premultiplied)
+            throw new NotSupportedException(
+                "A premultiplied destination is refused: the working core is straight alpha.");
+        if (format.Order is not (ComponentOrder.Gray or ComponentOrder.Bgr or ComponentOrder.Rgb
+            or ComponentOrder.Rgba or ComponentOrder.Bgra))
+            throw new NotSupportedException($"No integer row writer for {format.Order}.");
+        if (plane.PixelStride != format.BytesPerPixel)
+            throw new NotSupportedException(
+                $"A {plane.PixelStride}-byte pixel stride is not writable; components are stored tight.");
+        if (descriptor.Width != Width || descriptor.Height != Height)
+            throw new ArgumentException(
+                $"The surface is {descriptor.Width}x{descriptor.Height} but the image is {Width}x{Height}.",
+                nameof(surface));
+
+        // The destination's precision is its valid bits, not its container width: 10-bit video in a 16-bit word
+        // holds ten bits, so writing 16-bit working samples into it is a reduction. Writing 8-bit samples into a
+        // wider destination is not a loss and needs no authorisation.
+        ConversionLoss? loss = null;
+        var sourceBits = Format == WorkingFormat.Rgba16 ? 16 : 8;
+        if (sourceBits > format.ValidBits)
+        {
+            loss = new ConversionLoss(ConversionLossKind.BitDepth, sourceBits, format.ValidBits,
+                $"{sourceBits}-bit working samples narrowed to {format.ValidBits} bits");
+            if ((policy & ConversionPolicy.AllowBitDepthReduction) == 0)
+                throw new ConversionNotAllowedException(loss.Value, policy);
+        }
+
+        var rowBytes = checked(Width * format.BytesPerPixel);
+        var stride = plane.RowStride;
+        var required = checked((long)stride * (Height - 1) + rowBytes);
+        var bytes = surface.WritableBytes;
+        if (plane.Offset < 0 || plane.Offset + required > bytes.Length)
+            throw new ArgumentException(
+                $"Plane {plane.Role} needs {required} B at offset {plane.Offset} but the lease covers " +
+                $"{bytes.Length} B.", nameof(surface));
+
+        if (!_frames[frameIndex].Pixels.TryCopyTo(bytes.Slice((int)plane.Offset, (int)required), stride, format))
+            throw new ArgumentException("The destination could not hold a row of pixels.", nameof(surface));
+
+        return loss is { } narrowed ? new ConversionReport([narrowed]) : ConversionReport.Empty;
+    }
+
+    /// <summary>
+    /// Writes one frame as YCbCr into a planar or semi-planar surface, using the surface's own matrix, range,
+    /// depth and strides. The inverse of the import path, so an export followed by an import returns the same
+    /// picture up to one quantisation step.
+    /// </summary>
+    private ConversionReport CopyYuv(
+        PixelSurface surface, ImageDescriptor descriptor, int frameIndex, ConversionPolicy policy)
+    {
+        var componentBytes = descriptor.PrimaryFormat.BytesPerComponent;
+        var bytes = surface.WritableBytes;
+        var lumaPlane = descriptor.Planes[0];
+        var chromaPlane = descriptor.Planes[1];
+
+        if (descriptor.Layout == ImageLayout.Planar)
+        {
+            if (descriptor.Planes.Count != 3)
+                throw new NotSupportedException(
+                    "A planar YCbCr destination with an alpha plane is not written: the working core has no " +
+                    "YCbCr alpha, and inventing one would silently drop it.");
+
+            foreach (var plane in descriptor.Planes)
+            {
+                if (plane.PixelStride != plane.Format.BytesPerComponent)
+                    throw new NotSupportedException(
+                        $"{plane.Role} declares a {plane.PixelStride}-byte pixel stride; a planar YCbCr plane is " +
+                        $"written at its {plane.Format.BytesPerComponent}-byte sample size.");
+            }
+
+            var layout = new YuvLayout(
+                descriptor.Width, descriptor.Height, chromaPlane.Width, chromaPlane.Height,
+                chromaPlane.SubsamplingX, chromaPlane.SubsamplingY, descriptor.PrimaryFormat.ValidBits,
+                descriptor.Color.Matrix, descriptor.Color.FullRange, descriptor.Color.Chroma,
+                lumaRowStride: lumaPlane.RowStride / componentBytes,
+                chromaRowStride: chromaPlane.RowStride / componentBytes);
+
+            return YuvConversion.FromRgba(
+                _frames[frameIndex].Pixels.View, layout,
+                bytes[(int)lumaPlane.Offset..],
+                bytes[(int)chromaPlane.Offset..],
+                bytes[(int)descriptor.Planes[2].Offset..],
+                policy);
+        }
+
+        if (descriptor.Planes.Count != 2)
+            throw new NotSupportedException(
+                "A semi-planar YCbCr destination with an alpha plane is not written.");
+
+        if (chromaPlane.PixelStride != 2 * componentBytes)
+            throw new NotSupportedException(
+                $"A chroma pair is {2 * componentBytes} bytes; this plane declares {chromaPlane.PixelStride}.");
+
+        var cbFirst = chromaPlane.Format.Order == ComponentOrder.CbCr;
+        var semiLayout = new YuvLayout(
+            descriptor.Width, descriptor.Height, chromaPlane.Width, chromaPlane.Height,
+            chromaPlane.SubsamplingX, chromaPlane.SubsamplingY, descriptor.PrimaryFormat.ValidBits,
+            descriptor.Color.Matrix, descriptor.Color.FullRange, descriptor.Color.Chroma,
+            lumaPlane.RowStride / componentBytes,
+            chromaPlane.RowStride / (2 * componentBytes),
+            2, cbFirst ? 0 : 1, cbFirst ? 1 : 0);
+
+        // Both views address the same interleaved plane; the layout's offsets pick the component.
+        var chromaSpan = bytes[(int)chromaPlane.Offset..];
+        return YuvConversion.FromRgba(
+            _frames[frameIndex].Pixels.View, semiLayout,
+            bytes[(int)lumaPlane.Offset..], chromaSpan, chromaSpan, policy);
     }
 
     /// <summary>Copies every frame into new buffers the caller owns, keeping format, colour signalling and metadata.</summary>
@@ -97,7 +370,7 @@ public sealed partial class Image : IDisposable
             throw;
         }
 
-        return new Image(frames, Info, Format, ColorEncoding, Metadata);
+        return new Image(frames, CodecInfo, Format, CodecColor, CodecMetadata).InheritContract(this);
     }
 
 
@@ -164,33 +437,89 @@ public sealed partial class Image : IDisposable
         _frames = donor._frames;
         donor._frames = [];
         Info = donor.Info;
+        CodecInfo = donor.CodecInfo;
         Format = donor.Format;
-        ColorEncoding = donor.ColorEncoding;
+        CodecColor = donor.CodecColor;
+        CodecMetadata = donor.CodecMetadata;
+        Color = donor.Color;
         Metadata = donor.Metadata;
 
         foreach (var frame in previous)
             frame.Dispose();
     }
 
-    internal Image ReplaceBuffer(WorkingBuffer buffer) => ReplaceBuffer(buffer, Metadata, Info.Orientation);
+    internal Image ReplaceBuffer(WorkingBuffer buffer) => ReplaceBuffer(buffer, CodecMetadata, (ImageOrientation)(int)Info.Orientation);
 
     /// <summary>Same, with the metadata and orientation replaced — what a transcode or an auto-orient needs.</summary>
     internal Image ReplaceBuffer(WorkingBuffer buffer, ImageMetadata metadata, ImageOrientation orientation)
     {
         // The buffer's own format, not the source's: an operator that returns a different working format
         // (colour-space conversion returns floats) must not be relabelled as the input's.
-        var info = new ImageInfo(buffer.Width, buffer.Height, 4, buffer.Format.ToSampleFormat())
+        var info = new ImageInfo(buffer.Width, buffer.Height, 4, MediaContractAdapter.ToCodecSampleFormat(buffer.Format))
         {
-            Format = Info.Format,
+            Format = CodecInfo.Format,
             // Same format keeps the decoder's reported depth (a 10-bit file stored as 16 stays 10); a
             // format-changing operator reports its own.
             BitDepth = buffer.Format == Format ? Info.BitDepth : buffer.Format.BytesPerSample() * 8,
             Orientation = orientation,
             FrameCount = 1,
-            ColorEncoding = ColorEncoding,
-            Resolution = Info.Resolution,
-            HasThumbnail = Info.HasThumbnail,
+            ColorEncoding = CodecColor,
+            Resolution = CodecInfo.Resolution,
+            HasThumbnail = CodecInfo.HasThumbnail,
         };
-        return new Image([new ImageFrame(buffer, null)], info, buffer.Format, ColorEncoding, metadata);
+        return new Image([new ImageFrame(buffer, null)], info, buffer.Format, CodecColor, metadata)
+            .InheritContract(this);
+    }
+
+    /// <summary>Returns an 8-bit image rescaled from a wider container. A new buffer is required: the old one
+    /// has a 16-bit stride, and relabelling it as 8-bit would make the encoder read the rows with the wrong
+    /// pixel size. Only frame 0 is narrowed; the export path already refuses multi-frame images.</summary>
+    internal Image NarrowTo8(int validBits)
+    {
+        if (Format != WorkingFormat.Rgba16)
+            throw new InvalidOperationException("Only a 16-bit image narrows to 8 bits.");
+        if (validBits is < 1 or > 16)
+            throw new ArgumentOutOfRangeException(nameof(validBits));
+
+        var narrow = WorkingBuffer.Rent(Width, Height, WorkingFormat.Rgba8);
+        try
+        {
+            var source = this[0].Pixels.View;
+            for (var y = 0; y < Height; y++)
+            {
+                var wideRow = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>(source.Row(y));
+                ImageImporter.RescaleNarrow(wideRow, narrow.View.Row(y), validBits);
+            }
+
+            var info = new ImageInfo(Width, Height, 4, MediaContractAdapter.ToCodecSampleFormat(WorkingFormat.Rgba8))
+            {
+                Format = CodecInfo.Format,
+                BitDepth = 8,
+                Orientation = CodecInfo.Orientation,
+                FrameCount = CodecInfo.FrameCount,
+                ColorEncoding = CodecColor,
+                Resolution = CodecInfo.Resolution,
+                HasThumbnail = CodecInfo.HasThumbnail,
+            };
+            var result = new Image([new ImageFrame(narrow, null)], info, WorkingFormat.Rgba8,
+                CodecColor, CodecMetadata);
+            result.NativeFormat = NativeFormat;
+            result.Conversion = Conversion;
+            return result;
+        }
+        catch
+        {
+            narrow.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Copies the source-format description and the import loss report onto a derived image. Operators
+    /// produce new images; information about where the pixels came from must not vanish with the old one.</summary>
+    private Image InheritContract(Image donor)
+    {
+        NativeFormat = donor.NativeFormat;
+        Conversion = donor.Conversion;
+        return this;
     }
 }

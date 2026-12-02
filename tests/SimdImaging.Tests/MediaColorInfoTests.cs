@@ -65,4 +65,42 @@ public class MediaColorInfoTests
         video.Chroma.ShouldBe(MediaChromaLocation.Left);
         video.Transfer.ShouldBe(SampleTransferCurve.Pq);
     }
+
+    [Fact]
+    public void HdrMetadata_IsCarriedAndComparedByValue()
+    {
+        var hdr = new HdrMetadata(
+            redX: 0.708, redY: 0.292, greenX: 0.170, greenY: 0.797, blueX: 0.131, blueY: 0.046,
+            whiteX: 0.3127, whiteY: 0.3290, minLuminance: 0.005, maxLuminance: 1000,
+            maxContentLightLevel: 1000, maxFrameAverageLightLevel: 400);
+        var withHdr = new MediaColorInfo(
+            ColorSignalling.Signalled, transfer: SampleTransferCurve.Pq, hdr: hdr);
+
+        withHdr.HasHdr.ShouldBeTrue();
+        withHdr.Hdr.ShouldBe(hdr);
+        hdr.HasMasteringDisplay.ShouldBeTrue();
+        hdr.HasContentLightLevel.ShouldBeTrue();
+        withHdr.ShouldBe(new MediaColorInfo(
+            ColorSignalling.Signalled, transfer: SampleTransferCurve.Pq, hdr: hdr));
+        withHdr.ShouldNotBe(new MediaColorInfo(ColorSignalling.Signalled, transfer: SampleTransferCurve.Pq));
+        withHdr.ToString().ShouldContain("HDR");
+    }
+
+    [Fact]
+    public void HdrMetadata_RejectsAnImpossibleLuminanceRange()
+    {
+        Should.Throw<ArgumentOutOfRangeException>(() =>
+            new HdrMetadata(
+                redX: 0.708, redY: 0.292, greenX: 0.170, greenY: 0.797, blueX: 0.131, blueY: 0.046,
+                whiteX: 0.3127, whiteY: 0.3290, minLuminance: 1000, maxLuminance: 0.005));
+    }
+
+    [Fact]
+    public void HdrMetadata_RejectsAChromaticityOutsideTheUnitSquare()
+    {
+        Should.Throw<ArgumentOutOfRangeException>(() =>
+            new HdrMetadata(
+                redX: 1.5, redY: 0.292, greenX: 0.170, greenY: 0.797, blueX: 0.131, blueY: 0.046,
+                whiteX: 0.3127, whiteY: 0.3290, minLuminance: 0.005, maxLuminance: 1000));
+    }
 }

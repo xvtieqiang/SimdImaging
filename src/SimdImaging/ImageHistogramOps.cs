@@ -30,7 +30,7 @@ public sealed partial class Image
 
     /// <summary>Tight box around pixels whose alpha exceeds <paramref name="threshold"/>; zero-sized when
     /// nothing qualifies.</summary>
-    public PixelRect AlphaBounds(float threshold = 0f) =>
+    public ImageRect AlphaBounds(float threshold = 0f) =>
         AnalysisOps.AlphaBounds(this[0].Pixels.View, threshold);
 
     /// <summary>PSNR in dB against <paramref name="other"/>, peak fixed at 1; infinite when identical.</summary>

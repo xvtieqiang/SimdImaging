@@ -28,6 +28,24 @@
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
 
+  <!-- Codec source switch for local validation. Default stays on the pinned NuGet packages so a clean
+       clone builds without any out-of-tree path. To exercise the AVIF planar decoder that only exists on
+       codec main, build with -p:CodecSource=local-main -p:LocalCodecRoot=<dir>; the repo's public API and
+       processing/abstraction layers do not change with this switch. Release builds never set it. -->
+  <PropertyGroup>
+    <CodecSource Condition="'$(CodecSource)' == ''">nuget</CodecSource>
+    <LocalCodecRoot Condition="'$(LocalCodecRoot)' == ''">E:\AiWork\_probe\codec-main\src\Sdcb.SimdCodecs\bin\Release\net10.0</LocalCodecRoot>
+  </PropertyGroup>
+
+  <!-- Local codec main is referenced at the Directory.Build.props level rather than in the facade project so
+       that every project whose sources use Sdcb namespaces (facade, tests, fixtures, benchmarks) resolves them.
+       Unlike PackageReference, a project's <Reference> items do not flow to downstream projects, so a single
+       declaration in the facade would leave the test project unable to compile under this switch. -->
+  <ItemGroup Condition="'$(CodecSource)' == 'local-main'">
+    <_LocalCodecDll Include="$(LocalCodecRoot)/Sdcb.SimdCodecs*.dll" />
+    <Reference Include="@(_LocalCodecDll)" />
+  </ItemGroup>
+
   <!-- Ships IntelliSense; CS1591/CS1573 silenced so the build stays at zero warnings while the
        surface is still moving (M0). Broken crefs/paramrefs still warn. -->
   <PropertyGroup Condition="!$(MSBuildProjectName.EndsWith('.Tests')) and !$(MSBuildProjectName.EndsWith('.AotSmoke'))">

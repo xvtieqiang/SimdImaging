@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Internal;
 
@@ -71,7 +70,7 @@ internal static class TileExecutor
         {
             for (var x = 0; x < sink.Width; x += tileWidth)
             {
-                var region = new PixelRect(x, y, Math.Min(tileWidth, sink.Width - x),
+                var region = new ImageRect(x, y, Math.Min(tileWidth, sink.Width - x),
                     Math.Min(tileHeight, sink.Height - y));
                 using var tile = WorkingBuffer.Rent(region.Width, region.Height, source.Format, pool);
                 var result = RegionExecutor.Execute(plan, source, region, tile.View, regionOptions, pool);

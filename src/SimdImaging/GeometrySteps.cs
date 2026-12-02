@@ -37,37 +37,38 @@ internal static class GeometrySteps
             MapRegions: map, Semantics: PixelSemantics.EncodedFloatAlphaComputed with { Border = BorderMode.Constant });
     }
 
-    internal static GeometryDescriptor Crop(PixelRect region) =>
+    internal static GeometryDescriptor Crop(ImageRect region) =>
         new($"crop {region.Width}x{region.Height}", new FixedSizeRule(region.Width, region.Height),
             (view, pool) => Transforms.Crop(view, region, pool),
             (source, pool, execute) => new CropRowSource(source, region.X, region.Y, region.Width, region.Height,
                 pool, execute),
             Kind: GeometryKind.Crop,
             MapRegions: (destination, sourceWidth, sourceHeight, _, _) => SourceRegionSet.Of(
-                new PixelRect(destination.X + region.X, destination.Y + region.Y, destination.Width,
+                new ImageRect(destination.X + region.X, destination.Y + region.Y, destination.Width,
                     destination.Height)).Clamp(sourceWidth, sourceHeight),
             Semantics: PixelSemantics.EncodedInteger);
 
     /// <summary>Applies the EXIF orientation as a geometry step; the metadata is set by the pipeline.</summary>
     internal static GeometryDescriptor AutoOrient(ImageOrientation orientation) =>
         new("auto-orient", (int)orientation >= 5 ? new SwappedSizeRule() : GeometryRule.SameSize,
-            (view, pool) => Orientation.AutoOrient(view, orientation, pool), Semantics: PixelSemantics.EncodedInteger);
+            (view, pool) => Orientation.AutoOrient(view, (PixelOrientation)(int)orientation, pool),
+            Semantics: PixelSemantics.EncodedInteger);
 
     internal static GeometryDescriptor Rotate90(bool clockwise) =>
         new("rotate90", new SwappedSizeRule(),
             (view, pool) => Transforms.Rotate90(view, clockwise, pool),
             MapRegions: (destination, sourceWidth, sourceHeight, _, _) => SourceRegionSet.Of(
                 clockwise
-                    ? new PixelRect(destination.Y, sourceHeight - (destination.X + destination.Width),
+                    ? new ImageRect(destination.Y, sourceHeight - (destination.X + destination.Width),
                         destination.Height, destination.Width)
-                    : new PixelRect(sourceWidth - (destination.Y + destination.Height), destination.X,
+                    : new ImageRect(sourceWidth - (destination.Y + destination.Height), destination.X,
                         destination.Height, destination.Width)).Clamp(sourceWidth, sourceHeight),
             Semantics: PixelSemantics.EncodedInteger);
 
     internal static GeometryDescriptor Rotate180() =>
         new("rotate180", GeometryRule.SameSize, (view, pool) => Transforms.Rotate180(view, pool),
             MapRegions: (destination, sourceWidth, sourceHeight, _, _) => SourceRegionSet.Of(
-                new PixelRect(sourceWidth - (destination.X + destination.Width),
+                new ImageRect(sourceWidth - (destination.X + destination.Width),
                     sourceHeight - (destination.Y + destination.Height), destination.Width,
                     destination.Height)).Clamp(sourceWidth, sourceHeight));
 
@@ -76,14 +77,14 @@ internal static class GeometrySteps
             (view, pool) => Transforms.FlipHorizontal(view, pool),
             (source, pool, execute) => new FlipRowSource(source, execute), Kind: GeometryKind.FlipHorizontal,
             MapRegions: (destination, sourceWidth, sourceHeight, _, _) => SourceRegionSet.Of(
-                new PixelRect(sourceWidth - (destination.X + destination.Width), destination.Y,
+                new ImageRect(sourceWidth - (destination.X + destination.Width), destination.Y,
                     destination.Width, destination.Height)).Clamp(sourceWidth, sourceHeight),
             Semantics: PixelSemantics.EncodedInteger);
 
     internal static GeometryDescriptor FlipVertical() =>
         new("flip-vertical", GeometryRule.SameSize, (view, pool) => Transforms.FlipVertical(view, pool),
             MapRegions: (destination, sourceWidth, sourceHeight, _, _) => SourceRegionSet.Of(
-                new PixelRect(destination.X, sourceHeight - (destination.Y + destination.Height),
+                new ImageRect(destination.X, sourceHeight - (destination.Y + destination.Height),
                     destination.Width, destination.Height)).Clamp(sourceWidth, sourceHeight));
 
     internal static GeometryDescriptor ResizeCanvas(int width, int height, Anchor anchor, RgbaColor background) =>
@@ -109,10 +110,10 @@ internal static class GeometrySteps
         new("transpose", new SwappedSizeRule(), (view, pool) => Orientation.Transpose(view, anti, pool),
             Semantics: PixelSemantics.EncodedInteger,
             MapRegions: (destination, sourceWidth, sourceHeight, _, _) => anti
-                ? SourceRegionSet.Of(new PixelRect(sourceWidth - (destination.Y + destination.Height),
+                ? SourceRegionSet.Of(new ImageRect(sourceWidth - (destination.Y + destination.Height),
                     sourceHeight - (destination.X + destination.Width), destination.Height,
                     destination.Width)).Clamp(sourceWidth, sourceHeight)
-                : SourceRegionSet.Of(new PixelRect(destination.Y, destination.X, destination.Height,
+                : SourceRegionSet.Of(new ImageRect(destination.Y, destination.X, destination.Height,
                     destination.Width)).Clamp(sourceWidth, sourceHeight));
 
     internal static GeometryDescriptor RotateFlip(int quarterTurns, bool flipHorizontal) =>
@@ -175,7 +176,7 @@ internal static class GeometrySteps
             Kind: GeometryKind.Pad,
             Semantics: PixelSemantics.EncodedInteger,
             MapRegions: (destination, sourceWidth, sourceHeight, _, _) => SourceRegionSet.Of(
-                new PixelRect(destination.X - left, destination.Y - top, destination.Width,
+                new ImageRect(destination.X - left, destination.Y - top, destination.Width,
                     destination.Height)).Clamp(sourceWidth, sourceHeight));
 
     internal static GeometryDescriptor Affine(AffineMatrix forward, int width, int height, RgbaColor background) =>
@@ -266,7 +267,7 @@ internal static class GeometrySteps
             {
                 var scale = MathF.Min(maxWidth / (float)view.Width, maxHeight / (float)view.Height);
                 if (scale >= 1f)
-                    return Transforms.Crop(view, new PixelRect(0, 0, view.Width, view.Height), pool);
+                    return Transforms.Crop(view, new ImageRect(0, 0, view.Width, view.Height), pool);
 
                 var width = Math.Max(1, (int)MathF.Round(view.Width * scale));
                 var height = Math.Max(1, (int)MathF.Round(view.Height * scale));
@@ -329,7 +330,7 @@ internal static class GeometrySteps
     }
 
     /// <summary>The source rectangle a destination rectangle reads under a quarter-turn/transpose combination.</summary>
-    private static SourceRegionSet MapRotateFlip(int quarterTurns, bool flipHorizontal, PixelRect destination,
+    private static SourceRegionSet MapRotateFlip(int quarterTurns, bool flipHorizontal, ImageRect destination,
         int sourceWidth, int sourceHeight)
     {
         var turns = ((quarterTurns % 4) + 4) % 4;
@@ -342,14 +343,14 @@ internal static class GeometrySteps
         // rectangle the image of that map is again a rectangle, so the bounds are exact.
         var region = (turns, flipHorizontal) switch
         {
-            (0, false) => new PixelRect(x, y, w, h),
-            (0, true) => new PixelRect(sourceWidth - (x + w), y, w, h),
-            (1, false) => new PixelRect(y, sourceHeight - (x + w), h, w),
-            (1, true) => new PixelRect(y, x, h, w),
-            (2, false) => new PixelRect(sourceWidth - (x + w), sourceHeight - (y + h), w, h),
-            (2, true) => new PixelRect(x, sourceHeight - (y + h), w, h),
-            (3, false) => new PixelRect(sourceWidth - (y + h), x, h, w),
-            _ => new PixelRect(sourceWidth - (y + h), sourceHeight - (x + w), h, w),
+            (0, false) => new ImageRect(x, y, w, h),
+            (0, true) => new ImageRect(sourceWidth - (x + w), y, w, h),
+            (1, false) => new ImageRect(y, sourceHeight - (x + w), h, w),
+            (1, true) => new ImageRect(y, x, h, w),
+            (2, false) => new ImageRect(sourceWidth - (x + w), sourceHeight - (y + h), w, h),
+            (2, true) => new ImageRect(x, sourceHeight - (y + h), w, h),
+            (3, false) => new ImageRect(sourceWidth - (y + h), x, h, w),
+            _ => new ImageRect(sourceWidth - (y + h), sourceHeight - (x + w), h, w),
         };
         return SourceRegionSet.Of(region).Clamp(sourceWidth, sourceHeight);
     }
@@ -359,11 +360,11 @@ internal static class GeometrySteps
     /// and widened by the kernel support. The result is a superset, never an under-read; a singular map falls back
     /// to the whole source, as the executor refuses it anyway.
     /// </summary>
-    private static SourceRegionSet MapAffine(AffineMatrix forward, PixelRect destination, int sourceWidth,
+    private static SourceRegionSet MapAffine(AffineMatrix forward, ImageRect destination, int sourceWidth,
         int sourceHeight, int support)
     {
         if (!forward.TryInvert(out var inverse))
-            return SourceRegionSet.Of(new PixelRect(0, 0, sourceWidth, sourceHeight));
+            return SourceRegionSet.Of(new ImageRect(0, 0, sourceWidth, sourceHeight));
 
         var left = float.MaxValue;
         var top = float.MaxValue;
@@ -378,7 +379,7 @@ internal static class GeometrySteps
         var y0 = (int)Math.Clamp(MathF.Floor(top) - support, 0, sourceHeight);
         var x1 = (int)Math.Clamp(MathF.Ceiling(right) + support, 0, sourceWidth);
         var y1 = (int)Math.Clamp(MathF.Ceiling(bottom) + support, 0, sourceHeight);
-        return SourceRegionSet.Of(new PixelRect(x0, y0, Math.Max(0, x1 - x0), Math.Max(0, y1 - y0)));
+        return SourceRegionSet.Of(new ImageRect(x0, y0, Math.Max(0, x1 - x0), Math.Max(0, y1 - y0)));
 
         void Accumulate(AffineMatrix map, float x, float y)
         {
@@ -405,7 +406,7 @@ internal static class GeometrySteps
     /// support, clamped to the source. It is a conservative single region; a caller that can read rectangles uses
     /// it as the tile/region request.
     /// </summary>
-    private static SourceRegionSet ScaleRegion(PixelRect destination, int sourceWidth, int sourceHeight,
+    private static SourceRegionSet ScaleRegion(ImageRect destination, int sourceWidth, int sourceHeight,
         int destWidth, int destHeight, int support)
     {
         if (destWidth <= 0 || destHeight <= 0)
@@ -422,6 +423,6 @@ internal static class GeometrySteps
         top = Math.Clamp(top, 0, sourceHeight);
         right = Math.Clamp(right, 0, sourceWidth);
         bottom = Math.Clamp(bottom, 0, sourceHeight);
-        return SourceRegionSet.Of(new PixelRect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top)));
+        return SourceRegionSet.Of(new ImageRect(left, top, Math.Max(0, right - left), Math.Max(0, bottom - top)));
     }
 }

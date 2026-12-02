@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 
 namespace SimdImaging.Processing;
@@ -106,7 +105,7 @@ internal static class Pipeline
         {
             cancellationToken.ThrowIfCancellationRequested();
             var want = Math.Min(bandRows, source.Height - copied);
-            var slice = view.Slice(new PixelRect(0, 0, source.Width, want));
+            var slice = view.Slice(new ImageRect(0, 0, source.Width, want));
             var read = source.ReadRows(slice.Span, slice.Stride, want);
             if (read <= 0)
             {

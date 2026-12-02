@@ -91,7 +91,7 @@ public sealed class ExecutionPlannerTests
     [Fact]
     public void Region_IsFixedAndNeverFallsBack()
     {
-        var rect = new PixelRect(16, 12, 96, 72);
+        var rect = new ImageRect(16, 12, 96, 72);
         var streamable = Plan(Request(Recipe(PlanOps.Invert()), region: rect,
             source: SourceCapabilities.Seekable | SourceCapabilities.RandomRegion |
                     SourceCapabilities.StableContent));
@@ -224,7 +224,7 @@ public sealed class ExecutionPlannerTests
 
     private static ExecutionRequest Request(PipelineRecipe recipe, int width = Width, int height = Height,
         ExecutionBackend? preferred = null, ExecutionPolicy policy = ExecutionPolicy.Auto,
-        SinkCapabilities sink = SinkCapabilities.None, PixelRect? region = null,
+        SinkCapabilities sink = SinkCapabilities.None, ImageRect? region = null,
         bool tileRequested = false,
         SourceCapabilities source = SourceCapabilities.Seekable | SourceCapabilities.StableContent,
         ExecuteOptions? execute = null, WorkingFormat format = WorkingFormat.Rgba8) =>

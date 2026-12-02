@@ -40,7 +40,7 @@ public class RegionEndToEndTests
         try
         {
             File.WriteAllBytes(path, TiffFixture.Strips(53, 37, PixelFormat.Rgb48, Pattern(53, 37, 6)));
-            var region = new PixelRect(9, 6, 21, 17);
+            var region = new ImageRect(9, 6, 21, 17);
 
             foreach (var (name, build) in Chains)
             {
@@ -73,7 +73,7 @@ public class RegionEndToEndTests
             File.WriteAllBytes(path, TiffFixture.Strips(24, 18, PixelFormat.Rgb24, Pattern(24, 18, 3)));
             var error = Should.Throw<NotSupportedException>(() =>
                 Image.ProcessRegion(path, new ProcessingPlan().Add(PlanOps.Equalize()),
-                    new PixelRect(0, 0, 8, 8)));
+                    new ImageRect(0, 0, 8, 8)));
             error.Message.ShouldContain("GlobalStep");
         }
         finally
@@ -85,7 +85,7 @@ public class RegionEndToEndTests
     [Fact]
     public void ProcessRegion_ReadsLessThanTheWholeFile_AndScalesWithTheRegion()
     {
-        static long BytesFor(int height, PixelRect region)
+        static long BytesFor(int height, ImageRect region)
         {
             var path = Temp(".tif");
             try
@@ -105,7 +105,7 @@ public class RegionEndToEndTests
             }
         }
 
-        var region = new PixelRect(100, 100, 16, 16);
+        var region = new ImageRect(100, 100, 16, 16);
         var shortFile = BytesFor(512, region);
         var tallFile = BytesFor(2048, region);
 
@@ -132,7 +132,7 @@ public class RegionEndToEndTests
                          (Resampler.Nearest, "Nearest"),
                      })
             {
-                var region = new PixelRect(40, 30, 160, 120);
+                var region = new ImageRect(40, 30, 160, 120);
                 using var actual = ImageTranscode.From(path).Region(region).Resize(61, 47, filter).ToImage();
 
                 using var whole = Image.Load(path);
@@ -158,7 +158,7 @@ public class RegionEndToEndTests
         {
             File.WriteAllBytes(path, TiffFixture.Strips(320, 200, PixelFormat.Rgb24, Pattern(320, 200, 3)));
             var plan = new ProcessingPlan().Add(PlanOps.GaussianBlur(1f)).Add(PlanOps.Contrast(1.1f));
-            var region = new PixelRect(40, 30, 160, 120);
+            var region = new ImageRect(40, 30, 160, 120);
 
             using var actual = ImageTranscode.From(path).Region(region).Append(plan)
                 .Resize(61, 47, Resampler.Bicubic).ToImage();
@@ -184,7 +184,7 @@ public class RegionEndToEndTests
         {
             File.WriteAllBytes(path, TiffFixture.Strips(64, 48, PixelFormat.Rgb24, Pattern(64, 48, 3)));
             var error = Should.Throw<NotSupportedException>(() =>
-                ImageTranscode.From(path).Region(new PixelRect(0, 0, 32, 24)).Equalize()
+                ImageTranscode.From(path).Region(new ImageRect(0, 0, 32, 24)).Equalize()
                     .Resize(16, 12).ToImage());
             error.Message.ShouldContain("GlobalStep");
         }
@@ -201,7 +201,7 @@ public class RegionEndToEndTests
         try
         {
             File.WriteAllBytes(path, TiffFixture.Strips(64, 48, PixelFormat.Rgb48, Pattern(64, 48, 6)));
-            var region = new PixelRect(0, 0, 64, 48);
+            var region = new ImageRect(0, 0, 64, 48);
 
             using var actual = ImageTranscode.From(path).Region(region).Resize(31, 23).ToImage();
             using var whole = Image.Load(path);
@@ -223,7 +223,7 @@ public class RegionEndToEndTests
         try
         {
             File.WriteAllBytes(path, TiffFixture.Strips(256, 256, PixelFormat.Rgb24, Pattern(256, 256, 3)));
-            var region = new PixelRect(0, 0, 256, 256);
+            var region = new ImageRect(0, 0, 256, 256);
             // A small band height guarantees interior bands, whose windows carry halo on both sides. The first
             // band's window is clamped at the top, so it is the smallest — not the largest.
             var plan = new ProcessingPlan { BandRows = 32 }.Add(PlanOps.GaussianBlur(1f))
@@ -250,9 +250,9 @@ public class RegionEndToEndTests
         {
             // Orientation 6 is the tag a phone writes; the pixels stay stored, the tag is reported.
             File.WriteAllBytes(path, TiffFixture.Build(20, 14, 3, 8, photometric: 2, Pattern(20, 14, 3), orientation: 6));
-            using var image = Image.ProcessRegion(path, new ProcessingPlan(), new PixelRect(2, 3, 5, 4));
+            using var image = Image.ProcessRegion(path, new ProcessingPlan(), new ImageRect(2, 3, 5, 4));
 
-            image.Info.Orientation.ShouldBe(ImageOrientation.Rotate90);
+            image.Info.Orientation.ShouldBe(PixelOrientation.Rotate90);
             image.Info.Width.ShouldBe(5);
             image.Info.Height.ShouldBe(4);
         }

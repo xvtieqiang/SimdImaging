@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Contracts;
 
@@ -85,7 +84,7 @@ internal sealed class GeometryStep : RecipeStep
 /// <summary>
 /// A geometry step as the builder receives it: the execution forms without the position, which the builder assigns.
 /// </summary>
-internal delegate SourceRegionSet MapGeometryRegions(PixelRect destination, int sourceWidth, int sourceHeight,
+internal delegate SourceRegionSet MapGeometryRegions(ImageRect destination, int sourceWidth, int sourceHeight,
     int destWidth, int destHeight);
 
 /// <summary>

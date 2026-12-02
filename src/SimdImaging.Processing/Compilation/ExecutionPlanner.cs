@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Fusion;
 

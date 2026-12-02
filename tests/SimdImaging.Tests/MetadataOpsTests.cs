@@ -52,17 +52,17 @@ public class MetadataOpsTests
         try
         {
             using (var source = Indexed(3, 2))
-            using (var stamped = source.WithMetadata(new ImageMetadata { Exif = ExifWithOrientation(6) }))
+            using (var stamped = source.WithMetadata(new MediaMetadata(ExifWithOrientation(6))))
             {
                 Image.Save(stamped, path);
             }
 
             using var loaded = Image.Load(path);
-            loaded.Info.Orientation.ShouldBe(ImageOrientation.Rotate90);
+            loaded.Info.Orientation.ShouldBe(PixelOrientation.Rotate90);
 
             using var upright = loaded.Pipe().AutoOrient().ToImage();
 
-            upright.Info.Orientation.ShouldBe(ImageOrientation.Normal);
+            upright.Info.Orientation.ShouldBe(PixelOrientation.Normal);
             upright.Width.ShouldBe(2);
             upright.Height.ShouldBe(3);
             // 90° clockwise: destination (0, 0) reads source (0, height - 1).
@@ -82,7 +82,7 @@ public class MetadataOpsTests
         try
         {
             using (var source = Indexed(3, 2))
-            using (var stamped = source.WithMetadata(new ImageMetadata { Exif = ExifWithOrientation(6) }))
+            using (var stamped = source.WithMetadata(new MediaMetadata(ExifWithOrientation(6))))
             {
                 Image.Save(stamped, path);
             }
@@ -90,14 +90,14 @@ public class MetadataOpsTests
             var bytes = File.ReadAllBytes(path);
 
             using var stored = Image.Load(bytes);
-            stored.Info.Orientation.ShouldBe(ImageOrientation.Rotate90);
+            stored.Info.Orientation.ShouldBe(PixelOrientation.Rotate90);
             stored.Width.ShouldBe(3);
             stored.Height.ShouldBe(2);
 
             using var shown = Image.Load(bytes, new LoadOptions { ApplyOrientation = true });
             using var viaOperator = stored.Pipe().AutoOrient().ToImage();
 
-            shown.Info.Orientation.ShouldBe(ImageOrientation.Normal);
+            shown.Info.Orientation.ShouldBe(PixelOrientation.Normal);
             shown.Width.ShouldBe(2);
             shown.Height.ShouldBe(3);
             // Applying the tag inside the decode and turning afterwards are the same bytes: the pushdown is lossless.
@@ -106,7 +106,7 @@ public class MetadataOpsTests
             // And the tag is gone from the metadata, so a save does not turn the picture a second time.
             Image.Save(shown, resaved);
             using var reloaded = Image.Load(resaved);
-            reloaded.Info.Orientation.ShouldBe(ImageOrientation.Normal);
+            reloaded.Info.Orientation.ShouldBe(PixelOrientation.Normal);
             reloaded.Width.ShouldBe(2);
             reloaded.Height.ShouldBe(3);
         }
@@ -124,7 +124,7 @@ public class MetadataOpsTests
         try
         {
             using (var source = Indexed(3, 2))
-            using (var stamped = source.WithMetadata(new ImageMetadata { Exif = ExifWithOrientation(6) }))
+            using (var stamped = source.WithMetadata(new MediaMetadata(ExifWithOrientation(6))))
             {
                 Image.Save(stamped, path);
             }
@@ -133,7 +133,7 @@ public class MetadataOpsTests
             using var once = loaded.Pipe().AutoOrient().ToImage();
             using var twice = loaded.Pipe().AutoOrient().AutoOrient().ToImage();
 
-            twice.Info.Orientation.ShouldBe(ImageOrientation.Normal);
+            twice.Info.Orientation.ShouldBe(PixelOrientation.Normal);
             twice.Width.ShouldBe(2);
             twice.Height.ShouldBe(3);
             twice.WritablePixels.ToArray().ShouldBe(once.WritablePixels.ToArray());
@@ -150,7 +150,7 @@ public class MetadataOpsTests
         using var source = Indexed(4, 3);
         using var oriented = source.Pipe().AutoOrient().ToImage();
 
-        oriented.Info.Orientation.ShouldBe(ImageOrientation.Normal);
+        oriented.Info.Orientation.ShouldBe(PixelOrientation.Normal);
         oriented.WritablePixels.ToArray().ShouldBe(source.WritablePixels.ToArray());
     }
 
@@ -158,7 +158,7 @@ public class MetadataOpsTests
     public void WithMetadata_ReplacesTheBlocksAndKeepsThePixels()
     {
         using var source = Indexed(4, 4);
-        var metadata = new ImageMetadata { Exif = ExifWithOrientation(1) };
+        var metadata = new MediaMetadata(ExifWithOrientation(1));
 
         using var stamped = source.WithMetadata(metadata);
 
@@ -171,9 +171,9 @@ public class MetadataOpsTests
     public void WithMetadata_EmptyStripsEverything()
     {
         using var source = Indexed(2, 2);
-        using var stamped = source.WithMetadata(new ImageMetadata { Xmp = new byte[] { 1, 2, 3 } });
+        using var stamped = source.WithMetadata(new MediaMetadata(xmp: new byte[] { 1, 2, 3 }));
 
-        using var stripped = stamped.WithMetadata(ImageMetadata.Empty);
+        using var stripped = stamped.WithMetadata(MediaMetadata.Empty);
 
         stripped.Metadata.IsEmpty.ShouldBeTrue();
     }
@@ -183,7 +183,7 @@ public class MetadataOpsTests
     {
         using var pixels = Indexed(3, 3);
         using var plain = Indexed(3, 3);
-        using var other = plain.WithMetadata(new ImageMetadata { Exif = ExifWithOrientation(1) });
+        using var other = plain.WithMetadata(new MediaMetadata(ExifWithOrientation(1)));
 
         using var result = pixels.CopyMetadataFrom(other);
 
@@ -199,7 +199,7 @@ public class MetadataOpsTests
         try
         {
             using (var source = Indexed(5, 4))
-            using (var stamped = source.WithMetadata(new ImageMetadata { Exif = ExifWithOrientation(1) }))
+            using (var stamped = source.WithMetadata(new MediaMetadata(ExifWithOrientation(1))))
             {
                 Image.Save(stamped, sourcePath);
             }
@@ -207,7 +207,7 @@ public class MetadataOpsTests
             using (var original = Image.Load(sourcePath))
                 original.Metadata.IsEmpty.ShouldBeFalse();
 
-            Image.Transcode(sourcePath, destinationPath, ImageMetadata.Empty);
+            Image.Transcode(sourcePath, destinationPath, MediaMetadata.Empty);
 
             using var reloaded = Image.Load(destinationPath);
             reloaded.Width.ShouldBe(5);

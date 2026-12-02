@@ -1,6 +1,7 @@
 using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Processing;
 using SimdImaging.Processing.Geometry;
+using SimdImaging.Abstractions;
 
 namespace SimdImaging.Tests;
 
@@ -21,7 +22,7 @@ public class CanvasTests
     public void Trim_RemovesAUniformBorder()
     {
         using var source = Filled(10, 8, RgbaColor.Black);
-        source.FillRect(new PixelRect(2, 1, 6, 4), RgbaColor.White);
+        source.FillRect(new ImageRect(2, 1, 6, 4), RgbaColor.White);
 
         using var trimmed = source.Pipe().Trim().ToImage();
 
@@ -45,7 +46,7 @@ public class CanvasTests
     public void Trim_ToleranceTreatsNearMatchesAsBackground()
     {
         using var source = Filled(8, 8, new RgbaColor(100, 100, 100, 255));
-        source.FillRect(new PixelRect(2, 2, 4, 4), new RgbaColor(103, 103, 103, 255));
+        source.FillRect(new ImageRect(2, 2, 4, 4), new RgbaColor(103, 103, 103, 255));
 
         using var exact = source.Pipe().Trim().ToImage();
         exact.Width.ShouldBe(4);
@@ -73,7 +74,7 @@ public class CanvasTests
     public void CropPad_KeepsTheAspectRatioAndCrops()
     {
         using var source = Filled(4, 2, RgbaColor.White);
-        source.FillRect(new PixelRect(0, 0, 1, 2), new RgbaColor(255, 0, 0, 255));
+        source.FillRect(new ImageRect(0, 0, 1, 2), new RgbaColor(255, 0, 0, 255));
 
         using var resized = source.Pipe().Resize(8, 8, ResizeMode.CropPad, Anchor.Centre, Resampler.Nearest, RgbaColor.Black).ToImage();
 
@@ -130,7 +131,7 @@ public class CanvasTests
     public void ResizeCanvas_CropsWithoutScaling()
     {
         using var source = Filled(4, 4, RgbaColor.White);
-        source.FillRect(new PixelRect(0, 0, 1, 4), new RgbaColor(255, 0, 0, 255));
+        source.FillRect(new ImageRect(0, 0, 1, 4), new RgbaColor(255, 0, 0, 255));
 
         using var cropped = source.Pipe().ResizeCanvas(2, 2, Anchor.Centre).ToImage();
 

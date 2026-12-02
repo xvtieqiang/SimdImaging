@@ -70,6 +70,17 @@ public enum BitAlignment : byte
     MostSignificant = 1,
 }
 
+/// <summary>The byte order of a multi-byte sample. A one-byte sample has no order and is always
+/// <see cref="LittleEndian"/>, the canonical spelling.</summary>
+public enum SampleEndianness : byte
+{
+    /// <summary>Least-significant byte first.</summary>
+    LittleEndian = 0,
+
+    /// <summary>Most-significant byte first.</summary>
+    BigEndian = 1,
+}
+
 /// <summary>How alpha relates to colour.</summary>
 public enum AlphaSemantics : byte
 {
@@ -97,7 +108,8 @@ public readonly struct PixelFormatDescriptor : IEquatable<PixelFormatDescriptor>
     /// <summary>Creates a descriptor. Call <see cref="Validate"/> before trusting it.</summary>
     public PixelFormatDescriptor(
         ColorModel model, ComponentOrder order, SampleType sample, int containerBits, int validBits,
-        BitAlignment alignment = BitAlignment.LeastSignificant, AlphaSemantics alpha = AlphaSemantics.None)
+        BitAlignment alignment = BitAlignment.LeastSignificant, AlphaSemantics alpha = AlphaSemantics.None,
+        SampleEndianness endianness = SampleEndianness.LittleEndian)
     {
         Model = model;
         Order = order;
@@ -106,6 +118,7 @@ public readonly struct PixelFormatDescriptor : IEquatable<PixelFormatDescriptor>
         ValidBits = validBits;
         Alignment = alignment;
         Alpha = alpha;
+        Endianness = endianness;
     }
 
     /// <summary>What the samples mean.</summary>
@@ -129,6 +142,10 @@ public readonly struct PixelFormatDescriptor : IEquatable<PixelFormatDescriptor>
     /// <summary>How alpha relates to colour.</summary>
     public AlphaSemantics Alpha { get; }
 
+    /// <summary>The byte order of a multi-byte sample; always <see cref="SampleEndianness.LittleEndian"/>
+    /// for a one-byte sample.</summary>
+    public SampleEndianness Endianness { get; }
+
     /// <summary>Bytes one component occupies: 1, 2 or 4.</summary>
     public int BytesPerComponent => ContainerBits / 8;
 
@@ -148,11 +165,11 @@ public readonly struct PixelFormatDescriptor : IEquatable<PixelFormatDescriptor>
     /// <summary>True when the samples are not plain integers at their full container width.</summary>
     public bool IsNarrowOrFloat => ValidBits != ContainerBits || Sample is SampleType.Float16 or SampleType.Float32;
 
-    /// <summary>RGBA at 8 bits, straight alpha: the codec's <c>Rgba32</c>.</summary>
+    /// <summary>RGBA at 8 bits, straight alpha: four 8-bit components, 4 bytes per pixel.</summary>
     public static PixelFormatDescriptor Rgba8 =>
         new(ColorModel.Rgb, ComponentOrder.Rgba, SampleType.UInt8, 8, 8, alpha: AlphaSemantics.Straight);
 
-    /// <summary>RGBA at 16 bits, straight alpha: the codec's <c>Rgba64</c>.</summary>
+    /// <summary>RGBA at 16 bits, straight alpha: four 16-bit components, 8 bytes per pixel.</summary>
     public static PixelFormatDescriptor Rgba16 =>
         new(ColorModel.Rgb, ComponentOrder.Rgba, SampleType.UInt16, 16, 16, alpha: AlphaSemantics.Straight);
 
@@ -206,6 +223,11 @@ public readonly struct PixelFormatDescriptor : IEquatable<PixelFormatDescriptor>
             throw new ArgumentException(
                 "A full-width sample has no spare bits to align; use BitAlignment.LeastSignificant.", nameof(Alignment));
 
+        // A one-byte sample has no byte order; keep the single canonical spelling.
+        if (ContainerBits == 8 && Endianness != SampleEndianness.LittleEndian)
+            throw new ArgumentException(
+                "An 8-bit sample has no byte order; use SampleEndianness.LittleEndian.", nameof(Endianness));
+
         if (Components == 0)
             throw new ArgumentException($"Unknown component order {Order}.", nameof(Order));
 
@@ -236,14 +258,14 @@ public readonly struct PixelFormatDescriptor : IEquatable<PixelFormatDescriptor>
     public bool Equals(PixelFormatDescriptor other) =>
         Model == other.Model && Order == other.Order && Sample == other.Sample
         && ContainerBits == other.ContainerBits && ValidBits == other.ValidBits
-        && Alignment == other.Alignment && Alpha == other.Alpha;
+        && Alignment == other.Alignment && Alpha == other.Alpha && Endianness == other.Endianness;
 
     /// <inheritdoc/>
     public override bool Equals(object? obj) => obj is PixelFormatDescriptor other && Equals(other);
 
     /// <inheritdoc/>
     public override int GetHashCode() =>
-        HashCode.Combine(Model, Order, Sample, ContainerBits, ValidBits, Alignment, Alpha);
+        HashCode.Combine(Model, Order, Sample, ContainerBits, ValidBits, Alignment, Alpha, Endianness);
 
     /// <summary>Value equality.</summary>
     public static bool operator ==(PixelFormatDescriptor left, PixelFormatDescriptor right) => left.Equals(right);
@@ -252,8 +274,10 @@ public readonly struct PixelFormatDescriptor : IEquatable<PixelFormatDescriptor>
     public static bool operator !=(PixelFormatDescriptor left, PixelFormatDescriptor right) => !left.Equals(right);
 
     /// <inheritdoc/>
-    public override string ToString() =>
-        ValidBits == ContainerBits
-            ? $"{Model}/{Order}/{Sample}"
-            : $"{Model}/{Order}/{Sample}{ValidBits}in{ContainerBits}/{Alignment}";
+    public override string ToString()
+    {
+        var depth = ValidBits == ContainerBits ? string.Empty : $"{ValidBits}in{ContainerBits}/{Alignment}";
+        var endian = Endianness == SampleEndianness.LittleEndian ? string.Empty : "/BE";
+        return $"{Model}/{Order}/{Sample}{depth}{endian}";
+    }
 }

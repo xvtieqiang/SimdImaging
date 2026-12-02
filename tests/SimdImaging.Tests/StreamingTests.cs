@@ -351,7 +351,7 @@ public class StreamingTests
     }
 
     [Fact]
-    public void Transcode_DropsMetadataByDefault_AndSaysSo()
+    public void Transcode_KeepsMetadataByDefault_AndSaysSo()
     {
         var exif = new byte[26];
         exif[0] = 0x49;
@@ -369,14 +369,15 @@ public class StreamingTests
         try
         {
             using (var image = TestImages.Gradient(48, 32, WorkingFormat.Rgba8))
-            using (var stamped = image.WithMetadata(new ImageMetadata { Exif = exif }))
+            using (var stamped = image.WithMetadata(new MediaMetadata(exif)))
                 Image.Save(stamped, source);
 
             var report = ImageTranscode.From(source).Invert().Run(streamed);
 
             using var check = Image.Load(streamed);
-            check.Metadata.Exif.Length.ShouldBe(0, "the default trade is a header-only read");
-            report.MetadataCarried.ShouldBeFalse();
+            check.Metadata.Exif.Length.ShouldBe(exif.Length,
+                "metadata is information: the default keeps it, at the price of one extra header pass");
+            report.MetadataCarried.ShouldBeTrue();
             check.Width.ShouldBe(48);
         }
         finally
@@ -391,9 +392,9 @@ public class StreamingTests
     {
         foreach (var (extension, format) in new[]
                  {
-                     (".png", ImageFormat.Png),
-                     (".jpg", ImageFormat.Jpeg),
-                     (".tif", ImageFormat.Tiff),
+                     (".png", ContainerFormat.Png),
+                     (".jpg", ContainerFormat.Jpeg),
+                     (".tif", ContainerFormat.Tiff),
                  })
         {
             // A high-entropy image, so the compressed file is about a megabyte and a "whole file read twice"
@@ -411,7 +412,10 @@ public class StreamingTests
                 using var counting = new CountingStream(file);
                 using var output = new MemoryStream();
 
-                ImageTranscode.From(counting).Invert().Run(output, ImageFormat.Png);
+                // This test measures the one-pass path. Metadata preservation deliberately adds a full
+                // header pass, so opt out here and keep the assertion about a single read honest.
+                ImageTranscode.From(counting).WithOptions(new TranscodeOptions { PreserveMetadata = false })
+                    .Invert().Run(output, ContainerFormat.Png);
 
                 // One pass, plus the sniff. 1.5× allows for the TIFF reader's own pre-read (measured 1.41×) and
                 // is far below the 2.0–3.4× the full-file probe used to cost.
@@ -535,7 +539,7 @@ public class StreamingTests
         try
         {
             using (var image = TestImages.Gradient(64, 48, WorkingFormat.Rgba8))
-            using (var stamped = image.WithMetadata(new ImageMetadata { Exif = exif }))
+            using (var stamped = image.WithMetadata(new MediaMetadata(exif)))
                 Image.Save(stamped, source);
 
             var plan = new ProcessingPlan().Add(PlanOps.GaussianBlur(1f));
@@ -613,10 +617,10 @@ public class StreamingTests
     public void Transcode_NonSeekableSource_Streams()
     {
         using var image = TestImages.Gradient(40, 26, WorkingFormat.Rgba8);
-        var buffer = new MemoryStream(Image.Encode(image, ImageFormat.Png));
+        var buffer = new MemoryStream(Image.Encode(image, ContainerFormat.Png));
         var output = new MemoryStream();
 
-        var report = ImageTranscode.From(new ForwardOnlyStream(buffer)).Invert().Run(output, ImageFormat.Png);
+        var report = ImageTranscode.From(new ForwardOnlyStream(buffer)).Invert().Run(output, ContainerFormat.Png);
 
         report.Mode.ShouldBe(ProcessMode.Streamed);
         output.Length.ShouldBeGreaterThan(0);

@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Contracts;
 using SimdImaging.Processing.Fusion;
@@ -208,10 +207,10 @@ internal static class PipelineCompiler
         IReadOnlyList<PlanStep> steps, IReadOnlyList<SectionState> states, CompileOptions options, int width,
         int height)
     {
-        var outputRegion = options.Region ?? new PixelRect(0, 0, width, height);
+        var outputRegion = options.Region ?? new ImageRect(0, 0, width, height);
         if (options.Region is null && options.TileRequested && options.TileWidth > 0 && options.TileHeight > 0)
         {
-            outputRegion = new PixelRect(0, 0, Math.Min(options.TileWidth, width),
+            outputRegion = new ImageRect(0, 0, Math.Min(options.TileWidth, width),
                 Math.Min(options.TileHeight, height));
         }
 
@@ -263,7 +262,7 @@ internal static class PipelineCompiler
                 var outputArea = region.Area;
                 var set = geometry.MapRegions?.Invoke(region.BoundingBox, state.InputWidth, state.InputHeight,
                         state.OutputWidth, state.OutputHeight)
-                    ?? SourceRegionSet.Of(new PixelRect(0, 0, state.InputWidth, state.InputHeight));
+                    ?? SourceRegionSet.Of(new ImageRect(0, 0, state.InputWidth, state.InputHeight));
                 set = set.Normalize().Clamp(state.InputWidth, state.InputHeight);
 
                 var ports = new List<PortRegion>();

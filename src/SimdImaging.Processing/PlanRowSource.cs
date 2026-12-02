@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Fusion;
 using SimdImaging.Processing.Internal;
@@ -185,7 +184,7 @@ internal sealed class PlanRowSource : IRowSource, IDisposable
         var missing = windowRows - keep;
         while (missing > 0)
         {
-            var destination = _cache!.View.Slice(new PixelRect(0, keep, _width, missing));
+            var destination = _cache!.View.Slice(new ImageRect(0, keep, _width, missing));
             var read = _source.ReadRows(destination.Span, destination.Stride, missing);
             if (read <= 0)
             {
@@ -202,12 +201,12 @@ internal sealed class PlanRowSource : IRowSource, IDisposable
 
         _cacheRows = keep;
 
-        var sourceWindow = _cache!.View.Slice(new PixelRect(0, 0, _width, windowRows));
-        var finished = _output!.View.Slice(new PixelRect(0, 0, _width, windowRows));
-        var a = _scratchA is null ? default : _scratchA.View.Slice(new PixelRect(0, 0, _width, windowRows));
+        var sourceWindow = _cache!.View.Slice(new ImageRect(0, 0, _width, windowRows));
+        var finished = _output!.View.Slice(new ImageRect(0, 0, _width, windowRows));
+        var a = _scratchA is null ? default : _scratchA.View.Slice(new ImageRect(0, 0, _width, windowRows));
         // A two-step chain has one intermediate, so the second slot is the first view rather than a rented buffer:
         // the alternation writes `window` on step 0 and `output` on step 1, and never reads `next`.
-        var b = _scratchB is null ? a : _scratchB.View.Slice(new PixelRect(0, 0, _width, windowRows));
+        var b = _scratchB is null ? a : _scratchB.View.Slice(new ImageRect(0, 0, _width, windowRows));
 
         // Absolute rows, not a band index: the band height is this class's own choice, so handing over
         // `bandTop / _bandRows` would make the executor re-derive a row it was just given, and any future change to
@@ -215,7 +214,7 @@ internal sealed class PlanRowSource : IRowSource, IDisposable
         FusedExecutor.RunWindow(_width, _height, sourceWindow, finished, winTop, bandTop, bottom, _plan.Steps, 0,
             _plan.Steps.Count, _haloTotal, a, b);
 
-        _band = finished.Slice(new PixelRect(0, bandTop - winTop, _width, bottom - bandTop));
+        _band = finished.Slice(new ImageRect(0, bandTop - winTop, _width, bottom - bandTop));
         _bandRow = 0;
         _bandRowCount = bottom - bandTop;
         _bandTop = bottom;

@@ -104,7 +104,7 @@ public enum PlanWorkspaceKind : byte
 }
 
 /// <summary>One input port's source rectangle in a <see cref="PlanStepExplanation"/>.</summary>
-public readonly record struct PlanSourceRegion(int Port, PixelRect Region);
+public readonly record struct PlanSourceRegion(int Port, ImageRect Region);
 
 /// <summary>One rectangle the compiler counted, and what it represents.</summary>
 public sealed record PlanWorkspaceTerm(PlanWorkspaceKind Kind, long Bytes, string Note);

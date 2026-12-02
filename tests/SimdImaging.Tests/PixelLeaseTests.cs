@@ -1,4 +1,4 @@
-using System.Buffers;
+﻿using System.Buffers;
 
 namespace SimdImaging.Tests;
 
@@ -22,6 +22,44 @@ public class PixelLeaseTests
         w, h, ImageLayout.Packed, PixelFormatDescriptor.Rgba8,
         [new PlaneDescriptor(PlaneRole.Color, PixelFormatDescriptor.Rgba8, w, h)],
         MediaColorInfo.AssumedSrgb);
+
+    /// <summary>8x6 planar 4:2:0 whose three planes are at different offsets with row padding between them.</summary>
+    private static ImageDescriptor Planar420Strided()
+    {
+        var y = PixelFormatDescriptor.YCbCr(8);
+        return new ImageDescriptor(8, 6, ImageLayout.Planar, y,
+            [
+                new PlaneDescriptor(PlaneRole.Luma, y, 8, 6, offset: 0, rowStride: 10),
+                new PlaneDescriptor(PlaneRole.ChromaCb, y, 4, 3, offset: 64, rowStride: 6,
+                    subsamplingX: 2, subsamplingY: 2),
+                new PlaneDescriptor(PlaneRole.ChromaCr, y, 4, 3, offset: 96, rowStride: 6,
+                    subsamplingX: 2, subsamplingY: 2),
+            ], MediaColorInfo.Unknown);
+    }
+
+    [Fact]
+    public void NonCpuMemory_IsRefusedAtTheSurfaceBoundary()
+    {
+        // The only kind that exists is Cpu; anything else is a memory the process cannot address, and a surface
+        // is a CPU view. The refusal lives here so a future hardware-frame path has one place to plug into.
+        using var lease = PixelLease.Borrow((Memory<byte>)new byte[16], kind: (PixelMemoryKind)99);
+        lease.Kind.ShouldBe((PixelMemoryKind)99);
+
+        var descriptor = new ImageDescriptor(
+            2, 2, ImageLayout.Packed, PixelFormatDescriptor.Rgba8,
+            [new PlaneDescriptor(PlaneRole.Color, PixelFormatDescriptor.Rgba8, 2, 2)],
+            MediaColorInfo.AssumedSrgb);
+
+        Should.Throw<NotSupportedException>(() => PixelSurface.Create(descriptor, lease))
+            .Message.ShouldContain("no CPU addressable view");
+    }
+
+    [Fact]
+    public void DefaultKind_IsCpu()
+    {
+        using var lease = PixelLease.Borrow((Memory<byte>)new byte[4]);
+        lease.Kind.ShouldBe(PixelMemoryKind.Cpu);
+    }
 
     [Fact]
     public void BorrowedReadOnly_RefusesWritesAndNeverReleases()
@@ -146,5 +184,144 @@ public class PixelLeaseTests
         Should.Throw<ArgumentOutOfRangeException>(() => _ = surface.Planes[0].Row(2));
         Should.Throw<ArgumentOutOfRangeException>(() => _ = surface.Planes[0].Row(-1));
         surface.Dispose();
+    }
+
+    [Fact]
+    public void NonZeroPlaneOffset_AddressesTheRightBytes()
+    {
+        var memory = new byte[8];
+        memory[4] = 9;
+        memory[5] = 8;
+        memory[6] = 7;
+        memory[7] = 6;
+        var plane = new PlaneDescriptor(PlaneRole.Color, PixelFormatDescriptor.Rgba8, 1, 1, offset: 4);
+        var surface = PixelSurface.Create(
+            new ImageDescriptor(1, 1, ImageLayout.Packed, PixelFormatDescriptor.Rgba8, [plane],
+                MediaColorInfo.AssumedSrgb),
+            PixelLease.Borrow((ReadOnlyMemory<byte>)memory));
+
+        surface.Planes[0].Row(0).ToArray().ShouldBe(new byte[] { 9, 8, 7, 6 });
+        surface.Dispose();
+    }
+
+    [Fact]
+    public void PlaneOffsetPastTheLease_IsRejected()
+    {
+        var plane = new PlaneDescriptor(PlaneRole.Color, PixelFormatDescriptor.Rgba8, 1, 1, offset: 8);
+        Should.Throw<ArgumentException>(() => PixelSurface.Create(
+            new ImageDescriptor(1, 1, ImageLayout.Packed, PixelFormatDescriptor.Rgba8, [plane],
+                MediaColorInfo.AssumedSrgb),
+            PixelLease.Borrow((ReadOnlyMemory<byte>)new byte[8]))).Message.ShouldContain("needs 12 B");
+    }
+
+    [Fact]
+    public async Task DisposeAsync_InvalidatesTheLeaseAndReleasesOnce()
+    {
+        var owner = new TrackingOwner(new byte[16]);
+        var lease = PixelLease.Own(owner);
+
+        await lease.DisposeAsync();
+
+        lease.IsValid.ShouldBeFalse();
+        owner.DisposeCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task Lease_StaysValidAcrossAnAwaitUntilDisposed()
+    {
+        var memory = new byte[16];
+        await using (var lease = PixelLease.Borrow((Memory<byte>)memory))
+        {
+            await Task.Yield();
+            lease.IsValid.ShouldBeTrue();
+            lease.WritableMemory.Span[0] = 3;
+            memory[0].ShouldBe((byte)3);
+        }
+    }
+
+    [Fact]
+    public async Task CancelledAsyncWork_StillReleasesTheLease()
+    {
+        var owner = new TrackingOwner(new byte[16]);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+
+        await Should.ThrowAsync<OperationCanceledException>(async () =>
+        {
+            await using var lease = PixelLease.Own(owner);
+            await Task.Delay(1, cts.Token);
+        });
+
+        owner.DisposeCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task AwaitUsingSurface_DisposesTheLease()
+    {
+        var owner = new TrackingOwner(new byte[64]);
+        await using (var surface = PixelSurface.Create(PackedRgba(4, 4), PixelLease.Own(owner)))
+        {
+            surface.IsValid.ShouldBeTrue();
+            surface.Planes[0].Row(0).Length.ShouldBe(16);
+        }
+
+        owner.DisposeCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public void NonContiguousPlanes_AreAddressedAtTheirOwnOffsetsAndStrides()
+    {
+        // Luma rows are 8 bytes of payload every 10 (2 padding); chroma starts at 64 and 96.
+        var memory = new byte[112];
+        memory[0] = 0x10;
+        memory[10] = 0x11;   // luma row 1, after the padding at 8..9
+        memory[64] = 0xC0;   // Cb origin
+        memory[96] = 0xCA;   // Cr origin
+        memory[58] = 0xFF;   // padding after luma must never be read as a pixel
+
+        var surface = PixelSurface.Create(Planar420Strided(), PixelLease.Borrow((Memory<byte>)memory));
+
+        surface.Planes[0].Row(0)[0].ShouldBe((byte)0x10);
+        surface.Planes[0].Row(1)[0].ShouldBe((byte)0x11);
+        surface.Planes[1].Row(0)[0].ShouldBe((byte)0xC0);
+        surface.Planes[2].Row(0)[0].ShouldBe((byte)0xCA);
+        surface.Planes[0].Row(0).Length.ShouldBe(8);
+        surface.Planes[1].Row(0).Length.ShouldBe(4);
+        surface.Dispose();
+    }
+
+    [Fact]
+    public async Task SharedOwnerPlanes_StayValidAcrossAwaitAndInvalidateTogether()
+    {
+        var owner = new TrackingOwner(new byte[112]);
+        var surface = PixelSurface.Create(Planar420Strided(), PixelLease.Own(owner));
+        var luma = surface.Planes[0];
+        var cb = surface.Planes[1];
+
+        await Task.Yield();
+        luma.IsValid.ShouldBeTrue();
+        cb.IsValid.ShouldBeTrue();
+
+        await surface.DisposeAsync();
+
+        luma.IsValid.ShouldBeFalse();
+        cb.IsValid.ShouldBeFalse();
+        owner.DisposeCount.ShouldBe(1);
+    }
+
+    [Fact]
+    public void RepeatedSurfaceLifecycle_ReleasesEachOwnerExactlyOnce()
+    {
+        // Long-running continuous processing: a surface is created and dropped many times, and every owner
+        // must be released exactly once — a double release or a leak shows up as a wrong count.
+        const int rounds = 2000;
+        for (var i = 0; i < rounds; i++)
+        {
+            var owner = new TrackingOwner(new byte[64]);
+            var surface = PixelSurface.Create(PackedRgba(4, 4), PixelLease.Own(owner));
+            surface.Planes[0].Row(0).Length.ShouldBe(16);
+            surface.Dispose();
+            owner.DisposeCount.ShouldBe(1);
+        }
     }
 }

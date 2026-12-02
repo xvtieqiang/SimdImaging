@@ -132,6 +132,141 @@ public enum MediaFloatSemantics : byte
 }
 
 /// <summary>
+/// HDR static metadata: the mastering display's chromaticities and luminance range (SMPTE ST 2086) and the
+/// content light levels (CTA-861.3). Chromaticity coordinates are in 0..1 and luminance is in cd/m²; zero
+/// light levels mean "not declared", the spelling the standards use.
+/// <para>
+/// It is a reference type so <see cref="MediaColorInfo"/> — a widely copied value — stays pointer-sized, and
+/// it compares by value so a colour description that carries HDR metadata still has value semantics.
+/// </para>
+/// </summary>
+public sealed class HdrMetadata : IEquatable<HdrMetadata>
+{
+    /// <summary>Creates HDR metadata.</summary>
+    /// <exception cref="ArgumentOutOfRangeException">A chromaticity is outside 0..1, a luminance or light level
+    /// is negative, or the minimum luminance exceeds the maximum.</exception>
+    public HdrMetadata(
+        double redX, double redY, double greenX, double greenY, double blueX, double blueY,
+        double whiteX, double whiteY, double minLuminance, double maxLuminance,
+        int maxContentLightLevel = 0, int maxFrameAverageLightLevel = 0)
+    {
+        RequireChromaticity(redX, nameof(redX));
+        RequireChromaticity(redY, nameof(redY));
+        RequireChromaticity(greenX, nameof(greenX));
+        RequireChromaticity(greenY, nameof(greenY));
+        RequireChromaticity(blueX, nameof(blueX));
+        RequireChromaticity(blueY, nameof(blueY));
+        RequireChromaticity(whiteX, nameof(whiteX));
+        RequireChromaticity(whiteY, nameof(whiteY));
+        ArgumentOutOfRangeException.ThrowIfNegative(minLuminance);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxLuminance);
+        if (minLuminance > maxLuminance)
+            throw new ArgumentOutOfRangeException(nameof(minLuminance), minLuminance,
+                "The minimum luminance cannot exceed the maximum.");
+        ArgumentOutOfRangeException.ThrowIfNegative(maxContentLightLevel);
+        ArgumentOutOfRangeException.ThrowIfNegative(maxFrameAverageLightLevel);
+
+        RedX = redX;
+        RedY = redY;
+        GreenX = greenX;
+        GreenY = greenY;
+        BlueX = blueX;
+        BlueY = blueY;
+        WhiteX = whiteX;
+        WhiteY = whiteY;
+        MinLuminance = minLuminance;
+        MaxLuminance = maxLuminance;
+        MaxContentLightLevel = maxContentLightLevel;
+        MaxFrameAverageLightLevel = maxFrameAverageLightLevel;
+    }
+
+    /// <summary>Red primary x.</summary>
+    public double RedX { get; }
+
+    /// <summary>Red primary y.</summary>
+    public double RedY { get; }
+
+    /// <summary>Green primary x.</summary>
+    public double GreenX { get; }
+
+    /// <summary>Green primary y.</summary>
+    public double GreenY { get; }
+
+    /// <summary>Blue primary x.</summary>
+    public double BlueX { get; }
+
+    /// <summary>Blue primary y.</summary>
+    public double BlueY { get; }
+
+    /// <summary>White point x.</summary>
+    public double WhiteX { get; }
+
+    /// <summary>White point y.</summary>
+    public double WhiteY { get; }
+
+    /// <summary>Minimum mastering-display luminance, in cd/m².</summary>
+    public double MinLuminance { get; }
+
+    /// <summary>Maximum mastering-display luminance, in cd/m².</summary>
+    public double MaxLuminance { get; }
+
+    /// <summary>Maximum content light level (MaxCLL), in cd/m²; zero when not declared.</summary>
+    public int MaxContentLightLevel { get; }
+
+    /// <summary>Maximum frame-average light level (MaxFALL), in cd/m²; zero when not declared.</summary>
+    public int MaxFrameAverageLightLevel { get; }
+
+    /// <summary>True when a mastering display is declared (a non-zero luminance range).</summary>
+    public bool HasMasteringDisplay => MaxLuminance > 0;
+
+    /// <summary>True when content light levels are declared.</summary>
+    public bool HasContentLightLevel => MaxContentLightLevel > 0 || MaxFrameAverageLightLevel > 0;
+
+    /// <inheritdoc/>
+    public bool Equals(HdrMetadata? other) =>
+        other is not null
+        && RedX == other.RedX && RedY == other.RedY && GreenX == other.GreenX && GreenY == other.GreenY
+        && BlueX == other.BlueX && BlueY == other.BlueY && WhiteX == other.WhiteX && WhiteY == other.WhiteY
+        && MinLuminance == other.MinLuminance && MaxLuminance == other.MaxLuminance
+        && MaxContentLightLevel == other.MaxContentLightLevel
+        && MaxFrameAverageLightLevel == other.MaxFrameAverageLightLevel;
+
+    /// <inheritdoc/>
+    public override bool Equals(object? obj) => Equals(obj as HdrMetadata);
+
+    /// <inheritdoc/>
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(RedX);
+        hash.Add(RedY);
+        hash.Add(GreenX);
+        hash.Add(GreenY);
+        hash.Add(BlueX);
+        hash.Add(BlueY);
+        hash.Add(WhiteX);
+        hash.Add(WhiteY);
+        hash.Add(MinLuminance);
+        hash.Add(MaxLuminance);
+        hash.Add(MaxContentLightLevel);
+        hash.Add(MaxFrameAverageLightLevel);
+        return hash.ToHashCode();
+    }
+
+    /// <inheritdoc/>
+    public override string ToString() =>
+        HasMasteringDisplay
+            ? $"HDR {MinLuminance:F4}..{MaxLuminance:F0} cd/m², CLL {MaxContentLightLevel}/{MaxFrameAverageLightLevel}"
+            : $"HDR light levels {MaxContentLightLevel}/{MaxFrameAverageLightLevel}";
+
+    private static void RequireChromaticity(double value, string name)
+    {
+        if (!double.IsFinite(value) || value is < 0 or > 1)
+            throw new ArgumentOutOfRangeException(name, value, "A chromaticity coordinate is in 0..1.");
+    }
+}
+
+/// <summary>
 /// The colour semantics of a surface: what the numbers mean, not how they are stored.
 /// <para>
 /// <see cref="ColorSignalling"/> is part of the value on purpose. "Nobody said" and "the caller accepted sRGB"
@@ -150,7 +285,8 @@ public readonly struct MediaColorInfo : IEquatable<MediaColorInfo>
         bool fullRange = true,
         MediaChromaLocation chroma = MediaChromaLocation.Unspecified,
         MediaFloatSemantics floatSemantics = MediaFloatSemantics.NotApplicable,
-        ReadOnlyMemory<byte> icc = default)
+        ReadOnlyMemory<byte> icc = default,
+        HdrMetadata? hdr = null)
     {
         Signalling = signalling;
         Primaries = primaries;
@@ -160,6 +296,7 @@ public readonly struct MediaColorInfo : IEquatable<MediaColorInfo>
         Chroma = chroma;
         FloatSemantics = floatSemantics;
         Icc = icc;
+        Hdr = hdr;
     }
 
     /// <summary>How much of the rest of this value is actually known.</summary>
@@ -186,6 +323,10 @@ public readonly struct MediaColorInfo : IEquatable<MediaColorInfo>
     /// <summary>An embedded ICC profile, when the source carried one. Empty otherwise.</summary>
     public ReadOnlyMemory<byte> Icc { get; }
 
+    /// <summary>HDR static metadata (mastering display and content light levels), or null when the source
+    /// declared none.</summary>
+    public HdrMetadata? Hdr { get; }
+
     /// <summary>True when the source stated its colour semantics.</summary>
     public bool IsSignalled => Signalling == ColorSignalling.Signalled;
 
@@ -194,6 +335,9 @@ public readonly struct MediaColorInfo : IEquatable<MediaColorInfo>
 
     /// <summary>True when an ICC profile travels with the surface.</summary>
     public bool HasIcc => Icc.Length > 0;
+
+    /// <summary>True when HDR static metadata travels with the surface.</summary>
+    public bool HasHdr => Hdr is not null;
 
     /// <summary>Nothing is known. A strict conversion refuses to transform this.</summary>
     public static MediaColorInfo Unknown => new(ColorSignalling.Unknown);
@@ -213,14 +357,27 @@ public readonly struct MediaColorInfo : IEquatable<MediaColorInfo>
     public bool Equals(MediaColorInfo other) =>
         Signalling == other.Signalling && Primaries == other.Primaries && Transfer == other.Transfer
         && Matrix == other.Matrix && FullRange == other.FullRange && Chroma == other.Chroma
-        && FloatSemantics == other.FloatSemantics && Icc.Span.SequenceEqual(other.Icc.Span);
+        && FloatSemantics == other.FloatSemantics && Icc.Span.SequenceEqual(other.Icc.Span)
+        && EqualityComparer<HdrMetadata?>.Default.Equals(Hdr, other.Hdr);
 
     /// <inheritdoc/>
     public override bool Equals(object? obj) => obj is MediaColorInfo other && Equals(other);
 
     /// <inheritdoc/>
-    public override int GetHashCode() =>
-        HashCode.Combine(Signalling, Primaries, Transfer, Matrix, FullRange, Chroma, FloatSemantics, Icc.Length);
+    public override int GetHashCode()
+    {
+        var hash = new HashCode();
+        hash.Add(Signalling);
+        hash.Add(Primaries);
+        hash.Add(Transfer);
+        hash.Add(Matrix);
+        hash.Add(FullRange);
+        hash.Add(Chroma);
+        hash.Add(FloatSemantics);
+        hash.Add(Icc.Length);
+        hash.Add(Hdr);
+        return hash.ToHashCode();
+    }
 
     /// <summary>Value equality.</summary>
     public static bool operator ==(MediaColorInfo left, MediaColorInfo right) => left.Equals(right);
@@ -229,7 +386,11 @@ public readonly struct MediaColorInfo : IEquatable<MediaColorInfo>
     public static bool operator !=(MediaColorInfo left, MediaColorInfo right) => !left.Equals(right);
 
     /// <inheritdoc/>
-    public override string ToString() => Signalling == ColorSignalling.Unknown
-        ? "colour unknown"
-        : $"{Signalling}: {Primaries}/{Transfer}/{Matrix}/{(FullRange ? "full" : "limited")}/{Chroma}";
+    public override string ToString()
+    {
+        if (Signalling == ColorSignalling.Unknown)
+            return "colour unknown";
+        var hdr = HasHdr ? "/HDR" : string.Empty;
+        return $"{Signalling}: {Primaries}/{Transfer}/{Matrix}/{(FullRange ? "full" : "limited")}/{Chroma}{hdr}";
+    }
 }

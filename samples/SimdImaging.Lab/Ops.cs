@@ -1,6 +1,5 @@
 using SimdImaging.Abstractions;
 using SimdImaging.Processing;
-using Sdcb.SimdCodecs.Abstractions;
 using SixLabors.ImageSharp.Processing;
 using OurImage = SimdImaging.Image;
 using TheirImage = SixLabors.ImageSharp.Image;
@@ -403,13 +402,13 @@ internal static class Ops
     private static OurImage ResizeOurs(OurImage image, IReadOnlyDictionary<string, double> p, Resampler resampler) =>
         image.Pipe().Resize(Target(image.Width, p), Target(image.Height, p), resampler).ToImage();
 
-    internal static PixelRect CenterRect(int width, int height, IReadOnlyDictionary<string, double> p) =>
+    internal static ImageRect CenterRect(int width, int height, IReadOnlyDictionary<string, double> p) =>
         CenterRect(width, height, p["percent"]);
 
-    internal static PixelRect CenterRect(int width, int height, double percent)
+    internal static ImageRect CenterRect(int width, int height, double percent)
     {
         var w = Math.Max(1, (int)Math.Round(width * percent / 100));
         var h = Math.Max(1, (int)Math.Round(height * percent / 100));
-        return new PixelRect((width - w) / 2, (height - h) / 2, w, h);
+        return new ImageRect((width - w) / 2, (height - h) / 2, w, h);
     }
 }

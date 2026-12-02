@@ -1,4 +1,3 @@
-using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 
 namespace SimdImaging.Processing.Geometry;
@@ -186,7 +185,7 @@ public static class Canvas
             top++;
 
         if (top == height)
-            return Transforms.Crop(source, new PixelRect(0, 0, 1, 1), pool);
+            return Transforms.Crop(source, new ImageRect(0, 0, 1, 1), pool);
 
         var bottom = height - 1;
         while (bottom > top && !RowDiffers(source, bottom, reference, tolerance, row))
@@ -200,7 +199,7 @@ public static class Canvas
         while (right > left && !ColumnDiffers(source, right, top, bottom, reference, tolerance))
             right--;
 
-        return Transforms.Crop(source, new PixelRect(left, top, right - left + 1, bottom - top + 1), pool);
+        return Transforms.Crop(source, new ImageRect(left, top, right - left + 1, bottom - top + 1), pool);
     }
 
     /// <summary>Rounds the corners by multiplying alpha with an antialiased rounded-rectangle coverage mask.</summary>
@@ -214,7 +213,7 @@ public static class Canvas
 
         var destination = Transforms.Copy(source, pool);
         var builder = new PixelPathBuilder();
-        builder.AddRoundedRectangle(new PixelRect(0, 0, source.Width, source.Height), radius);
+        builder.AddRoundedRectangle(new ImageRect(0, 0, source.Width, source.Height), radius);
         PathOps.Clip(destination.View, builder.Build(), PathFillRule.NonZero);
         return destination;
     }
