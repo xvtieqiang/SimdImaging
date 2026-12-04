@@ -224,15 +224,13 @@ public sealed partial class Image : IDisposable
                 "The surface has been disposed; its lease no longer covers the pixels.");
 
         var descriptor = surface.Descriptor;
-        if (descriptor.Layout != ImageLayout.Packed)
-        {
-            if (descriptor.PrimaryFormat.Model == ColorModel.YCbCr)
-                return CopyYuv(surface, descriptor, frameIndex, policy);
+        if (descriptor.PrimaryFormat.Model == ColorModel.YCbCr)
+            return CopyYuv(surface, descriptor, frameIndex, policy);
 
+        if (descriptor.Layout != ImageLayout.Packed)
             throw new NotSupportedException(
                 $"Only a packed surface with one colour plane can be written; this one is " +
                 $"{descriptor.Layout} with {descriptor.Planes.Count} planes.");
-        }
 
         if (descriptor.Planes.Count != 1)
             throw new NotSupportedException(
@@ -241,14 +239,11 @@ public sealed partial class Image : IDisposable
 
         var plane = descriptor.Planes[0];
         var format = plane.Format;
-        if (format.Sample is not (SampleType.UInt8 or SampleType.UInt16))
+        if (!PackedFormats.CanWrite(format))
             throw new NotSupportedException($"No integer row writer for {format}.");
         if (format.Alpha == AlphaSemantics.Premultiplied)
             throw new NotSupportedException(
                 "A premultiplied destination is refused: the working core is straight alpha.");
-        if (format.Order is not (ComponentOrder.Gray or ComponentOrder.Bgr or ComponentOrder.Rgb
-            or ComponentOrder.Rgba or ComponentOrder.Bgra))
-            throw new NotSupportedException($"No integer row writer for {format.Order}.");
         if (plane.PixelStride != format.BytesPerPixel)
             throw new NotSupportedException(
                 $"A {plane.PixelStride}-byte pixel stride is not writable; components are stored tight.");
@@ -296,6 +291,44 @@ public sealed partial class Image : IDisposable
         var componentBytes = descriptor.PrimaryFormat.BytesPerComponent;
         var bytes = surface.WritableBytes;
         var lumaPlane = descriptor.Planes[0];
+
+        if (descriptor.Layout == ImageLayout.Packed)
+        {
+            // One plane holding 4-sample groups: Y Cb Y Cr (YUY2 / Y210) or Cb Y Cr Y (UYVY). Luma and both
+            // chroma components address that one span, and the layout's component strides put them at the
+            // positions the import reader looks for — so a packed export and a packed import are one rule.
+            if (descriptor.Planes.Count != 1)
+                throw new NotSupportedException(
+                    $"A packed YCbCr surface has one plane; this one has {descriptor.Planes.Count}.");
+
+            var packed = descriptor.PrimaryFormat;
+            if (!PackedFormats.TryGetLayout(packed, out var group) || !group.IsYuv422)
+                throw new NotSupportedException(
+                    $"{packed.Order} is not a packed 4:2:2 group; a Gray order is a semi-planar chroma pair.");
+            if (lumaPlane.PixelStride != packed.BytesPerPixel)
+                throw new NotSupportedException(
+                    $"{lumaPlane.Role} declares a {lumaPlane.PixelStride}-byte pixel group; a packed 4:2:2 group " +
+                    $"is written at its tight {packed.BytesPerPixel}-byte size.");
+
+            var rowSamples = lumaPlane.RowStride / componentBytes;
+            if (rowSamples % 4 != 0)
+                throw new NotSupportedException(
+                    $"A packed 4:2:2 row is a whole number of 4-sample groups; this one is {rowSamples} samples.");
+
+            var packedLayout = new YuvLayout(
+                descriptor.Width, descriptor.Height, lumaPlane.Width, descriptor.Height,
+                chromaSubsamplingX: 2, chromaSubsamplingY: 1, packed.ValidBits,
+                descriptor.Color.Matrix, descriptor.Color.FullRange, descriptor.Color.Chroma,
+                lumaRowStride: rowSamples,
+                chromaRowStride: rowSamples / 4,
+                chromaComponentStride: 4, group.Cb, group.Cr,
+                lumaComponentStride: 2, lumaOffset: group.Luma);
+
+            var packedSpan = bytes[(int)lumaPlane.Offset..];
+            return YuvConversion.FromRgba(
+                _frames[frameIndex].Pixels.View, packedLayout, packedSpan, packedSpan, packedSpan, policy);
+        }
+
         var chromaPlane = descriptor.Planes[1];
 
         if (descriptor.Layout == ImageLayout.Planar)

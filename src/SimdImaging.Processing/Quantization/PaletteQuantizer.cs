@@ -17,7 +17,7 @@ public static class PaletteQuantizer
     /// <summary>Builds a palette of at most <paramref name="maxColors"/> colours.</summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxColors"/> is outside 2..256.</exception>
     /// <summary>Builds a palette with the caller's chosen algorithm; the one place the switch lives.</summary>
-    internal static ColorPalette BuildWith(PixelView source, int maxColors, Quantizer quantizer) => quantizer switch
+    internal static ColorPalette BuildWith(ReadOnlyPixelView source, int maxColors, Quantizer quantizer) => quantizer switch
     {
         Quantizer.MedianCut => Build(source, maxColors),
         Quantizer.Wu => WuQuantizer.Build(source, maxColors),
@@ -25,7 +25,7 @@ public static class PaletteQuantizer
         _ => throw new ArgumentOutOfRangeException(nameof(quantizer), quantizer, "Unknown quantizer."),
     };
 
-    public static ColorPalette Build(PixelView source, int maxColors)
+    public static ColorPalette Build(ReadOnlyPixelView source, int maxColors)
     {
         if (maxColors is < 2 or > 256)
             throw new ArgumentOutOfRangeException(nameof(maxColors), maxColors, "A palette holds 2..256 colours.");
@@ -104,7 +104,7 @@ public static class PaletteQuantizer
     }
 
     /// <summary>Maps every pixel to its nearest palette colour (squared sRGB distance), keeping alpha.</summary>
-    public static WorkingBuffer Apply(PixelView source, ColorPalette palette, IPixelPool? pool = null)
+    public static WorkingBuffer Apply(ReadOnlyPixelView source, ColorPalette palette, IPixelPool? pool = null)
     {
         ArgumentNullException.ThrowIfNull(palette);
 
@@ -237,7 +237,7 @@ public static class PaletteQuantizer
     /// <param name="pool">Where the destination is rented.</param>
     /// <exception cref="NotSupportedException">An ordered (Bayer) kernel: it assumes a uniform step, which an
     /// arbitrary palette does not have.</exception>
-    public static WorkingBuffer Dither(PixelView source, ColorPalette palette,
+    public static WorkingBuffer Dither(ReadOnlyPixelView source, ColorPalette palette,
         DitherKernel kernel = DitherKernel.FloydSteinberg, float maxError = 16f / 255f, IPixelPool? pool = null)
     {
         ArgumentNullException.ThrowIfNull(palette);

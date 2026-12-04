@@ -23,7 +23,7 @@ public static class OctreeQuantizer
 
     /// <summary>Builds a palette of at most <paramref name="maxColors"/> colours.</summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxColors"/> is outside 2..256.</exception>
-    public static ColorPalette Build(PixelView source, int maxColors)
+    public static ColorPalette Build(ReadOnlyPixelView source, int maxColors)
     {
         if (maxColors is < 2 or > 256)
             throw new ArgumentOutOfRangeException(nameof(maxColors), maxColors, "A palette holds 2..256 colours.");
@@ -78,7 +78,7 @@ public static class OctreeQuantizer
                 _reducible[level] = new List<Node>();
         }
 
-        public void Insert(PixelView source)
+        public void Insert(ReadOnlyPixelView source)
         {
             if (source.Format == WorkingFormat.Rgba8)
             {

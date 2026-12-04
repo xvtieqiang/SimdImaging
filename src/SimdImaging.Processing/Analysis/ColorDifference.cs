@@ -93,7 +93,7 @@ public static class ColorDifference
     /// compared in Lab under D65.
     /// </summary>
     /// <exception cref="ArgumentException">The images differ in size.</exception>
-    public static (double Mean, double Max) DeltaE2000(PixelView a, PixelView b)
+    public static (double Mean, double Max) DeltaE2000(ReadOnlyPixelView a, ReadOnlyPixelView b)
     {
         if (a.Width != b.Width || a.Height != b.Height)
             throw new ArgumentException($"The images differ in size: {a.Width}x{a.Height} against {b.Width}x{b.Height}.");

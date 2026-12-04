@@ -102,6 +102,29 @@ using (var decoded = Image.Load(jpeg))
         Console.WriteLine($"export.yuv.roundtrip sha={Hash(roundTripped.WritablePixels)}");
     }
 
+    // Packed 4:2:2 under ILC: one plane of Y Cb Y Cr groups, written through the same layout the reader uses and
+    // then read back. The luma write is strided (every other sample of the group), so a trimmed path that lost
+    // the component stride would still produce plausible bytes — the hash and the round trip are what notice.
+    // The round trip equals the 4:2:0 one because this test image is vertically constant (the pattern steps by 37
+    // and a row is 256 bytes, so 37 × 256 ≡ 0 mod 256): chroma averaged over 2×2 and over 2×1 are the same picture
+    // here. The group hash above is the one that pins the packed layout.
+    {
+        var yuy2 = PixelFormatDescriptor.Yuv422(ComponentOrder.Yuyv, 8);
+        var groupBytes = new byte[Width * Height * 2];
+        using var groupSurface = PixelSurface.Create(
+            new ImageDescriptor(Width, Height, ImageLayout.Packed, yuy2,
+                [new PlaneDescriptor(PlaneRole.Color, yuy2, Width / 2, Height, subsamplingX: 2)],
+                new MediaColorInfo(ColorSignalling.Signalled, MediaColorPrimaries.Bt709,
+                    SampleTransferCurve.Srgb, MediaMatrixCoefficients.Bt709, fullRange: false)),
+            PixelLease.Borrow((Memory<byte>)groupBytes));
+
+        imported.CopyTo(groupSurface, ConversionPolicy.AllowChromaResample);
+        using var back = Image.FromSurface(groupSurface,
+            new SurfaceImportOptions { Conversion = ConversionPolicy.AllowChromaResample });
+        Console.WriteLine($"export.yuy2 sha={Hash(groupBytes)}");
+        Console.WriteLine($"export.yuy2.roundtrip sha={Hash(back.WritablePixels)}");
+    }
+
     // Batch and frame orchestration under ILC: both compile one plan and reuse it, so their hashes prove the
     // shared-plan path trims to the same bytes as the single-image path. The batch output must equal the
     // single-image pipeline byte for byte; the frame run must equal it too, with timing preserved.
@@ -670,7 +693,7 @@ using (var wu = image.Pipe().Quantize(8, Quantizer.Wu).ToImage())
     Console.WriteLine($"quantize.wu sha={Hash(wu.WritablePixels)}");
 
 using (var opened = image.Pipe().Open3x3().ToImage())
-    Console.WriteLine($"morph sha={Hash(opened.WritablePixels)}");
+    Console.WriteLine($"morph.open.plan sha={Hash(opened.WritablePixels)}");
 
 using (var bilateral = image.Pipe().GaussianBlur(2f).Bilateral(2, 0f, 0.2f).ToImage())
     Console.WriteLine($"bilateral sha={Hash(bilateral.WritablePixels)}");

@@ -50,6 +50,7 @@ dotnet run -c Release --project benchmarks/SimdImaging.Benchmarks -- [轮次]
 | `chainab <宽x高>` | 同一条点链的三条路径（融合 / 不融合 / 直调） |
 | `cores <宽x高>` | 各算子的有效核数（`gates.sh --cores` 用） |
 | `video` | 真实解码视频的帧流水：每个片段的 ms/帧、帧/秒、工作区峰值（`SIMDIMAGING_VIDEO_CORPUS`，默认 `tests/Fixtures/.cache/video`；每轮至少 150 ms 连续工作） |
+| `boundary <宽x高>` | 打包表面边界的吞吐：`Image.FromSurface` 导入 / `Image.CopyTo` 导出，7 种 `表面格式 → 工作格式`，与同尺寸 `memcpy` 并排（每轮至少 150 ms 连续工作） |
 | `realworld` | 真实照片跑全部算子（`SIMDIMAGING_DUMP_DIR` 可导出对比图） |
 | `disposecheck` | 忘记 `using` 的代价 |
 | `nlm-ablate` | NLM 内层消融 |

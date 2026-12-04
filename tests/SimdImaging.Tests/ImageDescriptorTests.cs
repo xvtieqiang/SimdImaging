@@ -35,11 +35,34 @@ public class ImageDescriptorTests
             ], MediaColorInfo.AssumedSrgb));
 
     [Fact]
-    public void PackedYCbCr_IsRejected() =>
+    public void PackedYCbCr_ThatIsNotA422Group_IsRejected() =>
+        // A Gray order is one luma sample per pixel; a packed YCbCr surface is a 4:2:2 group or nothing, so
+        // this shape belongs to a semi-planar surface instead.
         Should.Throw<ArgumentException>(() => new ImageDescriptor(8, 6, ImageLayout.Packed,
             PixelFormatDescriptor.YCbCr(8),
             [Full(PlaneRole.Color, PixelFormatDescriptor.YCbCr(8), 8, 6)], MediaColorInfo.Unknown))
-            .Message.ShouldContain("never packed");
+            .Message.ShouldContain("4:2:2");
+
+    [Fact]
+    public void Packed422_IsOnePlaneCountedInGroups()
+    {
+        var yuy2 = PixelFormatDescriptor.Yuv422(ComponentOrder.Yuyv, 8);
+        var descriptor = new ImageDescriptor(8, 6, ImageLayout.Packed, yuy2,
+            [Chroma(PlaneRole.Color, yuy2, 4, 6, 2, 1)], MediaColorInfo.Unknown);
+
+        descriptor.Planes.Count.ShouldBe(1);
+        descriptor.IsSubsampled.ShouldBeTrue();
+        descriptor.ChromaSubsampling.ShouldBe((2, 1));
+    }
+
+    [Fact]
+    public void Packed422_WithAnOddWidth_IsRejected()
+    {
+        var yuy2 = PixelFormatDescriptor.Yuv422(ComponentOrder.Yuyv, 8);
+        Should.Throw<ArgumentException>(() => new ImageDescriptor(7, 6, ImageLayout.Packed, yuy2,
+            [Chroma(PlaneRole.Color, yuy2, 3, 6, 2, 1)], MediaColorInfo.Unknown))
+            .Message.ShouldContain("even");
+    }
 
     [Fact]
     public void Planar420_IsThreePlanesWithHalvedChroma()

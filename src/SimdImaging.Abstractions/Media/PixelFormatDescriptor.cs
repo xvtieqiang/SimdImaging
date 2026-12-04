@@ -9,7 +9,7 @@ public enum ColorModel : byte
     /// <summary>Red, green and blue, possibly with alpha.</summary>
     Rgb = 1,
 
-    /// <summary>Luma plus chroma difference. Never packed: it always arrives as one or more planes.</summary>
+    /// <summary>Luma plus chroma difference: planar, semi-planar, or a packed 4:2:2 group.</summary>
     YCbCr = 2,
 }
 
@@ -39,6 +39,15 @@ public enum ComponentOrder : byte
 
     /// <summary>Interleaved chroma pair, Cr then Cb: the chroma plane of NV21.</summary>
     CrCb = 7,
+
+    /// <summary>
+    /// One packed 4:2:2 group per two pixels, luma first: Y Cb Y Cr, the layout of YUY2 and — in 16-bit
+    /// containers with ten valid bits — Y210.
+    /// </summary>
+    Yuyv = 8,
+
+    /// <summary>One packed 4:2:2 group per two pixels, chroma first: Cb Y Cr Y, the layout of UYVY.</summary>
+    Uyvy = 9,
 }
 
 /// <summary>The numeric type of one component sample.</summary>
@@ -149,13 +158,14 @@ public readonly struct PixelFormatDescriptor : IEquatable<PixelFormatDescriptor>
     /// <summary>Bytes one component occupies: 1, 2 or 4.</summary>
     public int BytesPerComponent => ContainerBits / 8;
 
-    /// <summary>Components per pixel in this layout: 1 to 4.</summary>
+    /// <summary>Components per pixel group in this layout: 1 to 4. A packed 4:2:2 group is four samples
+    /// covering two pixels, so this is four and <see cref="BytesPerPixel"/> is the group's size.</summary>
     public int Components => Order switch
     {
         ComponentOrder.Gray => 1,
         ComponentOrder.GrayAlpha or ComponentOrder.CbCr or ComponentOrder.CrCb => 2,
         ComponentOrder.Rgb or ComponentOrder.Bgr => 3,
-        ComponentOrder.Rgba or ComponentOrder.Bgra => 4,
+        ComponentOrder.Rgba or ComponentOrder.Bgra or ComponentOrder.Yuyv or ComponentOrder.Uyvy => 4,
         _ => 0,
     };
 
@@ -197,6 +207,27 @@ public readonly struct PixelFormatDescriptor : IEquatable<PixelFormatDescriptor>
     };
 
     /// <summary>
+    /// A packed 4:2:2 group of <paramref name="validBits"/>: YUY2 when <paramref name="order"/> is
+    /// <see cref="ComponentOrder.Yuyv"/> (8-bit) and Y210 when it is the same order in 16-bit containers with ten
+    /// valid bits; UYVY when the order is <see cref="ComponentOrder.Uyvy"/>.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">The order is not a packed 4:2:2 order, or the depth is not
+    /// 8, 10, 12 or 16.</exception>
+    public static PixelFormatDescriptor Yuv422(ComponentOrder order, int validBits)
+    {
+        if (order is not (ComponentOrder.Yuyv or ComponentOrder.Uyvy))
+            throw new ArgumentOutOfRangeException(nameof(order), order, "Not a packed 4:2:2 component order.");
+        return validBits switch
+        {
+            8 => new(ColorModel.YCbCr, order, SampleType.UInt8, 8, 8),
+            10 or 12 => new(ColorModel.YCbCr, order, SampleType.UInt16, 16, validBits),
+            16 => new(ColorModel.YCbCr, order, SampleType.UInt16, 16, 16),
+            _ => throw new ArgumentOutOfRangeException(nameof(validBits), validBits,
+                "A video component is 8, 10, 12 or 16 bits."),
+        };
+    }
+
+    /// <summary>
     /// Rejects layouts that cannot be read unambiguously: a sample type that disagrees with its container, a
     /// valid width outside the container, a non-canonical alignment, a component order that contradicts the
     /// colour model, or alpha declared on a layout that has no alpha channel.
@@ -236,7 +267,8 @@ public readonly struct PixelFormatDescriptor : IEquatable<PixelFormatDescriptor>
             ColorModel.Gray => Order is ComponentOrder.Gray or ComponentOrder.GrayAlpha,
             ColorModel.Rgb => Order is ComponentOrder.Rgb or ComponentOrder.Bgr
                 or ComponentOrder.Rgba or ComponentOrder.Bgra,
-            ColorModel.YCbCr => Order is ComponentOrder.Gray or ComponentOrder.CbCr or ComponentOrder.CrCb,
+            ColorModel.YCbCr => Order is ComponentOrder.Gray or ComponentOrder.CbCr or ComponentOrder.CrCb
+                or ComponentOrder.Yuyv or ComponentOrder.Uyvy,
             _ => throw new ArgumentException($"Unknown colour model {Model}.", nameof(Model)),
         };
         if (!orderMatchesModel)

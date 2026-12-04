@@ -25,20 +25,7 @@ public readonly struct PixelView
     /// <exception cref="ArgumentException">The view does not fit in <paramref name="memory"/>.</exception>
     public PixelView(Memory<byte> memory, int offset, int width, int height, int stride, WorkingFormat format)
     {
-        if (width <= 0)
-            throw new ArgumentOutOfRangeException(nameof(width), width, "Width must be positive.");
-        if (height <= 0)
-            throw new ArgumentOutOfRangeException(nameof(height), height, "Height must be positive.");
-        if (offset < 0)
-            throw new ArgumentOutOfRangeException(nameof(offset), offset, "Offset must not be negative.");
-
-        var itemSize = format.BytesPerPixel();
-        var rowBytes = checked(width * itemSize);
-        if (stride < rowBytes)
-            throw new ArgumentOutOfRangeException(nameof(stride), stride, $"Stride must be at least {rowBytes} bytes for {width} pixels of {format}.");
-        if ((long)offset + (long)stride * height > memory.Length)
-            throw new ArgumentException($"A {width}x{height} {format} view at offset {offset} with stride {stride} does not fit in {memory.Length} bytes.", nameof(memory));
-
+        PixelGeometry.Validate(memory.Length, offset, width, height, stride, format, nameof(memory));
         _memory = memory;
         _offset = offset;
         Width = width;
@@ -86,4 +73,16 @@ public readonly struct PixelView
         return new PixelView(_memory, _offset + rect.Y * Stride + rect.X * Format.BytesPerPixel(),
             rect.Width, rect.Height, Stride, Format);
     }
+
+    /// <summary>
+    /// Widens this view to <see cref="ReadOnlyPixelView"/>: the same bytes under a type that cannot write them.
+    /// This is the only conversion between the two — a read-only view never narrows back, because a borrowed
+    /// lease that was not granted write access has no writable memory to hand out.
+    /// </summary>
+    /// <param name="view">The view to widen.</param>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="view"/> is an uninitialised
+    /// <c>default</c>, which has no geometry to validate. A default view was never usable — it has no pixels —
+    /// so the conversion refuses it instead of producing an empty one.</exception>
+    public static implicit operator ReadOnlyPixelView(PixelView view) =>
+        new(view._memory, view._offset, view.Width, view.Height, view.Stride, view.Format);
 }

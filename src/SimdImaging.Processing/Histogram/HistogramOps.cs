@@ -14,7 +14,7 @@ public static class HistogramOps
     /// <param name="channel">0 = R, 1 = G, 2 = B, 3 = A.</param>
     /// <param name="bins">Bucket count; values are mapped from [0,1] onto 0..bins-1.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="channel"/> is not 0..3, or <paramref name="bins"/> is not positive.</exception>
-    public static int[] Histogram(PixelView source, int channel, int bins = 256)
+    public static int[] Histogram(ReadOnlyPixelView source, int channel, int bins = 256)
     {
         if ((uint)channel > 3)
             throw new ArgumentOutOfRangeException(nameof(channel), channel, "Channel must be 0..3.");
@@ -47,7 +47,7 @@ public static class HistogramOps
     }
 
     /// <summary>Minimum and maximum of each colour channel, in one pass.</summary>
-    public static (ChannelRange R, ChannelRange G, ChannelRange B) MinMax(PixelView source)
+    public static (ChannelRange R, ChannelRange G, ChannelRange B) MinMax(ReadOnlyPixelView source)
     {
         Span<float> minimum = [1f, 1f, 1f];
         Span<float> maximum = [0f, 0f, 0f];
@@ -76,7 +76,7 @@ public static class HistogramOps
     /// 256 levels regardless of the working format, so the number is comparable between depths.
     /// </summary>
     public static (ChannelStatistics R, ChannelStatistics G, ChannelStatistics B, ChannelStatistics A) Statistics(
-        PixelView source)
+        ReadOnlyPixelView source)
     {
         // Arrays, not spans: the local function below reads them, and a ref struct cannot be captured.
         var minimum = new[] { 1f, 1f, 1f, 1f };
@@ -141,7 +141,7 @@ public static class HistogramOps
     /// Equalizes each colour channel through its cumulative distribution (alpha untouched). A channel with a
     /// single occupied level is left as it is — scaling it would turn a flat grey image black.
     /// </summary>
-    public static WorkingBuffer Equalize(PixelView source, IPixelPool? pool = null)
+    public static WorkingBuffer Equalize(ReadOnlyPixelView source, IPixelPool? pool = null)
     {
         var total = (long)source.Width * source.Height;
         var luts = new byte[3][];
@@ -212,7 +212,7 @@ public static class HistogramOps
     /// Three 256-bin histograms in one pass over an Rgba8 image. Per-worker integer counts are merged, so the
     /// result is identical to three sequential passes — just once over the data instead of three times.
     /// </summary>
-    private static int[][] HistogramRgba8(PixelView source) => CountRgba8Rows(source, source.Height);
+    private static int[][] HistogramRgba8(ReadOnlyPixelView source) => CountRgba8Rows(source, source.Height);
 
     /// <summary>
     /// Counts the three colour channels of a byte-domain Rgba8 view in one pass. Rows are independent, so each
@@ -220,7 +220,7 @@ public static class HistogramOps
     /// the result is identical to one sequential pass. <paramref name="rows"/> may be smaller than the view's
     /// height when the view is a band just read from a forward-only row source.
     /// </summary>
-    private static int[][] CountRgba8Rows(PixelView view, int rows, int degree = 0,
+    private static int[][] CountRgba8Rows(ReadOnlyPixelView view, int rows, int degree = 0,
         CancellationToken cancellation = default)
     {
         var partials = new System.Collections.Concurrent.ConcurrentBag<int[]>();

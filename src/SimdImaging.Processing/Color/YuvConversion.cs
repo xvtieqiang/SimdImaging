@@ -47,7 +47,7 @@ public readonly struct YuvLayout
     /// <param name="chromaRowStride">Rows between chroma rows, counted in component pairs: for a semi-planar
     /// plane this is pairs, for a planar one it is samples.</param>
     /// <param name="chromaComponentStride">Distance between consecutive samples of the same chroma component:
-    /// 1 for planar, 2 for an interleaved CbCr / CrCb pair.</param>
+    /// 1 for planar, 2 for an interleaved CbCr / CrCb pair, 4 for a packed 4:2:2 group (Y Cb Y Cr).</param>
     /// <param name="cbOffset">Index of Cb inside the first pair.</param>
     /// <param name="crOffset">Index of Cr inside the first pair.</param>
     /// <exception cref="ArgumentOutOfRangeException">A stride or offset is out of range.</exception>
@@ -57,22 +57,48 @@ public readonly struct YuvLayout
         MediaMatrixCoefficients matrix, bool fullRange, MediaChromaLocation chroma,
         int lumaRowStride, int chromaRowStride,
         int chromaComponentStride, int cbOffset, int crOffset)
+        : this(width, height, chromaWidth, chromaHeight, chromaSubsamplingX, chromaSubsamplingY, bitDepth,
+            matrix, fullRange, chroma, lumaRowStride, chromaRowStride, chromaComponentStride, cbOffset, crOffset,
+            lumaComponentStride: 1, lumaOffset: 0)
+    {
+    }
+
+    /// <summary>Creates a layout whose luma samples are interleaved with the chroma groups.</summary>
+    /// <param name="lumaComponentStride">Distance between consecutive luma samples of one row: 1 when luma has
+    /// its own plane, 2 for a packed 4:2:2 group.</param>
+    /// <param name="lumaOffset">Index of the row's first luma sample: 0 for YUY2, 1 for UYVY.</param>
+    /// <exception cref="ArgumentOutOfRangeException">A stride or offset is out of range.</exception>
+    public YuvLayout(
+        int width, int height, int chromaWidth, int chromaHeight,
+        int chromaSubsamplingX, int chromaSubsamplingY, int bitDepth,
+        MediaMatrixCoefficients matrix, bool fullRange, MediaChromaLocation chroma,
+        int lumaRowStride, int chromaRowStride,
+        int chromaComponentStride, int cbOffset, int crOffset,
+        int lumaComponentStride, int lumaOffset)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(lumaRowStride);
         ArgumentOutOfRangeException.ThrowIfNegative(chromaRowStride);
-        if (chromaComponentStride is not (1 or 2))
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(lumaComponentStride);
+        ArgumentOutOfRangeException.ThrowIfNegative(lumaOffset);
+        if (chromaComponentStride is not (1 or 2 or 4))
             throw new ArgumentOutOfRangeException(nameof(chromaComponentStride), chromaComponentStride,
-                "Chroma components are either in separate planes (1) or interleaved as a pair (2).");
+                "Chroma components are in separate planes (1), interleaved as a pair (2), or one pair per " +
+                "packed 4:2:2 group (4).");
         if (cbOffset < 0 || cbOffset >= chromaComponentStride
             || crOffset < 0 || crOffset >= chromaComponentStride)
             throw new ArgumentOutOfRangeException(nameof(cbOffset),
                 $"An offset must lie inside one chroma pair of {chromaComponentStride} samples.");
-        if (chromaComponentStride == 2 && cbOffset == crOffset)
+        if (chromaComponentStride > 1 && cbOffset == crOffset)
             throw new ArgumentOutOfRangeException(nameof(crOffset),
                 "In an interleaved chroma pair Cb and Cr must occupy different positions.");
         if (lumaRowStride != 0 && lumaRowStride < width)
             throw new ArgumentOutOfRangeException(nameof(lumaRowStride), lumaRowStride,
                 $"A luma row is {width} samples wide; a smaller stride would overlap rows.");
+        var effectiveLumaStride = lumaRowStride == 0 ? width : lumaRowStride;
+        if ((long)lumaOffset + (long)(width - 1) * lumaComponentStride >= effectiveLumaStride)
+            throw new ArgumentOutOfRangeException(nameof(lumaComponentStride), lumaComponentStride,
+                $"The last luma sample of a {width}-sample row at offset {lumaOffset} does not fit a " +
+                $"{effectiveLumaStride}-sample row stride.");
         if (chromaRowStride != 0 && chromaRowStride < chromaWidth)
             throw new ArgumentOutOfRangeException(nameof(chromaRowStride), chromaRowStride,
                 $"A chroma row is {chromaWidth} samples wide; a smaller stride would overlap rows.");
@@ -92,6 +118,8 @@ public readonly struct YuvLayout
         ChromaComponentStride = chromaComponentStride;
         CbOffset = cbOffset;
         CrOffset = crOffset;
+        LumaComponentStride = lumaComponentStride;
+        LumaOffset = lumaOffset;
     }
 
     /// <summary>Luma width.</summary>
@@ -131,13 +159,14 @@ public readonly struct YuvLayout
     public int ChromaRowStride { get; }
 
     /// <summary>Samples a luma plane needs: the last row's payload included, trailing padding excluded.</summary>
-    public long RequiredLumaSamples => (long)LumaRowStride * (Height - 1) + Width;
+    public long RequiredLumaSamples =>
+        (long)LumaRowStride * (Height - 1) + (long)(Width - 1) * LumaComponentStride + LumaOffset + 1;
 
     /// <summary>Samples a chroma plane needs, by the same rule as <see cref="RequiredLumaSamples"/>.</summary>
     public long RequiredChromaSamples => (long)ChromaRowStride * (ChromaHeight - 1) + ChromaWidth;
 
     /// <summary>Distance in samples between two samples of the same chroma component: 1 for planar, 2 for a
-    /// semi-planar interleaved pair.</summary>
+    /// semi-planar interleaved pair, 4 for a packed 4:2:2 group.</summary>
     public int ChromaComponentStride { get; }
 
     /// <summary>Position of Cb inside the first chroma pair; zero for a planar layout.</summary>
@@ -145,6 +174,13 @@ public readonly struct YuvLayout
 
     /// <summary>Position of Cr inside the first chroma pair; zero for a planar layout.</summary>
     public int CrOffset { get; }
+
+    /// <summary>Distance in samples between consecutive luma samples of one row: 1 when luma has its own plane,
+    /// 2 when it shares a packed 4:2:2 group with the chroma pair.</summary>
+    public int LumaComponentStride { get; }
+
+    /// <summary>Position of the row's first luma sample: 0 for YUY2, 1 for UYVY, 0 when luma has its own plane.</summary>
+    public int LumaOffset { get; }
 
     private long ChromaSpanSamples(int offset) =>
         (long)ChromaRowStride * (ChromaHeight - 1) * ChromaComponentStride
@@ -383,8 +419,14 @@ public static class YuvConversion
             var x = 0;
             for (; x + 4 <= layout.Width; x += 4)
             {
+                var lumaIndex = lumaRow + x * layout.LumaComponentStride + layout.LumaOffset;
+                // A strided luma read takes eight consecutive samples to fill four lanes, so the last group of
+                // a packed row can reach one sample past the plane. The scalar tail reads it instead.
+                if (layout.LumaComponentStride != 1 && lumaIndex + 8 > y.Length)
+                    break;
+
                 var luma = Vector256.Divide(
-                    Vector256.Subtract(Load4(y, lumaRow + x), vLumaOffset), vLumaScale);
+                    Vector256.Subtract(Load4(y, lumaIndex, layout.LumaComponentStride), vLumaOffset), vLumaScale);
                 var u = Vector256.Divide(
                     Vector256.Subtract(LoadChroma(cb, chromaRow, x, sx, stride, layout.CbOffset), vChromaCenter),
                     vChromaScale);
@@ -440,7 +482,8 @@ public static class YuvConversion
         int lumaRow, int chromaRow, int x, in YuvLayout layout, double kr, double kb,
         in RangeMap tone, Span<byte> destinationRow)
     {
-        var luma = (y[lumaRow + x] - tone.LumaOffset) / tone.LumaScale;
+        var luma = (y[lumaRow + x * layout.LumaComponentStride + layout.LumaOffset] - tone.LumaOffset)
+            / tone.LumaScale;
         var chromaIndex = chromaRow
             + x / layout.ChromaSubsamplingX * layout.ChromaComponentStride;
         var u = (cb[chromaIndex + layout.CbOffset] - tone.ChromaCenter) / tone.ChromaScale;
@@ -469,9 +512,26 @@ public static class YuvConversion
 
     /// <summary>Four consecutive luma samples as doubles. The two widening steps are exact: a 16-bit integer
     /// becomes a double without a rounding step, so the vector and scalar paths start from the same value.</summary>
-    private static Vector256<double> Load4(ReadOnlySpan<ushort> plane, int index)
+    private static Vector256<double> Load4(ReadOnlySpan<ushort> plane, int index) =>
+        ToDoubles(Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(plane), (nuint)index));
+
+    /// <summary>
+    /// Four luma samples <paramref name="stride"/> apart. A stride of two is the packed 4:2:2 case: eight
+    /// consecutive samples hold the four lanes, so the gather is a lane selection — no arithmetic moves.
+    /// </summary>
+    private static Vector256<double> Load4(ReadOnlySpan<ushort> plane, int index, int stride)
     {
-        var samples = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(plane), (nuint)index);
+        if (stride == 1)
+            return Load4(plane, index);
+
+        var eight = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(plane), (nuint)index);
+        var lanes = Vector128.Shuffle(eight, Vector128.Create((ushort)0, 2, 4, 6, 0, 0, 0, 0));
+        return ToDoubles(lanes);
+    }
+
+    /// <summary>The low four 16-bit samples as four doubles, widened twice so no rounding step is introduced.</summary>
+    private static Vector256<double> ToDoubles(Vector128<ushort> samples)
+    {
         var (low, high) = Vector128.Widen(Vector128.WidenLower(samples));
         return Vector256.ConvertToDouble(Vector256.Create(low, high).AsInt64());
     }
@@ -603,16 +663,17 @@ public static class YuvConversion
         var sx = layout.ChromaSubsamplingX;
         var sy = layout.ChromaSubsamplingY;
 
-        // Luma first: every pixel gets one sample, no averaging.
+        // Luma first: every pixel gets one sample, no averaging. The component stride and offset are the same
+        // two numbers the read path uses, so a packed 4:2:2 group is written where the reader will look for it.
         for (var row = 0; row < layout.Height; row++)
         {
             var sourceRow = source.Row(row);
-            var lumaRow = row * layout.LumaRowStride;
+            var lumaRow = row * layout.LumaRowStride + layout.LumaOffset;
             for (var x = 0; x < layout.Width; x++)
             {
                 var (r, g, b) = ReadPixel(sourceRow, x, pixelBytes, maxIn);
                 var value = kr * r + kg * g + kb * b;
-                WriteSample(y, (lumaRow + x) * sampleBytes,
+                WriteSample(y, (lumaRow + x * layout.LumaComponentStride) * sampleBytes,
                     value * lumaScale + lumaOffset, maxValue, sampleBytes);
             }
         }

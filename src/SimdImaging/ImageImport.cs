@@ -347,6 +347,9 @@ public static class ImageImporter
         if (descriptor.Layout == ImageLayout.Planar && descriptor.PrimaryFormat.Model == ColorModel.YCbCr)
             return ConvertPlanarYuv(surface, descriptor, format, pool, policy, out report);
 
+        if (descriptor.Layout == ImageLayout.Packed && descriptor.PrimaryFormat.Model == ColorModel.YCbCr)
+            return ConvertPackedYuv(surface, descriptor, format, pool, policy, out report);
+
         if (descriptor.Layout != ImageLayout.Packed)
             throw new NotSupportedException(
                 $"A {descriptor.Layout} {descriptor.PrimaryFormat.Model} surface has no conversion here.");
@@ -463,6 +466,94 @@ public static class ImageImporter
             {
                 // Both views address the same interleaved plane; the layout's offsets pick the component.
                 report = YuvConversion.ToRgba(y, chroma, chroma, layout, buffer.View, policy);
+                return buffer;
+            }
+            catch
+            {
+                buffer.Dispose();
+                throw;
+            }
+        }
+        finally
+        {
+            scratch?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Converts a packed 4:2:2 group — YUY2, UYVY, Y210 — reading luma and chroma from the one plane at their own
+    /// offsets. Nothing is de-interleaved into a scratch first: the conversion already addresses every sample
+    /// through the layout, so a packed group is a layout, not a second path.
+    /// </summary>
+    private static WorkingBuffer ConvertPackedYuv(
+        PixelSurface surface, ImageDescriptor descriptor, WorkingFormat format, IPixelPool? pool,
+        ConversionPolicy policy, out ConversionReport report)
+    {
+        var plane = descriptor.Planes[0];
+        var packedFormat = plane.Format;
+        if (!PackedFormats.TryGetLayout(packedFormat, out var group) || !group.IsYuv422)
+            throw new NotSupportedException($"{packedFormat.Order} is not a packed 4:2:2 layout.");
+        if (plane.SubsamplingX != 2 || plane.SubsamplingY != 1)
+            throw new NotSupportedException(
+                $"A packed 4:2:2 surface covers two pixels per group; this plane declares " +
+                $"{plane.SubsamplingX}x{plane.SubsamplingY}.");
+
+        var componentBytes = packedFormat.BytesPerComponent;
+        IMemoryOwner<byte>? scratch = null;
+        try
+        {
+            ReadOnlySpan<ushort> samples;
+            int rowStrideSamples;
+            if (componentBytes == 2)
+            {
+                if ((plane.Offset & 1) != 0 || (plane.RowStride & 1) != 0)
+                    throw new NotSupportedException(
+                        "A 16-bit sample needs an even offset and byte stride; this surface declares an odd one.");
+                samples = MemoryMarshal.Cast<byte, ushort>(surface.Bytes)[(int)(plane.Offset / 2)..];
+                rowStrideSamples = plane.RowStride / 2;
+            }
+            else if (componentBytes == 1)
+            {
+                // The conversion indexes 16-bit samples, so an 8-bit group is widened once into pooled scratch;
+                // the row padding is carried over so the same strides address the widened plane.
+                var total = checked(plane.RowStride * plane.Height);
+                scratch = (pool ?? ArrayPixelPool.Shared).Rent(checked(total * 2));
+                var widened = MemoryMarshal.Cast<byte, ushort>(scratch.Memory.Span[..checked(total * 2)]);
+                Widen(surface.Bytes, plane, widened);
+                samples = widened;
+                rowStrideSamples = plane.RowStride;
+            }
+            else
+            {
+                throw new NotSupportedException($"{packedFormat} has no packed 4:2:2 conversion.");
+            }
+
+            var groups = plane.Width;
+            // A group is four samples, so a row stride that is not a whole number of groups cannot be addressed
+            // as a group grid at all — and the chroma row stride is derived from it rather than assumed tight,
+            // because a padded packed row would otherwise read the wrong group's chroma.
+            if (rowStrideSamples % 4 != 0)
+                throw new NotSupportedException(
+                    $"A packed 4:2:2 row is a whole number of 4-sample groups; this one is {rowStrideSamples} " +
+                    "samples wide.");
+            var layout = new YuvLayout(
+                descriptor.Width, descriptor.Height, groups, descriptor.Height,
+                chromaSubsamplingX: 2, chromaSubsamplingY: 1,
+                packedFormat.ValidBits, descriptor.Color.Matrix, descriptor.Color.FullRange,
+                descriptor.Color.Chroma,
+                lumaRowStride: rowStrideSamples,
+                chromaRowStride: rowStrideSamples / 4,
+                chromaComponentStride: 4,
+                cbOffset: group.Cb,
+                crOffset: group.Cr,
+                lumaComponentStride: 2,
+                lumaOffset: group.Luma);
+
+            var buffer = WorkingBuffer.Rent(descriptor.Width, descriptor.Height, format, pool);
+            try
+            {
+                // Both chroma views address the same group; the layout's offsets pick the component.
+                report = YuvConversion.ToRgba(samples, samples, samples, layout, buffer.View, policy);
                 return buffer;
             }
             catch

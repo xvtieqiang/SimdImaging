@@ -62,6 +62,43 @@ public class SurfaceExportTests
         bytes.ShouldBe(expected);
     }
 
+    [Theory]
+    [InlineData(ComponentOrder.GrayAlpha, 8, new byte[] { 18, 40 })]
+    [InlineData(ComponentOrder.Bgr, 16, new byte[] { 30, 30, 20, 20, 10, 10 })]
+    [InlineData(ComponentOrder.Bgra, 16, new byte[] { 30, 30, 20, 20, 10, 10, 40, 40 })]
+    public void LayoutsThatOnlyTheImporterKnew_AreWritableToo(
+        ComponentOrder order, int containerBits, byte[] expected)
+    {
+        // GrayAlpha, 16-bit Bgr and 16-bit Bgra were readable but not writable, so "import → export → import is
+        // byte-for-byte" did not hold for exactly those three layouts. The bytes here are built from the pixel
+        // the test writes, so a permutation that is wrong in both directions cannot hide itself.
+        using var image = Image.Create(1, 1, WorkingFormat.Rgba8);
+        var pixels = image.WritablePixels;
+        pixels[0] = 10; pixels[1] = 20; pixels[2] = 30; pixels[3] = 40;
+
+        var model = order == ComponentOrder.GrayAlpha ? ColorModel.Gray : ColorModel.Rgb;
+        var alpha = order is ComponentOrder.GrayAlpha or ComponentOrder.Bgra;
+        var format = new PixelFormatDescriptor(model, order,
+            containerBits == 8 ? SampleType.UInt8 : SampleType.UInt16, containerBits, containerBits,
+            alpha: alpha ? AlphaSemantics.Straight : AlphaSemantics.None);
+
+        var bytes = new byte[expected.Length];
+        using var surface = SurfaceOf(Packed(1, 1, format), bytes);
+        image.CopyTo(surface).IsLossless.ShouldBeTrue();
+        bytes.ShouldBe(expected);
+
+        // Read it back at the surface's own depth and write it out again: the second export must reproduce the
+        // first byte for byte, which is what "the loop is closed" means.
+        using var imported = Image.FromSurface(surface, new SurfaceImportOptions
+        {
+            Format = containerBits == 16 ? WorkingFormat.Rgba16 : WorkingFormat.Rgba8,
+        });
+        var again = new byte[expected.Length];
+        using var second = SurfaceOf(Packed(1, 1, format), again);
+        imported.CopyTo(second).IsLossless.ShouldBeTrue();
+        again.ShouldBe(expected);
+    }
+
     [Fact]
     public void PaddedRowStride_LeavesThePaddingAlone()
     {

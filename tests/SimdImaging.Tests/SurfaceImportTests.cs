@@ -74,6 +74,79 @@ public class SurfaceImportTests
         imported.WritablePixels.ToArray().ShouldBe(expected);
     }
 
+    [Theory]
+    [InlineData(ComponentOrder.Rgba, 8)]
+    [InlineData(ComponentOrder.Rgba, 16)]
+    [InlineData(ComponentOrder.Bgra, 8)]
+    [InlineData(ComponentOrder.Bgra, 16)]
+    public void FourComponentOrders_ReadBackTheBytesTheirLayoutNames(ComponentOrder order, int containerBits)
+    {
+        // Each (order, depth) pair has its own row loop, and a wrong permutation there produces a plausible image
+        // rather than an exception. The bytes are built here by hand from the pixels the test wants back, so a
+        // matching mistake on the write side cannot hide one on the read side.
+        using var expected = Image.Create(6, 4, WorkingFormat.Rgba8);
+        Fill(expected.WritablePixels);
+        var pixels = expected.WritablePixels.ToArray();
+
+        var componentBytes = containerBits / 8;
+        var swapped = order == ComponentOrder.Bgra;
+        var bytes = new byte[pixels.Length / 4 * 4 * componentBytes];
+        for (var p = 0; p < pixels.Length / 4; p++)
+        {
+            for (var c = 0; c < 4; c++)
+            {
+                var from = swapped && c < 3 ? 2 - c : c;
+                var value = pixels[p * 4 + from];
+                var to = p * 4 * componentBytes + c * componentBytes;
+                bytes[to] = value;
+                if (componentBytes == 2)
+                    bytes[to + 1] = value;   // 8 -> 16 is x257, so both bytes of the sample are the input byte.
+            }
+        }
+
+        var format = new PixelFormatDescriptor(
+            ColorModel.Rgb, order,
+            componentBytes == 1 ? SampleType.UInt8 : SampleType.UInt16,
+            containerBits, containerBits, alpha: AlphaSemantics.Straight);
+
+        using var surface = SurfaceOf(Packed(expected.Width, expected.Height, format), bytes);
+        using var imported = Image.FromSurface(surface, new SurfaceImportOptions
+        {
+            Conversion = componentBytes == 2 ? ConversionPolicy.AllowBitDepthReduction : ConversionPolicy.Strict,
+        });
+
+        imported.WritablePixels.ToArray().ShouldBe(pixels);
+    }
+
+    [Theory]
+    [InlineData(ComponentOrder.Rgba)]
+    [InlineData(ComponentOrder.Bgra)]
+    public void EightBitSurface_WidensToRgba16ByX257(ComponentOrder order)
+    {
+        using var expected = Image.Create(5, 3, WorkingFormat.Rgba8);
+        Fill(expected.WritablePixels);
+        var pixels = expected.WritablePixels.ToArray();
+
+        var swapped = order == ComponentOrder.Bgra;
+        var bytes = new byte[pixels.Length];
+        for (var p = 0; p < pixels.Length / 4; p++)
+        {
+            for (var c = 0; c < 4; c++)
+                bytes[p * 4 + c] = pixels[p * 4 + (swapped && c < 3 ? 2 - c : c)];
+        }
+
+        var format = new PixelFormatDescriptor(
+            ColorModel.Rgb, order, SampleType.UInt8, 8, 8, alpha: AlphaSemantics.Straight);
+
+        using var surface = SurfaceOf(Packed(expected.Width, expected.Height, format), bytes);
+        using var imported = Image.FromSurface(surface, new SurfaceImportOptions { Format = WorkingFormat.Rgba16 });
+
+        imported.Format.ShouldBe(WorkingFormat.Rgba16);
+        var wide = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>(imported.WritablePixels);
+        for (var i = 0; i < pixels.Length; i++)
+            wide[i].ShouldBe((ushort)(pixels[i] * 257));
+    }
+
     [Fact]
     public void Rgb8Surface_GainsOpaqueAlphaInsteadOfInventingOne()
     {

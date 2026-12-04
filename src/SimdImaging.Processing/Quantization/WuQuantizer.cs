@@ -19,7 +19,7 @@ public static class WuQuantizer
 
     /// <summary>Builds a palette of at most <paramref name="maxColors"/> colours.</summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="maxColors"/> is outside 2..256.</exception>
-    public static ColorPalette Build(PixelView source, int maxColors)
+    public static ColorPalette Build(ReadOnlyPixelView source, int maxColors)
     {
         if (maxColors is < 2 or > 256)
             throw new ArgumentOutOfRangeException(nameof(maxColors), maxColors, "A palette holds 2..256 colours.");
@@ -90,7 +90,7 @@ public static class WuQuantizer
         private readonly long[] _b = new long[CubeSize];
         private readonly long[] _square = new long[CubeSize];
 
-        public void Accumulate(PixelView source)
+        public void Accumulate(ReadOnlyPixelView source)
         {
             if (source.Format == WorkingFormat.Rgba8)
             {

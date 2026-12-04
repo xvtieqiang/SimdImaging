@@ -2,7 +2,7 @@ using System.Globalization;
 using SimdImaging.Comparison;
 
 // Comparison harness. Usage:
-//   dotnet run -c Release --project benchmarks/SimdImaging.Comparison [all|surface|parity|perf|realworld|icc|disposecheck|fusion|batch|chainab|perf32|sizes|mem|seamprofile|matrix|cores|peakmem|memsteady|perf16|perfpipe|randomchain|chaindiff|transcode|fusionab|budget|profile|allocplan|nearest-ablate|records-ablate|trimcost|batchmem|bandcost|pixelate-ablate|singletime|verify-matrix|demo|plan-overhead|chaindiag|one-step|lut-cost|crossover] [WxH|size-group]
+//   dotnet run -c Release --project benchmarks/SimdImaging.Comparison [all|surface|parity|perf|realworld|icc|disposecheck|fusion|batch|chainab|perf32|sizes|mem|seamprofile|matrix|cores|peakmem|memsteady|perf16|perfpipe|randomchain|chaindiff|transcode|fusionab|budget|profile|allocplan|nearest-ablate|records-ablate|trimcost|batchmem|bandcost|pixelate-ablate|singletime|verify-matrix|demo|plan-overhead|chaindiag|one-step|lut-cost|crossover|video|boundary] [WxH|size-group]
 //   chaindiff <baseline.json> <current.json>
 // Not part of SimdImaging.slnx on purpose: the shipped solution must stay buildable without the
 // git-ignored Six Labors licence file (AGENTS.md clean-room rules).
@@ -305,6 +305,12 @@ try
     {
         Console.WriteLine("[video] frame pump over real decoded H.264 / HEVC / AV1 clips...");
         Video.Write(report);
+    }
+
+    if (mode is "boundary")
+    {
+        Console.WriteLine($"[boundary] packed surface import/export at {width}x{height}...");
+        Boundary.Write(report, width, height);
     }
 
     if (mode is "memsteady")

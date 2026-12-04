@@ -119,9 +119,10 @@ public sealed class ImageDescriptor
     /// <summary>Height after the orientation is applied; orientations 5..8 exchange the axes.</summary>
     public int DisplayHeight => SwapsDimensions ? Width : Height;
 
-    /// <summary>True when any chroma plane is subsampled.</summary>
-    public bool IsSubsampled => Layout != ImageLayout.Packed
-        && Planes.Any(p => p.Role is PlaneRole.ChromaCb or PlaneRole.ChromaCr && !p.IsFullResolution);
+    /// <summary>True when any chroma is subsampled — a separate chroma plane, or a packed 4:2:2 group.</summary>
+    public bool IsSubsampled =>
+        Planes.Any(p => p.Role is PlaneRole.ChromaCb or PlaneRole.ChromaCr && !p.IsFullResolution)
+        || (Layout == ImageLayout.Packed && PrimaryFormat.Model == ColorModel.YCbCr && !Planes[0].IsFullResolution);
 
     /// <summary>The chroma subsampling of this surface, or 1×1 when it has none.</summary>
     public (int X, int Y) ChromaSubsampling
@@ -134,7 +135,10 @@ public sealed class ImageDescriptor
                     return (plane.SubsamplingX, plane.SubsamplingY);
             }
 
-            return (1, 1);
+            // A packed 4:2:2 group carries its own chroma pair, subsampled inside the same plane.
+            return Layout == ImageLayout.Packed && PrimaryFormat.Model == ColorModel.YCbCr
+                ? (Planes[0].SubsamplingX, Planes[0].SubsamplingY)
+                : (1, 1);
         }
     }
 
@@ -143,12 +147,18 @@ public sealed class ImageDescriptor
         var model = PrimaryFormat.Model;
         switch (Layout)
         {
+            case ImageLayout.Packed when model == ColorModel.YCbCr:
+                // A packed 4:2:2 group — YUY2, UYVY, Y210 — is the one packed YCbCr shape: two luma samples and
+                // one chroma pair per group, so the plane's width is counted in groups, not pixels.
+                RequirePlanes(1, 1);
+                RequireRole(0, PlaneRole.Color);
+                RequirePackedYuv422();
+                break;
+
             case ImageLayout.Packed:
                 RequirePlanes(1, 2);
                 RequireRole(0, PlaneRole.Color);
                 RequireFullSize(0);
-                if (model == ColorModel.YCbCr)
-                    throw new ArgumentException("YCbCr is never packed; use Planar or SemiPlanar.", nameof(Layout));
                 if (Planes[0].IsFullResolution == false)
                     throw new ArgumentException("A packed plane cannot be subsampled.", nameof(Layout));
                 break;
@@ -190,6 +200,27 @@ public sealed class ImageDescriptor
             default:
                 throw new ArgumentException($"Unknown layout {Layout}.", nameof(Layout));
         }
+    }
+
+    private void RequirePackedYuv422()
+    {
+        if (PrimaryFormat.Order is not (ComponentOrder.Yuyv or ComponentOrder.Uyvy))
+            throw new ArgumentException(
+                $"A packed YCbCr surface is a 4:2:2 group ({ComponentOrder.Yuyv} or {ComponentOrder.Uyvy}); " +
+                $"{PrimaryFormat.Order} is a chroma pair and belongs to a semi-planar surface.",
+                nameof(PrimaryFormat));
+        if ((Width & 1) != 0)
+            throw new ArgumentException(
+                $"A packed 4:2:2 surface covers two pixels per group, so its width must be even; {Width} is not.",
+                nameof(Width));
+
+        var groups = Width / 2;
+        var plane = Planes[0];
+        if (plane.Width != groups || plane.Height != Height
+            || plane.SubsamplingX != 2 || plane.SubsamplingY != 1)
+            throw new ArgumentException(
+                $"A packed 4:2:2 plane covers {groups}x{Height} groups at 2x1, but is {plane.Width}x{plane.Height} " +
+                $"at {plane.SubsamplingX}x{plane.SubsamplingY}.", nameof(Planes));
     }
 
     private void RequirePlanes(int min, int max)

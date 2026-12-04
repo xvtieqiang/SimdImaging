@@ -20,7 +20,7 @@ public static class AnalysisOps
     /// The tight box around pixels whose alpha exceeds <paramref name="threshold"/>. Returns an empty rect
     /// (zero width and height) when nothing qualifies — callers must not assume a non-empty result.
     /// </summary>
-    public static ImageRect AlphaBounds(PixelView source, float threshold = 0f)
+    public static ImageRect AlphaBounds(ReadOnlyPixelView source, float threshold = 0f)
     {
         var minX = int.MaxValue;
         var minY = int.MaxValue;
@@ -81,7 +81,7 @@ public static class AnalysisOps
     /// return <see cref="double.PositiveInfinity"/> rather than a finite cap.
     /// </summary>
     /// <exception cref="ArgumentException">The images have different dimensions.</exception>
-    public static double Psnr(PixelView a, PixelView b)
+    public static double Psnr(ReadOnlyPixelView a, ReadOnlyPixelView b)
     {
         EnsureSameSize(a, b);
 
@@ -114,7 +114,7 @@ public static class AnalysisOps
     /// <param name="threshold">Per-pixel cutoff for <see cref="DiffResult.PixelsOverThreshold"/>, 0..1.</param>
     /// <exception cref="ArgumentException">The images have different dimensions.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="threshold"/> is not positive.</exception>
-    public static DiffResult Diff(PixelView a, PixelView b, float threshold = 1f / 255f)
+    public static DiffResult Diff(ReadOnlyPixelView a, ReadOnlyPixelView b, float threshold = 1f / 255f)
     {
         EnsureSameSize(a, b);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(threshold);
@@ -158,7 +158,7 @@ public static class AnalysisOps
     /// <param name="source">The pixels.</param>
     /// <param name="count">How many colours to return, 1..256.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="count"/> is outside 1..256.</exception>
-    public static RgbaColor[] DominantColors(PixelView source, int count = 8)
+    public static RgbaColor[] DominantColors(ReadOnlyPixelView source, int count = 8)
     {
         if (count is < 1 or > 256)
             throw new ArgumentOutOfRangeException(nameof(count), count, "Count must be 1..256.");
@@ -229,7 +229,7 @@ public static class AnalysisOps
     /// <param name="a">The first image.</param>
     /// <param name="b">The second image.</param>
     /// <exception cref="ArgumentException">The images have different dimensions.</exception>
-    public static double Ssim(PixelView a, PixelView b)
+    public static double Ssim(ReadOnlyPixelView a, ReadOnlyPixelView b)
     {
         EnsureSameSize(a, b);
 
@@ -350,7 +350,7 @@ public static class AnalysisOps
         return kernel;
     }
 
-    private static void EnsureSameSize(PixelView a, PixelView b)
+    private static void EnsureSameSize(ReadOnlyPixelView a, ReadOnlyPixelView b)
     {
         if (a.Width != b.Width || a.Height != b.Height)
             throw new ArgumentException($"Images differ in size: {a.Width}x{a.Height} vs {b.Width}x{b.Height}.");
