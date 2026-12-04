@@ -128,6 +128,17 @@ public sealed class ImageBatch : ImageOpPipeline<ImageBatch>, IDisposable
                         compiled, source[0].Pixels.View, _pool, compileOptions.Execute);
                     results[i] = source.ReplaceBuffer(buffer);
                 }
+                catch (OperationCanceledException) when (options.CancellationToken.IsCancellationRequested)
+                {
+                    // Swallowing this turns a cancel into a BatchFailure and lets the remaining items keep
+                    // running until Parallel.For notices the same token; the caller asked to stop, so stop.
+                    throw;
+                }
+                catch (OutOfMemoryException)
+                {
+                    // The next source allocates the same buffers and fails the same way.
+                    throw;
+                }
                 catch (Exception ex)
                 {
                     errors[i] = ex;

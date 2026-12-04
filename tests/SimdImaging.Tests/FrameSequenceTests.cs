@@ -163,24 +163,35 @@ public class FrameSequenceTests
     }
 
     [Fact]
-    public async Task MismatchedGeometry_IsRefusedMidStream()
+    public async Task MidStreamGeometryChange_RebuildsThePlan_AndEachFrameMatchesItsOwnSize()
     {
+        // A resolution switch is normal in an adaptive-bitrate stream. The plan is per-shape, so the second shape
+        // gets a second plan; what must not happen is a frame being run through a plan built for another width.
         async IAsyncEnumerable<MediaFrame> Source([EnumeratorCancellation] CancellationToken ct = default)
         {
             yield return Frame(8, 8, 1, 0, 1);
             await Task.Yield();
             yield return Frame(9, 8, 2, 1, 1);
+            await Task.Yield();
+            yield return Frame(9, 8, 3, 2, 1);
         }
 
         using var sequence = FrameSequence.Create();
         sequence.Invert();
 
         var failures = new List<Exception>();
+        var sizes = new List<(int, int)>();
+        var pixels = new List<byte[]>();
         var report = await sequence.RunAsync(
             Source(),
             frame =>
             {
-                using (frame) { }
+                using (frame)
+                {
+                    sizes.Add((frame.Image.Width, frame.Image.Height));
+                    pixels.Add(frame.Image.WritablePixels.ToArray());
+                }
+
                 return ValueTask.CompletedTask;
             },
             new FrameSequenceOptions
@@ -189,9 +200,65 @@ public class FrameSequenceTests
                 OnFrameError = (_, ex) => failures.Add(ex),
             });
 
-        report.Processed.ShouldBe(1);
-        report.Failed.ShouldBe(1);
-        failures.ShouldHaveSingleItem().ShouldBeOfType<InvalidDataException>();
+        report.Processed.ShouldBe(3);
+        report.Failed.ShouldBe(0);
+        failures.ShouldBeEmpty();
+        sizes.ShouldBe([(8, 8), (9, 8), (9, 8)]);
+
+        // One rebuild, caused by the frame at input position 1 — the first frame of the new shape, not the
+        // third frame that merely shares it.
+        report.RecompiledAt.ShouldBe([1L]);
+
+        for (var i = 0; i < pixels.Count; i++)
+        {
+            var (width, height) = sizes[i];
+            using var reference = Frame(width, height, i + 1, i, 1);
+            using var imported = Image.FromSurface(reference.Surface);
+            using var expected = imported.Pipe().Invert().ToImage();
+            pixels[i].ShouldBe(expected.WritablePixels.ToArray());
+        }
+    }
+
+    [Fact]
+    public async Task SteadyStream_RecordsNoRecompile()
+    {
+        using var sequence = FrameSequence.Create();
+        sequence.Invert();
+
+        var report = await sequence.RunAsync(
+            Frames(count: 4, width: 8, height: 8, duration: 1),
+            frame =>
+            {
+                using (frame) { }
+                return ValueTask.CompletedTask;
+            });
+
+        report.RecompiledAt.ShouldBeEmpty();
+    }
+
+    [Fact]
+    public async Task EmptyChain_RecordsNoRecompile_BecauseThereIsNoPlanToRebuild()
+    {
+        // An empty chain copies each frame through at its own size. Nothing was compiled, so nothing was
+        // recompiled — the report must not claim a plan rebuild that never happened.
+        async IAsyncEnumerable<MediaFrame> Source([EnumeratorCancellation] CancellationToken ct = default)
+        {
+            yield return Frame(8, 8, 1, 0, 1);
+            await Task.Yield();
+            yield return Frame(9, 8, 2, 1, 1);
+        }
+
+        using var sequence = FrameSequence.Create();
+        var report = await sequence.RunAsync(
+            Source(),
+            frame =>
+            {
+                using (frame) { }
+                return ValueTask.CompletedTask;
+            });
+
+        report.Processed.ShouldBe(2);
+        report.RecompiledAt.ShouldBeEmpty();
     }
 
     [Fact]

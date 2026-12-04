@@ -11,10 +11,13 @@ namespace SimdImaging;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The plan is compiled once from the first frame's geometry and format, then reused for every frame — this is
-/// not a per-frame <c>image.Pipe()...</c>. Each frame is imported into a working image, run through the same
-/// compiled plan, and handed to the sink. The operator set is the shared <see cref="ImageOpPipeline{TSelf}"/>,
-/// so a frame chain has exactly the same operators and bytes as a single-image chain.
+/// The plan is compiled from the first frame's geometry and format and reused while the shape holds — this is
+/// not a per-frame <c>image.Pipe()...</c>. Each frame is imported into a working image, run through the compiled
+/// plan, and handed to the sink. A frame of a different size or format gets a plan of its own and is recorded in
+/// <see cref="FrameSequenceReport.RecompiledAt"/>, because an adaptive-bitrate stream changing resolution is a
+/// normal event and refusing the whole stream would be the wrong answer to it. The operator set is the shared
+/// <see cref="ImageOpPipeline{TSelf}"/>, so a frame chain has exactly the same operators and bytes as a
+/// single-image chain.
 /// </para>
 /// <para>
 /// A bounded channel provides backpressure: the producer cannot enqueue more than
@@ -34,11 +37,12 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
 {
     private readonly PipelineRecipeBuilder _recipe = new();
     private readonly IPixelPool? _pool;
-    private bool _finished;
+    private volatile bool _finished;
 
     internal FrameSequence(IPixelPool? pool = null) => _pool = pool;
 
-    /// <summary>Starts a frame chain. Frames keep their own geometry; all frames in one run must match the first.</summary>
+    /// <summary>Starts a frame chain. A frame whose geometry or format differs from the previous one gets a plan
+    /// of its own; the recompile is counted in <see cref="FrameSequenceReport.RecompiledAt"/>, never silent.</summary>
     public static FrameSequence Create(IPixelPool? pool = null) => new(pool);
 
     protected override FrameSequence Step(ImageOp op)
@@ -83,14 +87,18 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
             SingleWriter = true,
         });
 
-        // The plan is built once on the first frame and kept for the whole run. Geometry is tracked here so a
-        // later frame of a different size is refused instead of silently recompiled.
+        // The plan is built from the first frame's geometry and format. A later frame of a different shape gets a
+        // plan of its own: adaptive-bitrate streams switch resolution mid-playback and a decoder's delay makes
+        // that a normal event, not a corrupt file. What is not allowed is doing it quietly, so every rebuild is
+        // recorded in RecompiledAt with the frame that caused it.
         CompiledExecutionPlan? compiled = null;
         ExecuteOptions? execute = null;
         var sourceWidth = 0;
         var sourceHeight = 0;
         var sourceFormat = default(WorkingFormat);
         var geometryKnown = false;
+        var recompiledAt = new List<long>();
+        var arrival = 0L;
         var processed = 0;
         var failed = 0;
         var dropped = 0;
@@ -107,14 +115,15 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
             {
                 await foreach (var frame in source.WithCancellation(cancellationToken).ConfigureAwait(false))
                 {
-                    inFlight.Enter();
+                    var frameBytes = frame.Surface.Length;
+                    inFlight.Enter(frameBytes);
                     try
                     {
                         await channel.Writer.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
                     }
                     catch
                     {
-                        inFlight.Exit();
+                        inFlight.Exit(frameBytes);
                         frame.Dispose();
                         throw;
                     }
@@ -132,6 +141,8 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
         {
             await foreach (var frame in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
             {
+                var frameBytes = frame.Surface.Length;
+                var arrivalIndex = arrival++;
                 try
                 {
                     // Presentation time is a diagnostic, not a gate: a source may reset its clock mid-stream,
@@ -160,36 +171,32 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
 
                     if (!geometryKnown)
                     {
+                        geometryKnown = true;
                         sourceWidth = image.Width;
                         sourceHeight = image.Height;
                         sourceFormat = image.Format;
-                        geometryKnown = true;
                         execute = new ExecuteOptions
                         {
                             Workspace = workspace,
                             MaxWorkingBytes = options.MaxWorkingBytes,
                             CancellationToken = cancellationToken,
                         };
-                        if (!_recipe.IsEmpty)
-                        {
-                            var compileOptions = new CompileOptions
-                            {
-                                SourceWidth = sourceWidth,
-                                SourceHeight = sourceHeight,
-                                SourceFormat = sourceFormat,
-                                Source = SourceCapabilities.Seekable | SourceCapabilities.Replayable |
-                                         SourceCapabilities.StableContent,
-                                BandRows = options.BandRows,
-                                Execute = execute,
-                            };
-                            compiled = PipelineCompiler.Compile(_recipe.Build(), compileOptions);
-                        }
+                        compiled = CompilePlan(image, execute, options);
                     }
                     else if (image.Width != sourceWidth || image.Height != sourceHeight || image.Format != sourceFormat)
                     {
-                        throw new InvalidDataException(
-                            $"Frame geometry {image.Width}x{image.Height} {image.Format} differs from the first " +
-                            $"frame {sourceWidth}x{sourceHeight} {sourceFormat}; one plan cannot serve both.");
+                        // One plan serves one geometry and format: its band layout, halo accumulation and kernel
+                        // selection were all resolved for the first frame's size. A different shape therefore
+                        // needs a different plan, and the old one is dropped rather than reused — running it on
+                        // another width would read the wrong rows. The rebuild is recorded, because a caller
+                        // watching a live stream has to be able to tell a resolution switch from a steady run.
+                        var rebuilt = CompilePlan(image, execute!, options);
+                        sourceWidth = image.Width;
+                        sourceHeight = image.Height;
+                        sourceFormat = image.Format;
+                        compiled = rebuilt;
+                        if (rebuilt is not null)
+                            recompiledAt.Add(arrivalIndex);
                     }
 
                     Image result;
@@ -216,15 +223,35 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
 
                     processed++;
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    // Cancellation is not a frame error. Counting it would call OnFrameError with an
+                    // OperationCanceledException and let the pump read one more frame before ReadAllAsync
+                    // notices the same token, so the caller would see "a frame failed" followed by a cancel.
+                    throw;
+                }
+                catch (OutOfMemoryException)
+                {
+                    // Not recoverable per frame: the next frame allocates the same buffers and fails again.
+                    throw;
+                }
                 catch (Exception ex) when (!options.StopOnFrameError)
                 {
                     failed++;
-                    options.OnFrameError?.Invoke(frame.Pts, ex);
+                    try
+                    {
+                        options.OnFrameError?.Invoke(frame.Pts, ex);
+                    }
+                    catch
+                    {
+                        // The callback is the caller's code; its own failure must not replace the frame error
+                        // that is being reported, and there is nowhere better to put it than this frame's count.
+                    }
                 }
                 finally
                 {
                     frame.Dispose();
-                    inFlight.Exit();
+                    inFlight.Exit(frameBytes);
                 }
             }
 
@@ -236,8 +263,9 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
             channel.Writer.TryComplete();
             while (channel.Reader.TryRead(out var abandoned))
             {
+                var abandonedBytes = abandoned.Surface.Length;
                 abandoned.Dispose();
-                inFlight.Exit();
+                inFlight.Exit(abandonedBytes);
             }
             if (!producer.IsCompleted)
             {
@@ -245,9 +273,31 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
             }
         }
 
+        // The plan for one shape. Returns null for an empty chain, which has nothing to compile and copies each
+        // frame through; that is also why an empty chain records no recompile when the geometry changes.
+        CompiledExecutionPlan? CompilePlan(Image image, ExecuteOptions executeOptions, FrameSequenceOptions runOptions)
+        {
+            if (_recipe.IsEmpty)
+                return null;
+            var compileOptions = new CompileOptions
+            {
+                SourceWidth = image.Width,
+                SourceHeight = image.Height,
+                SourceFormat = image.Format,
+                Source = SourceCapabilities.Seekable | SourceCapabilities.Replayable |
+                         SourceCapabilities.StableContent,
+                BandRows = runOptions.BandRows,
+                Execute = executeOptions,
+            };
+            return PipelineCompiler.Compile(_recipe.Build(), compileOptions);
+        }
+
         return new FrameSequenceReport(
             processed, failed, dropped, outOfOrder, workspace.PeakBytes,
-            options.MaxInFlightFrames, inFlight.Peak);
+            options.MaxInFlightFrames, inFlight.Peak, inFlight.PeakBytes)
+        {
+            RecompiledAt = recompiledAt,
+        };
     }
 
     /// <summary>Prevents further configuration. Does not own or dispose any frame.</summary>
@@ -262,10 +312,15 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
     {
         private int _current;
         private int _peak;
+        private long _bytes;
+        private long _peakBytes;
 
         public int Peak => Volatile.Read(ref _peak);
 
-        public void Enter()
+        /// <summary>The largest number of frame bytes the pump held at once.</summary>
+        public long PeakBytes => Volatile.Read(ref _peakBytes);
+
+        public void Enter(long bytes)
         {
             var now = Interlocked.Increment(ref _current);
             var seen = Volatile.Read(ref _peak);
@@ -273,12 +328,26 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
             {
                 var prior = Interlocked.CompareExchange(ref _peak, now, seen);
                 if (prior == seen)
-                    return;
+                    break;
                 seen = prior;
+            }
+
+            var nowBytes = Interlocked.Add(ref _bytes, bytes);
+            var seenBytes = Volatile.Read(ref _peakBytes);
+            while (nowBytes > seenBytes)
+            {
+                var prior = Interlocked.CompareExchange(ref _peakBytes, nowBytes, seenBytes);
+                if (prior == seenBytes)
+                    break;
+                seenBytes = prior;
             }
         }
 
-        public void Exit() => Interlocked.Decrement(ref _current);
+        public void Exit(long bytes)
+        {
+            Interlocked.Decrement(ref _current);
+            Interlocked.Add(ref _bytes, -bytes);
+        }
     }
 }
 
@@ -366,6 +435,19 @@ public sealed class ProcessedFrame : IDisposable
 /// increase — a reset clock or a genuinely unordered source. Neither aborts the run: the first is policy, the
 /// second is the caller's to judge.
 /// </para>
+/// <para>
+/// <b>Two memory numbers, two scopes.</b> <paramref name="PeakWorkingBytes"/> is the engine's own reservation
+/// account — buffers, scratch, windows — and <see cref="FrameSequenceOptions.MaxWorkingBytes"/> refuses on that
+/// figure alone. <paramref name="PeakFrameBytes"/> is what the pump's frames occupied, which the account does not
+/// see: a lease belongs to the caller, so the engine cannot budget it. A caller's resident set is roughly their
+/// sum, and on a 4K video the frames are the larger term — which is why the frame count, not the byte budget, is
+/// the knob that bounds it.
+/// </para>
+/// <para>
+/// <b>Recompiles.</b> <see cref="RecompiledAt"/> holds the 0-based position, in input order, of every frame
+/// whose geometry or format differed from the frame before it and therefore forced a new plan. Its count is the
+/// number of plans the run built after the first. An empty chain has no plan and records nothing.
+/// </para>
 /// </summary>
 public sealed record FrameSequenceReport(
     int Processed,
@@ -374,4 +456,9 @@ public sealed record FrameSequenceReport(
     int OutOfOrderTimestamps,
     long PeakWorkingBytes,
     int MaxInFlightFrames,
-    int PeakInFlightFrames);
+    int PeakInFlightFrames,
+    long PeakFrameBytes)
+{
+    /// <summary>Input positions of the frames that forced a plan rebuild; empty when the run kept one shape.</summary>
+    public IReadOnlyList<long> RecompiledAt { get; init; } = [];
+}
