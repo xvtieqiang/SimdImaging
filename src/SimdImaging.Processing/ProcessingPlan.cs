@@ -695,7 +695,48 @@ public sealed class ProcessingPlan
                 throw new InvalidOperationException(
                     $"Copying an empty plan needs {bytes} bytes, above ExecuteOptions.MaxWorkingBytes = {options.MaxWorkingBytes}.");
             using var copyLease = options.Workspace?.Reserve(bytes, "empty plan destination");
-            return Geometry.Transforms.Copy(source, pool);
+
+            // The empty plan is a copy, and it was the one run that left `report` null while diagnostics was on —
+            // `FusionFallbackReason.EmptyPlan` existed but nothing could produce it. "Nothing was compiled, the
+            // source was copied" is exactly what that value says, so the report is built here too. The copy rents
+            // one destination, so the counters are measured instead of being written down as zeros.
+            var copyCounting = options.Diagnostics ? new CountingPool(pool ?? ArrayPixelPool.Shared) : null;
+            var copyStartTicks = options.Diagnostics ? Stopwatch.GetTimestamp() : 0;
+            var copy = Geometry.Transforms.Copy(source, (IPixelPool?)copyCounting ?? pool);
+            if (options.Diagnostics)
+            {
+                report = new PlanReport
+                {
+                    SegmentCount = 0,
+                    Segments = [],
+                    FallbackReason = FusionFallbackReason.EmptyPlan,
+                    // One sequential pass on the caller's thread: no band loop ran. `RowParallel.LastWorkerCount`
+                    // is thread-static and is not reset by a copy, so reading it here would report the last other
+                    // call's degree.
+                    WorkerCount = 1,
+                    BandCount = 0,
+                    PoolRentCount = copyCounting!.Rents,
+                    PoolReturnCount = copyCounting.Returns,
+                    ElapsedTicks = Stopwatch.GetTimestamp() - copyStartTicks,
+                    Execution = new ExecutionReport
+                    {
+                        SelectedMode = ExecutionMode.Materialized,
+                        RequestedPolicy = options.Policy,
+                        FallbackReason = ExecutionFallbackReason.None,
+                        OutputStrategy = OutputStrategy.Buffered,
+                        Steps = [],
+                        PredictedWorkingBytes = bytes,
+                        PeakWorkingBytes = copyCounting.PeakBytes,
+                        Passes = 1,
+                        SourceReads = 1,
+                        ReplayRequired = false,
+                        BudgetBestEffort = false,
+                        PlanningTicks = 0,
+                    },
+                };
+            }
+
+            return copy;
         }
 
         // A recorded second input is only a live reference while it is still rented. The executor reads it from band

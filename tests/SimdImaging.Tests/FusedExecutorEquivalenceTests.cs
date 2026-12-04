@@ -356,6 +356,37 @@ public class FusedExecutorEquivalenceTests
         report.Execution.ReplayRequired.ShouldBeFalse();
     }
 
+    /// <summary>
+    /// The empty plan is a copy, and it used to be the one run that left the report null with diagnostics on:
+    /// <c>FusionFallbackReason.EmptyPlan</c> was declared but unreachable. The copy rents one destination, so the
+    /// counters are the measured ones rather than zeros, and the report still names a materialised buffered run.
+    /// </summary>
+    [Fact]
+    public void Diagnostics_EmptyPlanReportsTheCopy()
+    {
+        using var image = Ramp(16, 12, WorkingFormat.Rgba8);
+        var plan = new ProcessingPlan();
+
+        using var copy = plan.ExecuteWithOptions(View(image), new ExecuteOptions { Diagnostics = true },
+            out var report);
+
+        copy.View.Width.ShouldBe(image.Width);
+        report.ShouldNotBeNull("diagnostics on means a report, including when there is nothing to compile");
+        report!.SegmentCount.ShouldBe(0);
+        report.Segments.ShouldBeEmpty();
+        report.FallbackReason.ShouldBe(FusionFallbackReason.EmptyPlan);
+        report.BandCount.ShouldBe(0);
+        report.PoolRentCount.ShouldBe(1);
+        report.PoolReturnCount.ShouldBe(0); // the destination is the caller's and is still live here
+
+        report.Execution.ShouldNotBeNull();
+        report.Execution!.SelectedMode.ShouldBe(ExecutionMode.Materialized);
+        report.Execution.OutputStrategy.ShouldBe(OutputStrategy.Buffered);
+        report.Execution.Steps.ShouldBeEmpty();
+        report.Execution.PredictedWorkingBytes.ShouldBe(16L * 12 * 4);
+        report.Execution.PeakWorkingBytes.ShouldBe(16L * 12 * 4);
+    }
+
     [Fact]
     public void LocalLaplacian_IsAGlobalBoundaryAndMatchesTheDirectCall()
     {

@@ -56,9 +56,6 @@ public enum OutputStrategy : byte
 
     /// <summary>The result was written as rectangles to a region sink.</summary>
     Region = 2,
-
-    /// <summary>The result was written straight to the sink.</summary>
-    Direct = 3,
 }
 
 /// <summary>
