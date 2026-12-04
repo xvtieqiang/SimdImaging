@@ -23,6 +23,8 @@ public sealed partial class Image : IDisposable
         ColorEncoding colorEncoding, ImageMetadata metadata)
     {
         _frames = frames;
+        foreach (var frame in _frames)
+            frame.Converted = OnFrameConverted;
         CodecInfo = info;
         Info = MediaContractAdapter.FromHeader(info);
         Format = format;
@@ -46,15 +48,55 @@ public sealed partial class Image : IDisposable
     /// <summary>Pixel height.</summary>
     public int Height => Info.Height;
 
-    /// <summary>The layout every frame is stored in.</summary>
+    /// <summary>The layout every frame is stored in. For an image loaded as
+    /// <see cref="ImageRepresentation.Native"/> this is the format its first pixel read converts into; the
+    /// decoder's own layout is <see cref="NativeFormat"/>.</summary>
     public WorkingFormat Format { get; private set; }
+
+    /// <summary>Which representation the frames hold right now. Reading any frame's pixels turns a native image
+    /// into a working one, and records the conversion on <see cref="Conversion"/>.</summary>
+    public ImageRepresentation Representation =>
+        _frames.Length > 0 && _frames[0].IsNative ? ImageRepresentation.Native : ImageRepresentation.Working;
+
+    /// <summary>Frame 0's decoder surface while the image is native; null once it has been converted, and for an
+    /// image created in memory. A caller that wants to keep the native bytes must copy them before reading
+    /// <c>Pixels</c>.</summary>
+    public PixelSurface? Surface => _frames.Length > 0 ? _frames[0].Surface : null;
 
     /// <summary>The source's storage layout as the decoder reported it: container width, valid bits and alpha
     /// semantics. Kept so a later conversion can tell "10 bits in 16" from "full 16 bits".</summary>
     public PixelFormatDescriptor NativeFormat { get; internal set; } = PixelFormatDescriptor.Rgba8;
 
-    /// <summary>What importing this image gave up. Empty for an image created in memory.</summary>
-    public ConversionReport Conversion { get; internal set; } = ConversionReport.Empty;
+    /// <summary>What importing this image gave up. Empty for an image created in memory. A native image that has
+    /// not been read yet has given up nothing; the first pixel read fills this in with what its conversion cost.
+    /// </summary>
+    public ConversionReport Conversion
+    {
+        get => _conversion;
+        internal set => _conversion = value;
+    }
+
+    private ConversionReport _conversion = ConversionReport.Empty;
+
+    /// <summary>A frame converted itself: record the loss and restate the colour as what the working samples now
+    /// are — an applied matrix is not a property of RGB pixels.</summary>
+    private void OnFrameConverted(ConversionReport report)
+    {
+        _conversion = report;
+        Color = new MediaColorInfo(
+            Color.Signalling, Color.Primaries, Color.Transfer,
+            MediaMatrixCoefficients.Identity, fullRange: true, MediaChromaLocation.Unspecified,
+            Color.FloatSemantics, Color.Icc, Color.Hdr);
+        // Same rule as `FromSurface`: the descriptor now describes the buffer that was produced. A 10-bit surface
+        // converted into Rgba16 is full-range 16-bit data, and leaving 10 there would make a later 16-to-8
+        // narrowing rescale by the wrong depth.
+        NativeFormat = Format switch
+        {
+            WorkingFormat.Rgba8 => PixelFormatDescriptor.Rgba8,
+            WorkingFormat.Rgba16 => PixelFormatDescriptor.Rgba16,
+            _ => PixelFormatDescriptor.Rgba32F,
+        };
+    }
 
     /// <summary>Number of frames. One in this milestone; multi-frame arrives with the frame reader.</summary>
     public int FrameCount => _frames.Length;
@@ -142,6 +184,9 @@ public sealed partial class Image : IDisposable
             throw new ObjectDisposedException(nameof(surface), "The surface has been disposed; its lease no longer covers the pixels.");
         options ??= SurfaceImportOptions.Default;
 
+        if (options.Representation == ImageRepresentation.Native)
+            return FromSurfaceNative(surface, options);
+
         var descriptor = surface.Descriptor;
         var buffer = ImageImporter.ToBuffer(surface, options.Format, options.Pool, options.Conversion, out var report);
         try
@@ -176,6 +221,39 @@ public sealed partial class Image : IDisposable
         catch
         {
             buffer.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Adopts a surface without converting it: the descriptor, plane offsets, strides and colour signalling
+    /// survive, and <see cref="Format"/> names what the first pixel read will produce.
+    /// </summary>
+    private static Image FromSurfaceNative(PixelSurface surface, SurfaceImportOptions options)
+    {
+        var copy = ImageImporter.CopySurface(surface, options.Pool);
+        try
+        {
+            var descriptor = copy.Descriptor;
+            var properties = new ImageProperties(
+                descriptor.Width, descriptor.Height, descriptor.PrimaryFormat.ContainerBits, 4,
+                descriptor.PrimaryFormat.Sample, descriptor.Orientation, 1, ContainerFormat.Unknown,
+                descriptor.Resolution);
+
+            var image = new Image([new ImageFrame(copy, options.Format, options.Conversion, options.Pool, null)],
+                MediaContractAdapter.ToHeader(properties), options.Format, ColorEncoding.AssumedSrgb,
+                MediaContractAdapter.ToCodec(options.Metadata ?? surface.Metadata))
+            {
+                NativeFormat = descriptor.PrimaryFormat,
+            };
+
+            // The samples are still the surface's, so the surface's own colour statement is the truthful one.
+            image.Color = descriptor.Color;
+            return image;
+        }
+        catch
+        {
+            copy.Dispose();
             throw;
         }
     }
@@ -394,7 +472,7 @@ public sealed partial class Image : IDisposable
         try
         {
             for (var i = 0; i < _frames.Length; i++)
-                frames[i] = new ImageFrame(_frames[i].Pixels.Clone(pool), _frames[i].Duration);
+                frames[i] = _frames[i].CloneNative(pool);
         }
         catch
         {
@@ -469,6 +547,9 @@ public sealed partial class Image : IDisposable
         var previous = _frames;
         _frames = donor._frames;
         donor._frames = [];
+        // The frames now report to this image, not to the donor they were built for.
+        foreach (var frame in _frames)
+            frame.Converted = OnFrameConverted;
         Info = donor.Info;
         CodecInfo = donor.CodecInfo;
         Format = donor.Format;
@@ -476,6 +557,8 @@ public sealed partial class Image : IDisposable
         CodecMetadata = donor.CodecMetadata;
         Color = donor.Color;
         Metadata = donor.Metadata;
+        NativeFormat = donor.NativeFormat;
+        _conversion = donor._conversion;
 
         foreach (var frame in previous)
             frame.Dispose();

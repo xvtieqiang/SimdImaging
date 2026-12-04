@@ -210,4 +210,61 @@ public class RealAvifPlanarTests
             }
         }
     }
+
+    /// <summary>
+    /// The entry that keeps the native representation has to keep the planes, not just the pixels: a load with
+    /// <see cref="ImageRepresentation.Native"/> must hand over a three-plane surface whose matrix and range are
+    /// the file's, and its deferred conversion must produce exactly what the surface boundary produces.
+    /// </summary>
+    [Fact]
+    public void NativeLoad_KeepsThePlanarSurface_AndConvertsThroughTheSameBoundary()
+    {
+        var corpus = CorpusDirectory;
+        if (string.IsNullOrEmpty(corpus))
+        {
+            Assert.Skip(MissingCorpusHint);
+            return;
+        }
+
+        var path = Path.Combine(corpus, Samples[0].Name);
+        if (!File.Exists(path))
+        {
+            Assert.Skip(MissingSamplesHint(corpus));
+            return;
+        }
+
+        var bytes = File.ReadAllBytes(path);
+        if (!ImageImporter.TryImportPlanar(bytes, null, out _))
+        {
+            Assert.Skip("no registered planar decoder: the NuGet codec ships none, so build with -p:CodecSource=local-main");
+            return;
+        }
+
+        const ConversionPolicy policy = ConversionPolicy.BestEffort | ConversionPolicy.AllowUnknownColor;
+        using var image = Image.Load(bytes, new LoadOptions
+        {
+            Representation = ImageRepresentation.Native,
+            Conversion = policy,
+        });
+
+        image.Representation.ShouldBe(ImageRepresentation.Native);
+        image.Surface.ShouldNotBeNull();
+        image.Surface!.Descriptor.Layout.ShouldBe(ImageLayout.Planar);
+        image.Surface.Descriptor.Planes.Count.ShouldBe(3);
+        image.Color.Matrix.ShouldNotBe(MediaMatrixCoefficients.Identity,
+            "the pixels are still YCbCr; the matrix is applied when the frame converts, not before");
+
+        using var expected = ImageImporter.ToBuffer(image.Surface!, image.Format, null, policy, out _);
+        var pixels = image[0].Pixels.View;
+
+        image.Representation.ShouldBe(ImageRepresentation.Working);
+        image.Surface.ShouldBeNull();
+        image.Color.Matrix.ShouldBe(MediaMatrixCoefficients.Identity,
+            "after the conversion the samples are RGB, and the matrix that produced them is no longer theirs");
+
+        pixels.Width.ShouldBe(expected.Width);
+        pixels.Height.ShouldBe(expected.Height);
+        pixels.Span.SequenceEqual(expected.View.Span).ShouldBeTrue(
+            "the deferred conversion is the surface boundary, so it cannot produce different bytes");
+    }
 }

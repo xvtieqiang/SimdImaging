@@ -304,7 +304,7 @@ elif ! ls "$avif_corpus"/*.avif >/dev/null 2>&1; then
 else
     # No --no-build: this compiles with a different codec source, which is the whole point.
     if SIMDIMAGING_AVIF_CORPUS="$avif_corpus" \
-        run_gated_tests planar RealAvifPlanarTests 2 -p:CodecSource=local-main -p:LocalCodecRoot="$codec_root"; then
+        run_gated_tests planar RealAvifPlanarTests 3 -p:CodecSource=local-main -p:LocalCodecRoot="$codec_root"; then
         pass "planar decode matches the codec on the pinned corpus (BT.2020 included)"
     else
         nope "the planar corpus gate did not run clean (a skip here means the decoder or corpus is wrong)"

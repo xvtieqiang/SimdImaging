@@ -522,9 +522,11 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
         var input = _current ?? _source;
 
         // One step has nothing to fuse and nothing to gain from banding: the operator already parallelises over the
-        // image itself. Running it directly is the same call the facade used to make.
+        // image itself. Running it directly is the same call the facade used to make. A native source does not take
+        // this shortcut: it has to go through the plan, because that is where its import is decided and explained.
         if (recipe.Count == 1 && recipe.Steps[0] is OperatorStep only &&
-            only.Operator.Kernels.WholeImage is { } direct)
+            only.Operator.Kernels.WholeImage is { } direct &&
+            input.Representation == ImageRepresentation.Working)
         {
             var directResult = input.ReplaceBuffer(direct(input[0].Pixels.View));
             if (!ReferenceEquals(input, _source))
@@ -539,6 +541,7 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
             SourceWidth = input.Width,
             SourceHeight = input.Height,
             SourceFormat = input.Format,
+            ImportTarget = input.Representation == ImageRepresentation.Native ? input.Format : null,
             Source = SourceCapabilities.Seekable | SourceCapabilities.Replayable |
                      SourceCapabilities.StableContent,
             Sink = SinkCapabilities.None,
@@ -546,6 +549,9 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
         };
 
         var compiled = PipelineCompiler.Compile(recipe, options);
+
+        // Reading the pixels runs the plan's import when it has one: a native frame converts here, once, and
+        // reports what it cost. The view is what every section below expects either way.
         var buffer = CompiledPlanExecutor.ExecuteFrame(compiled, input[0].Pixels.View, _pool);
         var result = input.ReplaceBuffer(buffer, input.CodecMetadata, _orientation);
         if (!ReferenceEquals(input, _source))

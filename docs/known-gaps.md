@@ -450,6 +450,26 @@ P4 的「更丰富的外部缓冲区操作」这一项，落在一个真实缺�
 诚实说明：时间差只有 4–7%，在噪声量级内，**不能声称"就地更快"**。真正的收益是两件事——跨步平面从"入口拒绝"
 变成"可用"，以及不再需要一块 23 MiB 的紧凑副本。
 
+### P4 第一步：入口保留原生表示（2026-12-05）
+
+定位 §4.1 说「是否转换由算子能力、任务要求和转换成本决定」。此前的实现是「由入口类型决定」：`Image.Load` 一定
+产出 `WorkingBuffer`，唯一能保住原生表示的 `ImageImporter.TryImportPlanar` 只在测试里被调用。现在入口能按请求
+保留原生表示。
+
+| 项 | 结果 |
+|---|---|
+| 开关 | `LoadOptions.Representation = Native`（默认 `Working`：字节、报告、分配都不变）；`SurfaceImportOptions.Representation` 同 |
+| 状态 | `Image.Representation` / `Image.Surface`；`Image.Format` 是首次读取会转成的格式，`NativeFormat` 是解码器的布局 |
+| 转换时机 | 首次读 `Pixels`，走 `ImageImporter.ToBuffer(PixelSurface, …)`（与 `FromSurface` 同一条边界），报告记在 `Image.Conversion`，`NativeFormat` 改写为产出的缓冲区 |
+| 计划 | `CompileOptions.ImportTarget`；`PlanExplanation.Notes` 首行 `import: native surface -> …`，转换不再藏在入口 |
+| 等价 | `NativeRepresentationTests`：8/16-bit PNG 与 JPEG 的 Working / Native 两条路逐字节相同 |
+| AOT | `import.native` / `import.native.plan` 两个哈希进 `run.sh` 的 `REQUIRED` |
+
+仍未做（有意留下）：YUV 原生算子、线性光、`LumaOnly`（计划已撤回，未写一行代码）。三条明确拒绝而不是近似：
+多帧源、float 源、`ImageTranscode` 的 `LoadOptions`。窄有效位（10/12-in-16）在两条路上的容器约定不同——`Load(Working)`
+保留解码器的 0..1023，surface 边界归一化成满量程 16 位——所以 10-bit 源不承诺 Working 与 Native 逐字节相同，
+原因见 `architecture.md` §5。
+
 ### 表面导入边界的三条拒绝（2026-12-02）
 
 `Image.FromSurface` 让外部帧第一次能进算子（此前 `PixelSurface` 只能到 `WorkingBuffer`），但它只承诺读得懂的布局。
@@ -1603,8 +1623,8 @@ FMA 合并、不跨 lane 求和，四个像素只是同一条式子的宽度。�
 
 **取决于是否有人用。** 在第一个真实使用者出现之前，任何"再做一个功能"的判断都缺少依据——
 现在的 0 下载意味着定位陈述（"为什么用我而不是 ImageSharp"）还没有被任何人检验过。阶段划分见
-`architecture.md` §13：P4 停在「待做」、P6 停在「不做」，依据都是这一句；P3 已由 planar 门禁结项
-（2026-12-05，本机语料 + 本地 codec main，干净克隆仍 SKIP）。
+`architecture.md` §13：P4 已开始（2026-12-05 的入口一步，见 §「P4 第一步」），其余仍停在「待做」；P6 停在「不做」，
+依据都是这一句；P3 已由 planar 门禁结项（2026-12-05，本机语料 + 本地 codec main，干净克隆仍 SKIP）。
 
 技术主张已经可以单句表述，且不依赖形容词：
 

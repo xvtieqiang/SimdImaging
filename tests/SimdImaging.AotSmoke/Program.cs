@@ -40,6 +40,23 @@ Console.WriteLine($"jpeg.bytes={jpeg.Length} sha={Hash(jpeg)}");
 using (var decoded = Image.Load(jpeg))
     Console.WriteLine($"jpeg.pixels sha={Hash(decoded.WritablePixels)}");
 
+// The opt-in native entry, under ILC: the load keeps the decoder's surface and the first read converts it
+// through the same boundary `FromSurface` uses, so these two hashes prove the deferred conversion and the
+// plan's import head survived trimming and kept the working bytes.
+using (var native = Image.Load(png, new LoadOptions { Representation = ImageRepresentation.Native }))
+{
+    if (native.Representation != ImageRepresentation.Native || native.Surface is null)
+        throw new InvalidOperationException("A native load did not keep its decoder surface.");
+
+    Console.WriteLine($"import.native sha={Hash(native.WritablePixels)}");
+    if (native.Representation != ImageRepresentation.Working)
+        throw new InvalidOperationException("Reading a native frame's pixels did not convert it.");
+
+    using var again = Image.Load(png, new LoadOptions { Representation = ImageRepresentation.Native });
+    using var piped = again.Pipe().Contrast(1.1f).ToImage();
+    Console.WriteLine($"import.native.plan sha={Hash(piped.WritablePixels)}");
+}
+
 // The native-surface boundary, under ILC: an external frame is imported through the row mapping instead of a
 // decoder, so the hash here is the only proof that the mapping survived trimming.
 {

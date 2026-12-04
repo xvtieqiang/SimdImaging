@@ -252,6 +252,8 @@
   SimdImaging.Abstractions.ImageRect.Y : System.Int32 { get; }
   SimdImaging.Abstractions.ImageRect.op_Equality(SimdImaging.Abstractions.ImageRect left, SimdImaging.Abstractions.ImageRect right) -> System.Boolean
   SimdImaging.Abstractions.ImageRect.op_Inequality(SimdImaging.Abstractions.ImageRect left, SimdImaging.Abstractions.ImageRect right) -> System.Boolean
+  SimdImaging.Abstractions.ImageRepresentation.Native = 1
+  SimdImaging.Abstractions.ImageRepresentation.Working = 0
   SimdImaging.Abstractions.LoadOptions.#ctor()
   SimdImaging.Abstractions.LoadOptions.ApplyOrientation : System.Boolean { get; set; }
   SimdImaging.Abstractions.LoadOptions.Conversion : SimdImaging.Abstractions.ConversionPolicy { get; set; }
@@ -264,6 +266,7 @@
   SimdImaging.Abstractions.LoadOptions.Pool : SimdImaging.Abstractions.IPixelPool { get; set; }
   SimdImaging.Abstractions.LoadOptions.PreferNativeScale : System.Boolean { get; set; }
   SimdImaging.Abstractions.LoadOptions.Region : SimdImaging.Abstractions.ImageRect? { get; set; }
+  SimdImaging.Abstractions.LoadOptions.Representation : SimdImaging.Abstractions.ImageRepresentation { get; set; }
   SimdImaging.Abstractions.LoadOptions.ScaleDenominator : System.Int32? { get; set; }
   SimdImaging.Abstractions.LoadOptions.ToString() -> System.String
   SimdImaging.Abstractions.LoadOptions.op_Equality(SimdImaging.Abstractions.LoadOptions? left, SimdImaging.Abstractions.LoadOptions? right) -> System.Boolean
@@ -785,10 +788,12 @@
   SimdImaging.Image.ProcessTilesTo(System.String sourcePath, System.String destinationPath, SimdImaging.Processing.ProcessingPlan plan, System.Int32 tileWidth, System.Int32 tileHeight, SimdImaging.TranscodeOptions? options, System.Threading.CancellationToken cancellationToken) -> SimdImaging.ProcessReport
   SimdImaging.Image.Psnr(SimdImaging.Image other) -> System.Double
   SimdImaging.Image.RadialGradient(SimdImaging.Abstractions.ImageRect rect, System.Single centreX, System.Single centreY, System.Single radius, SimdImaging.Abstractions.RgbaColor inner, SimdImaging.Abstractions.RgbaColor outer) -> System.Void
+  SimdImaging.Image.Representation : SimdImaging.Abstractions.ImageRepresentation { get; }
   SimdImaging.Image.SamplePixel(System.Single x, System.Single y, SimdImaging.Processing.Resampler resampler) -> SimdImaging.Abstractions.RgbaColor
   SimdImaging.Image.Save(SimdImaging.Image image, System.String path, SimdImaging.Abstractions.SaveOptions? options, System.Threading.CancellationToken cancellationToken) -> System.Void
   SimdImaging.Image.Ssim(SimdImaging.Image other) -> System.Double
   SimdImaging.Image.Statistics() -> System.ValueTuple<SimdImaging.Processing.ChannelStatistics, SimdImaging.Processing.ChannelStatistics, SimdImaging.Processing.ChannelStatistics, SimdImaging.Processing.ChannelStatistics>
+  SimdImaging.Image.Surface : SimdImaging.Abstractions.PixelSurface { get; }
   SimdImaging.Image.SweepGradient(SimdImaging.Abstractions.ImageRect rect, System.Single centreX, System.Single centreY, SimdImaging.Abstractions.RgbaColor from, SimdImaging.Abstractions.RgbaColor to, System.Single startAngleDegrees) -> System.Void
   SimdImaging.Image.Transcode(System.String sourcePath, System.String destinationPath, SimdImaging.Abstractions.MediaMetadata? metadata, SimdImaging.Abstractions.SaveOptions? options, System.Threading.CancellationToken cancellationToken) -> System.Void
   SimdImaging.Image.TryLoad(System.IO.Stream stream, SimdImaging.Image& image, SimdImaging.Abstractions.LoadOptions? options, System.Threading.CancellationToken cancellationToken) -> System.Boolean
@@ -808,7 +813,9 @@
   SimdImaging.ImageExporter.Encode(SimdImaging.Image image, SimdImaging.Abstractions.ContainerFormat format, SimdImaging.Abstractions.SaveOptions? options, System.Threading.CancellationToken cancellationToken, SimdImaging.Abstractions.ConversionReport& report) -> System.Byte[]
   SimdImaging.ImageFrame.Dispose() -> System.Void
   SimdImaging.ImageFrame.Duration : System.TimeSpan? { get; }
+  SimdImaging.ImageFrame.IsNative : System.Boolean { get; }
   SimdImaging.ImageFrame.Pixels : SimdImaging.Abstractions.WorkingBuffer { get; }
+  SimdImaging.ImageFrame.Surface : SimdImaging.Abstractions.PixelSurface { get; }
   SimdImaging.ImageImporter.Describe(SimdImaging.DecodedImage source) -> SimdImaging.Abstractions.ImageDescriptor
   SimdImaging.ImageImporter.Import(SimdImaging.DecodedImage source) -> SimdImaging.ImportedImage
   SimdImaging.ImageImporter.NativeFormatOf(SimdImaging.DecodedImage source) -> SimdImaging.Abstractions.PixelFormatDescriptor
@@ -1979,6 +1986,7 @@
   SimdImaging.SurfaceImportOptions.GetHashCode() -> System.Int32
   SimdImaging.SurfaceImportOptions.Metadata : SimdImaging.Abstractions.MediaMetadata? { get; set; }
   SimdImaging.SurfaceImportOptions.Pool : SimdImaging.Abstractions.IPixelPool { get; set; }
+  SimdImaging.SurfaceImportOptions.Representation : SimdImaging.Abstractions.ImageRepresentation { get; set; }
   SimdImaging.SurfaceImportOptions.ToString() -> System.String
   SimdImaging.SurfaceImportOptions.op_Equality(SimdImaging.SurfaceImportOptions? left, SimdImaging.SurfaceImportOptions? right) -> System.Boolean
   SimdImaging.SurfaceImportOptions.op_Inequality(SimdImaging.SurfaceImportOptions? left, SimdImaging.SurfaceImportOptions? right) -> System.Boolean
@@ -2123,6 +2131,7 @@ enum SimdImaging.Abstractions.ExecutionFallbackReason
 enum SimdImaging.Abstractions.ExecutionMode
 enum SimdImaging.Abstractions.ExecutionPolicy
 enum SimdImaging.Abstractions.ImageLayout
+enum SimdImaging.Abstractions.ImageRepresentation
 enum SimdImaging.Abstractions.MediaChromaLocation
 enum SimdImaging.Abstractions.MediaColorPrimaries
 enum SimdImaging.Abstractions.MediaFloatSemantics

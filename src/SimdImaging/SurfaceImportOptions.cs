@@ -15,6 +15,18 @@ public sealed record SurfaceImportOptions
     /// tone policy at this boundary.</summary>
     public WorkingFormat Format { get; init; } = WorkingFormat.Rgba8;
 
+    /// <summary>
+    /// Whether the surface is converted now (<see cref="ImageRepresentation.Working"/>, the default) or copied
+    /// as it is (<see cref="ImageRepresentation.Native"/>).
+    /// <para>
+    /// Native copies the caller's pixels into a lease the image owns, without converting them: the descriptor,
+    /// the plane offsets and the colour signalling survive, and <see cref="Format"/> describes what the first
+    /// pixel read will convert into. The copy is deliberate — the caller's lease may die with the frame, and an
+    /// image that aliased it would read freed memory.
+    /// </para>
+    /// </summary>
+    public ImageRepresentation Representation { get; init; } = ImageRepresentation.Working;
+
     /// <summary>Where the working buffer is rented from; null uses the shared pool.</summary>
     public IPixelPool? Pool { get; init; }
 

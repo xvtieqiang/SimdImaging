@@ -15,8 +15,27 @@ public sealed record TranscodeOptions
     /// <summary>Defaults: whole file, default load/save options, default execution, no region.</summary>
     public static TranscodeOptions Default { get; } = new();
 
-    /// <summary>Decode options shared with <see cref="Image.Load(string, LoadOptions?, CancellationToken)"/>.</summary>
-    public LoadOptions Load { get; init; } = LoadOptions.Default;
+    /// <summary>Decode options shared with <see cref="Image.Load(string, LoadOptions?, CancellationToken)"/>.
+    /// <para><see cref="ImageRepresentation.Native"/> is refused: a transcode pulls rows straight from the codec,
+    /// so there is no decoded surface for it to hand to a plan. The native path is
+    /// <c>Image.Load(..., Native)</c> followed by a pipeline.</para>
+    /// </summary>
+    /// <exception cref="NotSupportedException">The options ask for a native representation.</exception>
+    public LoadOptions Load
+    {
+        get => _load;
+        init
+        {
+            ArgumentNullException.ThrowIfNull(value);
+            if (value.Representation == ImageRepresentation.Native)
+                throw new NotSupportedException(
+                    "ImageTranscode reads rows straight from the codec, so it has no native surface to hand to a " +
+                    "plan. Load the file with Image.Load and Representation.Native, then run the chain on the image.");
+            _load = value;
+        }
+    }
+
+    private readonly LoadOptions _load = LoadOptions.Default;
 
     /// <summary>Encode options shared with <see cref="Image.Save(Image, string, SaveOptions?, CancellationToken)"/>.</summary>
     public SaveOptions Save { get; init; } = SaveOptions.Default;

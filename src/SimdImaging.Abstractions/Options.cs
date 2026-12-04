@@ -13,8 +13,24 @@ public sealed record LoadOptions
     /// <see cref="WorkingFormat.Rgba32F"/>. Asking for a narrower format is allowed and happens once, in a single
     /// row conversion; asking for <see cref="WorkingFormat.Rgba32F"/> from an integer source is allowed
     /// too, but is a widening, not a linearization.
+    /// <para>With <see cref="Representation"/> set to <see cref="ImageRepresentation.Native"/> this is the format
+    /// the first pixel read converts into, not the layout the decoder's bytes are stored in.</para>
     /// </summary>
     public WorkingFormat? Format { get; init; }
+
+    /// <summary>
+    /// Whether the decoded pixels are converted at the door (<see cref="ImageRepresentation.Working"/>, the
+    /// default) or kept as the decoder produced them (<see cref="ImageRepresentation.Native"/>).
+    /// <para>
+    /// Working is the fast path for ordinary RGB/JPEG/PNG use: one conversion, on the codec's own converter, and
+    /// nothing native survives. Native is the entry for a caller whose next step is a plan or a surface hand-off:
+    /// the decode stops at the surface, and the conversion becomes the plan's first step, where its loss is
+    /// reported instead of assumed.
+    /// </para>
+    /// <para>Native is refused for a multi-frame source: the frame reader composes each frame through the
+    /// codec's RGBA path, and there is no native surface per frame to keep.</para>
+    /// </summary>
+    public ImageRepresentation Representation { get; init; } = ImageRepresentation.Working;
 
     /// <summary>
     /// What a load is allowed to lose while fitting the source into the requested working format.

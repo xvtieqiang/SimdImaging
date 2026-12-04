@@ -529,6 +529,8 @@ public sealed record LoadOptions
 
 2026-12-02 同一天补上出口：`Image.CopyTo(PixelSurface, …)` 写指定帧（默认第 0 帧），`PixelSurface.WritableBytes` 只给可写租约。packed 目标复用 `WorkingBuffer.TryCopyTo` 的唯一一套行映射（Bgra / Rgb / Gray 的布局规则、16→8 取高字节），因此导入—导出—导入是逐字节闭环；16 位工作图写进 8 位表面仍需 `AllowBitDepthReduction`，并把损失记进返回的 `ConversionReport`。**窄有效位（10/12-in-16）不再是拒绝**：LSB 对齐按有效位重标定、MSB 对齐保留高位，两条规则与导入对称且双射（`NarrowDepthTests`、`TenBitDestination_MapsTheFullRangeValueIntoItsValidBits`）。**planar / semi-planar YCbCr 也是写目标**：`Image.CopyYuv` 把每个平面的 offset / stride 直接交给 `YuvConversion.FromRgba`，矩阵、range 与色度几何与导入是同一份声明，色度在子采样块内先平均再量化（`YuvExportTests`）。明确拒绝预乘 alpha、加宽 pixel stride、带 alpha 平面的 YUV 目标；只读租约在任何像素被写之前抛 `InvalidOperationException`。`AotSmoke` 的 `export.surface` / `export.yuv` 哈希把它钉在 ILC 下，4K packed 实测 28.4–36.1 ms、0 KiB 分配（见 `measurements.md`）。
 
+2026-12-05 入口开始按表示决策，而不是按类型。此前 `Image.Load` 一定产出 `WorkingBuffer`：解码器给出什么布局，到了门口都变成 RGBA，`PixelSurface` 只活在 `FromSurface` 这一条旁路上。现在 `LoadOptions.Representation` 可以选择 `Native`：解码止于 surface（有平面解码器时是 Y/Cb/Cr 三平面，否则把 codec 的交错光栅拷进自有租约），`Image.Representation` / `Image.Surface` 说出真相，`Image.Format` 是「第一次读取会转成什么」。首次读 `Pixels` 时才走 `ImageImporter.ToBuffer(PixelSurface, …)` —— 与 `FromSurface` 同一条边界、同一份策略和报告 —— 转换完释放原生租约，并把描述符改写成产出的缓冲区（`NativeFormat`）。计划侧由 `CompileOptions.ImportTarget` 记录这次导入，`PlanExplanation.Notes` 的第一行是 `import: native surface -> Rgba8`，所以转换从「入口的常量」变成「计划里说得出口的一步」。默认仍是 `Working`：普通 RGB/JPEG/PNG 路径的字节、报告、分配都不变（`NativeRepresentationTests` 把 8/16-bit 的 Working 与 Native 两条路逐字节比对）。三条边界明确拒绝而不是近似：多帧源（逐帧只有 codec 合成的 RGBA）、float 源（surface 边界没有 tone 策略）、以及 `ImageTranscode` 的 `LoadOptions`（它从 codec 拉行，没有 surface 可交）。窄有效位（10/12-in-16）在两条路上不是同一种容器约定：`Load(Working)` 保留解码器的 0..1023，surface 边界把它归一化成满量程 16 位 —— 这是 `FromSurface` 早已固定的规则，`NativeFormat` 在转换后跟着改写，因此导出降位仍按产出的位深重缩放。
+
 2026-12-05 补上 packed 4:2:2 YCbCr 的导入。此前 `NativeSurfaceImport` 与 `ImageDescriptor` 各自写着「YCbCr 永远不 packed」，
 于是 YUY2 / UYVY / Y210 —— 视频管线里最常见的三种形状 —— 在入口被拒且说不出理由。现在 `ImageDescriptor` 认这一个
 packed YCbCr 形状：宽度按 2 像素一组、偶数、平面按组计（`RequirePackedYuv422`），`YuvLayout` 多了一组
@@ -1813,12 +1815,13 @@ Console.WriteLine($"Tier: Avx512={SimdTier.Avx512} Avx2={SimdTier.Avx2} V128={Si
 | **P1 转换与色彩契约** | 从原生表示进入工作核心的规则：导入导出、策略、损失可报告 | **已完成** | `ImageImporter` / `ImageExporter` / `ConversionPolicy` / `ConversionReport`；`import.surface` / `export.surface` 在 AOT 与三档矩阵内；边界吞吐见 `measurements.md` |
 | **P2 现有核心适配** | 在不破坏 `Image` / `Pipeline` 的前提下接入新契约 | **已完成（2026-12-03）** | `Image.Load` 与 `Image.FromSurface` 走同一个 `ImageImporter.ToBuffer`；`ImageIo.CopyDecoded` 已删除，不留第二条转换规则 |
 | **P3 AVIF 真实验证** | 用复杂真实数据验证架构，而不是围绕 AVIF 设计架构 | **已完成（2026-12-05）** | 本机带语料跑通 planar 门禁：`[planar] observed: failed=0 passed=2 skipped=0`，样本覆盖 4:2:0 / 4:4:4、8/10/12-bit、full/limited、未声明 / BT.709 / BT.2020 NCL。语料与本地 codec main 都不入库，所以干净克隆仍打印 SKIP——证据是「有料时真的跑」，不是「默认绿」。范围与逐样本拒绝表见 `known-gaps.md` §planar |
-| **P4 数据表示与算子能力扩展** | 只在真实需求与测量收益支持时扩展 | **待做** | YUV 原生算子、线性光、更丰富的外部缓冲；**不建立「格式 × 算子」全面支持承诺** |
+| **P4 数据表示与算子能力扩展** | 只在真实需求与测量收益支持时扩展 | **进行中（2026-12-05）** | 第一步是入口：`ImageRepresentation` / `LoadOptions.Representation` / `Image.Surface`，计划用 `ImportTarget` 记录导入，见 §5 与契约 42。仍未做：YUV 原生算子、线性光、`LumaOnly`（计划已撤回，未写一行代码）；**不建立「格式 × 算子」全面支持承诺** |
 | **P5 Media Frame Processing** | 复用图像核心处理外部解码帧 | **已完成（2026-12-03）** | `MediaFrame` / `FrameSequence` / `ImageBatch` / `TimeBase`；有界在途 + 背压、逐帧释放、真实解码帧与单图路径逐字节相同。验收对照见 `known-gaps.md` §P5 |
 | **P6 异构计算评估** | 真实需求与测量支持时再评估 GPU | **不做（当前阶段）** | 与 NativeAOT + 纯托管 + 确定性三条约束冲突，见 §1.2 |
 
 **推进条件不是「功能做完了」。** 在第一个真实使用者出现之前，再做一个功能缺少依据 —— 这条判定在
-`known-gaps.md` 结尾，也是引擎冻结的依据。所以 P4 停在「待做」不是遗漏，P6 停在「不做」是决策；
+`known-gaps.md` 结尾，也是引擎冻结的依据。所以 P4 停在「进行中」而不是「已完成」：入口这一步有定位依据
+（§4.1 的「是否转换由任务要求决定」），但 YUV 原生算子仍然没有需求证据。P6 停在「不做」是决策；
 两者与「暂时没轮到」不是一回事。P3 的结项方式不同：它要的证据本来就是「有真实数据时门禁真的跑」，
 2026-12-05 在本机补齐了这份数据，没有新增任何功能。
 

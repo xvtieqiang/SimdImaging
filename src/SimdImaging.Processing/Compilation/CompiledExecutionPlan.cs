@@ -96,7 +96,8 @@ internal sealed class CompiledExecutionPlan
         WorkspacePlan workspace,
         IReadOnlyList<CompiledStepInfo> stepInfo,
         RegionCost regionCost,
-        IReadOnlyList<string> explanation)
+        IReadOnlyList<string> explanation,
+        WorkingFormat? importTarget = null)
     {
         Recipe = recipe;
         Steps = Array.AsReadOnly(steps.ToArray());
@@ -113,6 +114,7 @@ internal sealed class CompiledExecutionPlan
         StepInfo = Array.AsReadOnly(stepInfo.ToArray());
         RegionCost = regionCost;
         Explanation = Array.AsReadOnly(explanation.ToArray());
+        ImportTarget = importTarget;
 
         // A compiled plan is built once and executed many times. Keep each operator section's nested plan here
         // so the section's ExecutionShapeFor cache (folded steps + segment split) survives across runs. Building
@@ -185,4 +187,12 @@ internal sealed class CompiledExecutionPlan
 
     /// <summary>One line per decision: step semantics, fusion, backend, refusal.</summary>
     internal IReadOnlyList<string> Explanation { get; }
+
+    /// <summary>The working format the native source converts into before the first section, or null when the
+    /// source is already a working buffer. The caller performs the conversion when it supplies the source
+    /// pixels; the plan exists to say it is needed and what it costs.</summary>
+    internal WorkingFormat? ImportTarget { get; }
+
+    /// <summary>True when the source is a native surface that this plan converts first.</summary>
+    internal bool HasImport => ImportTarget is not null;
 }

@@ -70,7 +70,10 @@ public static class ImageImporter
     /// <exception cref="ArgumentNullException"><paramref name="source"/> is null.</exception>
     /// <exception cref="InvalidDataException">The raster's channel count or sample format is not one this
     /// contract reads, or the data is shorter than the layout requires.</exception>
-    public static ImageDescriptor Describe(DecodedImage source)
+    public static ImageDescriptor Describe(DecodedImage source) =>
+        Describe(source, MediaColorInfo.Unknown);
+
+    internal static ImageDescriptor Describe(DecodedImage source, MediaColorInfo color)
     {
         ArgumentNullException.ThrowIfNull(source);
         var decoded = source.CodecValue;
@@ -89,7 +92,7 @@ public static class ImageImporter
 
         var plane = new PlaneDescriptor(PlaneRole.Color, format, decoded.Width, decoded.Height);
         var descriptor = new ImageDescriptor(decoded.Width, decoded.Height, ImageLayout.Packed, format, [plane],
-            MediaColorInfo.Unknown);
+            color);
 
         var required = plane.RequiredLength;
         if (decoded.Pixels.Length < required)
@@ -98,6 +101,24 @@ public static class ImageImporter
                 $"which needs {required} B, but produced {decoded.Pixels.Length} B.");
 
         return descriptor;
+    }
+
+    /// <summary>Copies a surface byte for byte, keeping its descriptor, strides and metadata. Used where the
+    /// pixels must outlive the lease they arrived on and must not be converted to do so.</summary>
+    internal static PixelSurface CopySurface(PixelSurface source, IPixelPool? pool)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var lease = PixelLease.Own((pool ?? ArrayPixelPool.Shared).Rent(checked((int)source.Length)));
+        try
+        {
+            source.Bytes.CopyTo(lease.WritableMemory.Span);
+            return PixelSurface.Create(source.Descriptor, lease, source.Metadata);
+        }
+        catch
+        {
+            lease.Dispose();
+            throw;
+        }
     }
 
     /// <summary>The source's storage format: container width plus the number of valid bits the decoder reported.
@@ -694,6 +715,9 @@ public static class ImageImporter
     // Internal codec-facing overloads: the decode paths already hold an IDecodedImage. They wrap once here
     // instead of at every call site; the public surface only ever names our own type.
     internal static ImageDescriptor Describe(IDecodedImage decoded) => Describe(new DecodedImage(decoded));
+
+    internal static ImageDescriptor Describe(IDecodedImage decoded, MediaColorInfo color) =>
+        Describe(new DecodedImage(decoded), color);
 
     internal static PixelFormatDescriptor NativeFormatOf(IDecodedImage decoded) =>
         NativeFormatOf(new DecodedImage(decoded));

@@ -74,7 +74,17 @@ public sealed partial class Image
         // An animation or a multi-page document needs the session: it owns the frame reader and the compositing
         // state. A still keeps the zero-copy span path.
         if (info.FrameCount > 1)
+        {
+            if (options.Representation == ImageRepresentation.Native)
+                throw new NotSupportedException(
+                    "A multi-frame source has no native representation: the frame reader composes each frame " +
+                    "through the codec's RGBA path, so there is no decoder surface per frame to keep. Load it " +
+                    "as Working and select a frame.");
             return LoadFrames(data.ToArray(), options, decodeOptions, info, cancellationToken);
+        }
+
+        if (options.Representation == ImageRepresentation.Native)
+            return LoadNative(data, options, decodeOptions, info, cancellationToken);
 
         if (!ImageCodecs.TryDecode(data, out var decoded, decodeOptions, cancellationToken))
             throw new InvalidDataException("The header was recognised but the pixel data could not be decoded.");
@@ -218,6 +228,112 @@ public sealed partial class Image
             NativeFormat = nativeFormat,
             Conversion = conversion,
         };
+    }
+
+    /// <summary>
+    /// Decodes without converting: the image holds the decoder's own surface, and the first pixel read converts
+    /// it under the load's loss policy. The planar path keeps the three planes and the matrix, range and siting
+    /// the file declared; every other case copies the codec's interleaved raster into a lease the image owns.
+    /// </summary>
+    private static Image LoadNative(ReadOnlySpan<byte> data, LoadOptions options, DecodeOptions decodeOptions,
+        ImageInfo info, CancellationToken cancellationToken)
+    {
+        var format = options.Format ?? MediaContractAdapter.FromCodecSampleFormat(info.SampleFormat);
+
+        // The planar decoder takes the whole file and no decode options: a region, a scale or an orientation
+        // would be silently ignored, so it is only used when the caller asked for none of them.
+        var plain = !options.ApplyOrientation && options.Region is null && (options.ScaleDenominator ?? 1) == 1;
+        if (plain && ImageImporter.TryImportPlanar(data, options.Pool, out var planar))
+        {
+            var surface = planar!;
+            try
+            {
+                var descriptor = surface.Descriptor;
+                var metadata = ReadMetadata(data);
+                var image = BuildNative(surface, format, options, info, metadata, info.ColorEncoding);
+                // The planes carry the matrix and range; the header carries primaries, transfer and ICC. A
+                // conversion has not happened, so the surface's own signalling is the truthful one.
+                var header = MediaContractAdapter.FromCodec(info.ColorEncoding, metadata);
+                image.Color = new MediaColorInfo(
+                    header.Signalling, header.Primaries, header.Transfer,
+                    descriptor.Color.Matrix, descriptor.Color.FullRange, descriptor.Color.Chroma,
+                    descriptor.Color.FloatSemantics, descriptor.Color.Icc, descriptor.Color.Hdr);
+                return image;
+            }
+            catch
+            {
+                surface.Dispose();
+                throw;
+            }
+        }
+
+        if (!ImageCodecs.TryDecode(data, out var decoded, decodeOptions, cancellationToken))
+            throw new InvalidDataException("The header was recognised but the pixel data could not be decoded.");
+
+        using (decoded)
+        {
+            var color = MediaContractAdapter.FromCodec(decoded.ColorEncoding, decoded.Metadata);
+            var descriptor = ImageImporter.Describe(decoded, color);
+            if (descriptor.PrimaryFormat.Sample == SampleType.Float32)
+                throw new NotSupportedException(
+                    "The surface boundary has no float import: converting float samples to integers needs a tone " +
+                    "policy it does not have. Load as Working, which widens floats through the codec's converter.");
+            var lease = PixelLease.Own((options.Pool ?? ArrayPixelPool.Shared)
+                .Rent(checked((int)descriptor.Planes[0].RequiredLength)));
+            PixelSurface surface;
+            try
+            {
+                decoded.Pixels.CopyTo(lease.WritableMemory.Span);
+                surface = PixelSurface.Create(descriptor, lease, MediaContractAdapter.FromCodec(decoded.Metadata));
+            }
+            catch
+            {
+                lease.Dispose();
+                throw;
+            }
+
+            try
+            {
+                return BuildNative(surface, format, options, info, decoded.Metadata, decoded.ColorEncoding);
+            }
+            catch
+            {
+                surface.Dispose();
+                throw;
+            }
+        }
+    }
+
+    /// <summary>Wraps a decoder surface as an image whose frames still hold it.</summary>
+    private static Image BuildNative(PixelSurface surface, WorkingFormat format, LoadOptions options,
+        ImageInfo info, ImageMetadata metadata, ColorEncoding encoding)
+    {
+        var descriptor = surface.Descriptor;
+        var outputInfo = new ImageInfo(descriptor.Width, descriptor.Height, 4,
+            MediaContractAdapter.ToCodecSampleFormat(format))
+        {
+            Format = info.Format,
+            BitDepth = info.BitDepth,
+            Orientation = options.ApplyOrientation ? ImageOrientation.Normal : info.Orientation,
+            FrameCount = 1,
+            ColorEncoding = encoding,
+            Resolution = info.Resolution,
+            HasThumbnail = info.HasThumbnail,
+        };
+
+        return new Image([new ImageFrame(surface, format, options.Conversion, options.Pool, null)],
+            outputInfo, format, encoding, metadata)
+        {
+            NativeFormat = descriptor.PrimaryFormat,
+        };
+    }
+
+    /// <summary>The metadata blocks a planar decode does not carry. The codec documents this as a whole-file
+    /// read, which is why it only happens on the opt-in native path.</summary>
+    private static ImageMetadata ReadMetadata(ReadOnlySpan<byte> data)
+    {
+        using var session = ImageDecoder.Open(data.ToArray());
+        return session.Metadata;
     }
 
     /// <summary>Like <see cref="Load(ReadOnlySpan{byte}, LoadOptions?, CancellationToken)"/>, but returns false instead

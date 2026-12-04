@@ -20,6 +20,8 @@ internal static class PipelineCompiler
         ArgumentOutOfRangeException.ThrowIfNegative(options.BandRows);
 
         var explanation = new List<string>();
+        if (options.ImportTarget is { } importTarget)
+            explanation.Add($"import: native surface -> {importTarget}, whole frame, before step 0");
         var steps = new List<PlanStep>();
         var sections = new List<CompiledSection>();
         var states = new List<SectionState>();
@@ -195,7 +197,8 @@ internal static class PipelineCompiler
         // included) is the caller's geometry. The workspace above was estimated with the same option, so it resolved
         // the same band rule (policy band, then ExecBandRows over the section's segmentation) the executor will.
         return new CompiledExecutionPlan(recipe, steps, sections, backend, streamRefusal, regionRefusal,
-            tileRefusal, width, height, sizeKnown, options.BandRows, workspace, stepInfo, regionCost, explanation);
+            tileRefusal, width, height, sizeKnown, options.BandRows, workspace, stepInfo, regionCost, explanation,
+            options.ImportTarget);
     }
 
     /// <summary>
@@ -348,6 +351,14 @@ internal static class PipelineCompiler
         CompileOptions options, out string? blocked)
     {
         blocked = null;
+        if (options.ImportTarget is not null)
+        {
+            // The rows exist only after the import, and the import reads the whole surface: a row source would
+            // have to materialise the frame before it produced its first row, which is not a stream.
+            blocked = "the source is a native surface; its import runs whole before the first row";
+            return StreamRefusal.None;
+        }
+
         if (options.ObserveSteps)
         {
             blocked = "an observer asks for every step's full output";

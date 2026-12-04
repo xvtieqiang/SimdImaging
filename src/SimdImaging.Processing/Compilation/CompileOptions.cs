@@ -15,6 +15,17 @@ internal sealed record CompileOptions
     /// <summary>Working format of the source.</summary>
     internal WorkingFormat SourceFormat { get; init; }
 
+    /// <summary>
+    /// The working format a native source converts into before the first section, or null when the source is
+    /// already a working buffer.
+    /// <para>
+    /// This is a decision, not a description: the caller that supplies the source pixels performs the conversion
+    /// exactly when the plan says it is needed, so the plan's explanation and its report can name the import
+    /// instead of hiding it in the entry.
+    /// </para>
+    /// </summary>
+    internal WorkingFormat? ImportTarget { get; init; }
+
     /// <summary>What the source can do. Defaults to a rewound file: seekable, replayable, stable.</summary>
     internal SourceCapabilities Source { get; init; } = SourceCapabilities.Seekable | SourceCapabilities.Replayable |
                                                        SourceCapabilities.StableContent;
