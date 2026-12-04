@@ -71,12 +71,20 @@ public sealed class TwoInputCombineTests
         using var image = Ramp(width, height);
         var view = image[0].Pixels.View;
 
+        // One worker, on purpose. The property is "a table per BAND"; with several workers the same reading also
+        // carries each worker's first-use allocations — the pool's first block, the band scratch — whenever the
+        // thread pool brings a worker up during the measured run. That is load-dependent, and it made this test
+        // fail inside the full suite while passing alone: sharpen is measured first, so its reading was the one
+        // that paid for workers blur's warm-up had not started yet. One worker is fully warmed by the runs below,
+        // and BandRows is explicit here, so the plan is still cut into the same 17 bands.
+        var options = new ExecuteOptions { MaxDegreeOfParallelism = 1 };
+
         // Warm the pool, the lazy table and the JIT, or the first call's cost lands in the reading.
         for (var i = 0; i < 3; i++)
-            using (plan.Execute(view)) { }
+            using (plan.ExecuteWithOptions(view, options)) { }
 
         var before = GC.GetTotalAllocatedBytes(precise: true);
-        using (plan.Execute(view)) { }
+        using (plan.ExecuteWithOptions(view, options)) { }
         return GC.GetTotalAllocatedBytes(precise: true) - before;
     }
 
