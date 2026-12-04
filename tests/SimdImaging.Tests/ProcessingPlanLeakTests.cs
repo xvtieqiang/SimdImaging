@@ -40,8 +40,9 @@ public class ProcessingPlanLeakTests
         }
         catch
         {
-            // Parallel.For wraps worker exceptions in AggregateException; the shape is irrelevant
-            // here, only that control left Execute through the exceptional path.
+            // The shape is irrelevant here, only that control left Execute through the exceptional path.
+            // The type itself is preserved: RowParallel rethrows the first worker failure unwrapped, which
+            // ExecutionExceptionContractTests pins.
             return true;
         }
     }

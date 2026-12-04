@@ -1346,9 +1346,13 @@ SIMD 查表先例——`PointLut.ApplyRgba8` 也是标量——所以这不是�
   `ProcessingPlan.MapSource` 委托 `HaloFootprint.Expand`，夹紧算术只剩一份；行泵改用接收绝对 `top/bottom` 的
   `RunWindow` 重载，不再用 `bandTop / _bandRows` 反推行号。
 
-**仍未做（有意留下）**：核内异常仍以 `AggregateException` 逃逸（测试的 `Throws()` 明确不约束形状）；`WorkingBuffer`
-每个实例都是 finalizable（`using` 会 `SuppressFinalize`，但对象本身仍进终结队列）；`MaxWorkingBytes` 与
-`WorkspaceManager` 两套预算互不引用。三条都不产生错图，留待有真实需求时再动。
+**仍未做（有意留下）**：`WorkingBuffer` 每个实例都是 finalizable（`using` 会 `SuppressFinalize`，但对象本身仍进终结队列）；
+`MaxWorkingBytes` 与 `WorkspaceManager` 两套预算互不引用。两条都不产生错图，留待有真实需求时再动。
+
+**已修（2026-12-05）**：核内异常不再以 `AggregateException` 逃逸。`RowParallel` 的两个并行入口把 worker 的第一个
+失败原样重抛（`ExceptionDispatchInfo`，保留原始栈），取消仍是 `OperationCanceledException`。原来那句「测试的
+`Throws()` 明确不约束形状」正是它长期存在的原因——`ExecutionExceptionContractTests` 现在钉住
+`InvalidDataException` / `ArgumentException` 两种类型，并断言 `LastWorkerCount > 1`，保证失败真的来自 band worker。
 
 ## 编译期与运行期的形状收敛（2026-11-28，第三轮）
 

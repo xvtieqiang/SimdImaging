@@ -1,3 +1,5 @@
+using System.Runtime.ExceptionServices;
+
 namespace SimdImaging.Processing.Internal;
 
 /// <summary>
@@ -154,10 +156,7 @@ internal static class RowParallel
 
         // Only allocate ParallelOptions when there is a token to observe: the uncancellable path is the
         // hot one (every operator's own band loop) and must not grow an allocation.
-        if (cancellation.CanBeCanceled)
-            Parallel.For(0, workers, new ParallelOptions { CancellationToken = cancellation }, Run);
-        else
-            Parallel.For(0, workers, Run);
+        RunWorkers(workers, Run, cancellation);
     }
 
     internal static void For(int width, int height, Action<int, int> body) =>
@@ -194,9 +193,35 @@ internal static class RowParallel
             body(start, Math.Min(start + band, height));
         }
 
-        if (cancellation.CanBeCanceled)
-            Parallel.For(0, workers, new ParallelOptions { CancellationToken = cancellation }, Run);
-        else
-            Parallel.For(0, workers, Run);
+        RunWorkers(workers, Run, cancellation);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="body"/> over <paramref name="workers"/> indices and lets the first failure out
+    /// <b>unwrapped</b>. <c>Parallel.For</c> collects worker exceptions into an <c>AggregateException</c>, which
+    /// would break the contract the library states for itself: untrusted input fails with
+    /// <see cref="InvalidDataException"/> and a caller mistake with <see cref="ArgumentException"/> /
+    /// <see cref="NotSupportedException"/>. A caller writing <c>catch (InvalidDataException)</c> would miss a
+    /// decode failure that happened inside a band, so the type a caller can act on has to survive the split.
+    /// <para>
+    /// Cancellation keeps its own shape: a cancelled token still produces <c>OperationCanceledException</c>,
+    /// including when a worker is the one that observed it. The other exceptions in the aggregate are dropped —
+    /// they are normally the same band failing on the same input, and the first one is the failure that stopped
+    /// the run.
+    /// </para>
+    /// </summary>
+    private static void RunWorkers(int workers, Action<int> body, CancellationToken cancellation)
+    {
+        try
+        {
+            if (cancellation.CanBeCanceled)
+                Parallel.For(0, workers, new ParallelOptions { CancellationToken = cancellation }, body);
+            else
+                Parallel.For(0, workers, body);
+        }
+        catch (AggregateException aggregate) when (aggregate.InnerExceptions.Count > 0)
+        {
+            ExceptionDispatchInfo.Capture(aggregate.InnerExceptions[0]).Throw();
+        }
     }
 }

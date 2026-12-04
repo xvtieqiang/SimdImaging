@@ -53,6 +53,7 @@ public class ContractsTests
         (38, nameof(ImageColourContractTests)),
         (39, nameof(ImageColourContractTests)),
         (40, nameof(PackedYuvImportTests)),
+        (41, nameof(ExecutionExceptionContractTests)),
     ];
 
     [Fact]
@@ -71,8 +72,8 @@ public class ContractsTests
     [Fact]
     public void ContractIdsAreDenseAndNoneIsUnanchored()
     {
-        Contracts.Length.ShouldBe(40, "docs/contracts.md lists 40; update both together");
-        Contracts.Select(c => c.Id).ShouldBe(Enumerable.Range(1, 40));
+        Contracts.Length.ShouldBe(41, "docs/contracts.md lists 41; update both together");
+        Contracts.Select(c => c.Id).ShouldBe(Enumerable.Range(1, 41));
         Contracts.ShouldAllBe(c => !string.IsNullOrWhiteSpace(c.Anchor));
     }
 }
