@@ -1,8 +1,8 @@
 # SimdImaging 架构设计（v0.1）
 
-> 状态：**设计契约 + 实施记录（2026-11-29）**。**M0–M18 全部里程碑已收口**（M15 于 2026-11-29 关闭：
-> 性能门禁 18 条设闸、契约表 30 条、AotSmoke 77 条 hash 无悬空）。M2–M4 的出口条件于 2026-11-26 关闭，
-> 其中「0 B/op」与 8K gaussian-blur 是**重新定义/接受偏差**而非达成，口径见 §11。
+> 状态：**设计契约 + 实施记录**。里程碑 M0–M18 已全部收口（M15 于 2026-11-29 关闭），逐行判定见 §11；
+> M2–M4 的出口条件于 2026-11-26 关闭，其中「0 B/op」与 8K gaussian-blur 是**重新定义/接受偏差**而非达成，口径见 §11。
+> **当前阶段：P0 / P1 / P2 / P3 / P5 已完成，引擎冻结；P4 待做，P6 不做（§13）。**
 > §11 中带「已完成」与实测数字的行是记录，未标记的行仍是待兑现的设计。
 > **本文档回答「设计是什么」，不是「为什么是这样」**——公式与适用边界的依据在 [`theory-baseline.md`](theory-baseline.md)，
 > 声明是否站得住的逐条核对在 [`engine-positioning-audit.md`](engine-positioning-audit.md)。
@@ -15,7 +15,12 @@
 
 ### 1.1 目标
 
-在 `Sdcb.SimdCodecs` 之上做**图片应用层**：解码之后、编码之前的所有像素工作 —— 几何、色彩、滤波、合成、绘制、量化、分析。
+**长期定位：面向 .NET 的高性能、自适应图像计算基础设施。** 它不负责图像或视频编解码；外部 codec 与视频
+解码器产生和消费像素，本库负责这些数据进入处理核心之后的全部 —— 接入、表示转换、图像计算、pipeline
+执行与资源管理。阶段划分见 §13。
+
+在这个定位下，本库是在 `Sdcb.SimdCodecs` 之上做**图片应用层**：解码之后、编码之前的所有像素工作 ——
+几何、色彩、滤波、合成、绘制、量化、分析。
 
 三条硬约束：
 
@@ -23,9 +28,12 @@
 2. **NativeAOT 一等公民。** 零反射、零动态代码、零 P/Invoke，`IsAotCompatible` 从第一个提交起就是 true。
 3. **确定性可审计。** 同一输入在同一台机器上，**实际运行的档位与标量档**输出**逐字节相同**；不同并行度输出相同。库里不允许存在"看运气"的算子。
 
+**职责边界**：不负责编解码、视频编解码、文字排版、GPU 后端。这些是**划出去的部分，不是待办**，逐条原因见 §1.2。
+
 > **实现状态（2026-11-29）**：AVX2 / V128 / 标量**三档全库覆盖**，逐字节一致由 CI 三档矩阵每次强制。
 >
-> **AVX-512 不是「第四档」，是一个内核的加速路径。** `Vector512` 只出现在 `Internal/PlanarConvolve.cs` 一个文件里，
+> **AVX-512 不是「第四档」，是一个内核的加速路径。** `Vector512` 只出现在 `Internal/RowConvolve.cs` 一个文件里
+> （分离卷积的一维模板：高斯/盒式模糊、RL 反卷积、接缝裁剪共用同一份水平/垂直两遍），
 > `Vector256` 覆盖 8 个文件；本机 `avx512=False`，**从未在有 AVX-512 的硬件上出过吞吐数字**。正确性用
 > `Vector512<T>` 的软件实现验证过、与本机三档逐字节相同，所以对外只能说「已实现、已验正确性、未验性能」。
 >
@@ -41,7 +49,11 @@
 | 图像编辑器式的撤销/图层栈 | 应用层要的是流水线，不是画布 |
 | EXIF/IPTC 的语义编辑 UI | 只做透传与少量字段读写，解析归 `Sdcb.SimdCodecs.Exif` |
 
-### 1.3 "超越 ImageSharp 4.x" 的判定口径
+### 1.3 基线对照：ImageSharp 4.1.3 的判定口径
+
+**基线是尺子，不是目标。** 对有对应实现的算子，对齐 ImageSharp 是底线；本库存在的理由是没有对应实现的
+那部分 —— 不持有 codec、NativeAOT 是构建门禁、跨 SIMD 档逐字节一致、常驻内存有上界（§13 与
+`known-gaps.md` 结尾的技术主张）。
 
 **基线锁定 ImageSharp 4.1.x**（2026-10 最新补丁 4.1.3，net8.0）。4.0 是一次大版本：ICC 色彩转换、色彩配置文件体系、`Convolution` 公开 API、AOT 种子（4.1 起，像素格式 + ICO/CUR/QOI）都补上了。**这些不再是差异点，只能算追赶项。**
 
@@ -49,17 +61,33 @@
 
 | # | 维度 | 目标 | 测法 |
 |---|---|---|---|
-| 1 | 端到端吞吐 | 19 个固定场景 ≥ 4.1.3，其中 resize/模糊/合成 ≥ 1.5× | 同进程 A/B，MP/s |
+| 1 | 端到端吞吐 | 21 个固定场景 ≥ 4.1.3，其中 resize/模糊/合成 ≥ 1.5× | 同进程 A/B，MP/s |
 | 2 | 稳态分配 | 融合点链单 worker **≤4 KiB/op**（实测 256 B/op）。**原目标「0 B/op」于 2026-11-26 判定不可达并撤销**，原因见 §6.1 | `GC.GetAllocatedBytesForCurrentThread` |
 | 3 | 峰值内存 | 8K 图 ≤ 2.5× 单帧 | `GC.GetTotalMemory` + WorkingSet |
 | 4 | 位深保真 | 10/16 bit 全链路不塌到 8 bit | 16-bit PNG / TIFF 往返端点误差 0。原本的 10-bit HEIF 端点**测不了**：HEIF 是独立包且需手动注册，本库不接入（`known-gaps.md`） |
-| 5 | 确定性 | **三档**（AVX2 / V128 / 标量）逐字节一致，CI 强制；AVX-512 只在 `PlanarConvolve` 一条路径，正确性经软件模拟验证、**无硬件吞吐数据**，不计入承诺 | CI 三档矩阵；AVX-512 见 `known-gaps.md` |
+| 5 | 确定性 | **三档**（AVX2 / V128 / 标量）逐字节一致，CI 强制；AVX-512 只在 `RowConvolve` 一条路径（四个算子共用），正确性经软件模拟验证、**无硬件吞吐数据**，不计入承诺 | CI 三档矩阵；AVX-512 见 `known-gaps.md` |
 | 6 | 色彩 | ICC→ICC **有独立的数值验证**，不只比"有没有" | ΔE2000 ≤ 1（矩阵/TRC），≤ 2（CLUT）。**尺子已在 M13 落地**（`ColorDifference`，Sharma 34 组参考全过）；与 4.1.3 的同图对拍**不可行**（其 profile→profile 转换 API 不公开），改为自洽验证：恒等 ΔE 0.000、sRGB→P3→sRGB 往返最大 ΔE 0.654（见 `known-gaps.md` 评估记录） |
 | 7 | AOT | 全库 NativeAOT + 零 trim 警告作为构建门禁；4.x 仍在补 AOT 种子 | publish + `warnaserror` |
 
 读法：第 1 条是唯一"可能输"的，所以它进基准而不是承诺。第 4、5、7 条是结构性的——4.x 的处理管线建在 `Image<TPixel>` 上，位深由像素类型决定，跨档位一致与全库 AOT 都不是它的契约。第 6 条从"人无我有"降级为"人对人更准"：4.x 的 ICC 是 v4.0 的新特性，我们必须在 ΔE 上赢，不能只靠"支持 ICC"这句话。
 
 **一条非技术事实**：ImageSharp 4.x 是 Six Labors Split License 1.0（商业使用按官方条款购买许可，有免费门槛）；本项目现按 Apache-2.0 发布（完整文本在 `LICENSE`，署名与第三方说明在 `NOTICE`）。这不是技术优势，但是选型时的真实差异，写进 README 的对比表里，别只放在文档里自嗨。
+
+### 1.4 成功的标准
+
+不是「支持多少种格式、有多少个算子」，也不是「比 ImageSharp 快多少」——前者是功能清单，后者是尺子。
+长期竞争力是这六条，每条都能指到一个落点：
+
+| 标准 | 落点 |
+|---|---|
+| 不同来源的数据能被准确接入，布局、位深、有效位、色彩语义都不靠猜 | P0 的数据契约与校验（§13） |
+| 常见路径没有不必要的转换、复制与规划开销 | 同布局直搬、`Image.Load` 与 `Image.FromSurface` 共用一条导入路径 |
+| 复杂 pipeline 减少中间结果、内存流量与峰值工作集 | 分段融合、行带执行、环形缓冲 |
+| 外部内存与异步访问的所有权、生命周期、取消可验证 | `PixelLease`、`FrameSequence` 的逐帧释放与背压 |
+| 新增一种格式或数据来源，不要求修改大量现有算子 | 算子能力声明与转换边界 |
+| 端到端性能与资源使用能测量、解释、回归 | `gates.sh`、`benchmarks/`、`--perf` 基线 |
+
+前三条已经在 `measurements.md` 出数；第四、五条由测试锚点钉住；第六条是每个里程碑结束都要跑的门禁。
 
 ---
 
@@ -263,7 +291,8 @@ public sealed class WorkingBuffer : IDisposable, IMemoryOwner<byte>
     public int Stride { get; }          // 字节
     public WorkingFormat Format { get; }
     public bool IsTight { get; }        // Stride == Width * BytesPerPixel
-    public PixelView View { get; }      // 只读/读写视图，零拷贝
+    public PixelView View { get; }      // 读写视图，零拷贝
+    public ReadOnlyPixelView ReadOnlyView { get; }  // 同一块字节，不能写
     public WorkingBuffer ToTight();      // 必要时才复制
     public bool TryCopyTo(Span<byte> destination, int stride, PixelFormat format); // 布局/位深转换，走 PixelConverter
     Memory<byte> IMemoryOwner<byte>.Memory { get; }  // 仅 tight 时可用；非 tight 抛
@@ -282,12 +311,31 @@ public readonly struct PixelView   // 算子唯一认识的形态
     public Span<byte> Span { get; }                 // 整块
     public Span<byte> Row(int y);                   // 单行，长度 Width*Bpp
     public PixelView Slice(ImageRect r);            // 零拷贝子视图
+    public static implicit operator ReadOnlyPixelView(PixelView v);  // 单向加宽，共享字节
+}
+
+public readonly struct ReadOnlyPixelView   // 同一窗口，ReadOnlyMemory<byte> 背书
+{
+    public ReadOnlyMemory<byte> Memory { get; }
+    public ReadOnlySpan<byte> Span { get; }
+    public ReadOnlySpan<byte> Row(int y);
+    public ReadOnlyPixelView Slice(ImageRect r);
 }
 ```
 
 设计要点：
 
 - **按行给 stride，不按整块连续假设。** 所有内核签名都是 `(src, srcStride, dst, dstStride, widthPx)`，天然支持子视图与分块。
+- **只读视图是一个方向。** `PixelLease` 只被授予读权限时（解码器借来的缓冲、调用方 pin 住的帧）只能给出
+  `ReadOnlyMemory<byte>`，所以 `PixelView` 这种 `Memory<byte>` 背书的形态根本建不出来——这正是
+  `ReadOnlyPixelView` 存在的理由。它和 `PixelView` 共用同一个几何校验（`PixelGeometry.Validate`），
+  加宽是隐式的、共享字节的，反向没有转换：没有可写内存就没什么可交出去的。只读算子（`AnalysisOps`、
+  `HistogramOps`、`ColorDifference`、三个量化器）收这个类型，所以「我有一帧借来的解码结果，想量一下」
+  不再需要先拷一份。
+- **算子内核不收只读视图，这是有意的。** `OpKernel` / `OpKernel2` 是**公开**委托，`ProcessingPlan.Add`
+  也公开，改它的形参等于让每个自己写过内核的调用方重编；而它换来的只是「读的地方标了读」这一层文档，
+  没有可测收益。真正需要零拷贝的是转封装那条路，它走 `PixelSurface.Bytes`（本来就是
+  `ReadOnlySpan<byte>`），根本不经过 `PixelView`。所以 `ReadOnlyPixelView` 的边界停在测量面。
 - **`WorkingBuffer` 直接实现 `IMemoryOwner<byte>`**，这是零拷贝交给 `RasterImage.Wrap` 的开关。
 - **类型名叫 `WorkingBuffer`，不叫 `PixelBuffer`**：`Sdcb.SimdCodecs.Abstractions` 2.0 自带一个 `PixelBuffer`（codec 侧，native layout，按 `PixelFormat` 而非 `WorkingFormat`），而每个碰像素的文件都同时 `using` 两个命名空间。2026-11-11 从其 2.0.0 包切换时改名，而不是在每个文件写 `using` 别名——别名的代价是每个新文件都要记得加，改名只付一次。
 - 池：目前只有 `ArrayPixelPool`（默认，`ArrayPool<byte>.Shared` 分桶；大于 4 MiB 的请求走 1 MiB 粒度、每档最多保留 2 块）。
@@ -465,7 +513,7 @@ public sealed record LoadOptions
 | 色彩语义 | `MediaColorInfo` / `MediaMetadata` | 数字**意味着**什么：Primaries / Transfer / Matrix / Range / Chroma siting / ICC / HDR 静态元数据 / EXIF / XMP |
 | 资源 | `PixelLease` / `PixelSurface` / `PixelPlane` | 内存归谁、活多久、谁释放（同步 `Dispose` 或异步 `DisposeAsync`）；多平面共享一个 owner，不重复释放 |
 | 转换 | `ConversionPolicy` / `ConversionReport` / `YuvConversion` | 从 Native 到 Working 允许损失什么、实际损失了什么 |
-| 入口 | `Image.FromSurface` / `ImageImporter.ToBuffer(PixelSurface, …)` | 外部帧**怎么进来**：packed 逐行重排、planar / semi-planar YCbCr 走它声明的矩阵与 range；同一份策略与报告，不另开一套规则 |
+| 入口 | `Image.FromSurface` / `ImageImporter.ToBuffer(PixelSurface, …)` | 外部帧**怎么进来**：packed 逐行重排（含 packed 4:2:2 YCbCr）、planar / semi-planar YCbCr 走它声明的矩阵与 range；同一份策略与报告，不另开一套规则 |
 | 出口 | `Image.CopyTo(PixelSurface, …)` / `PixelSurface.WritableBytes` | 外部帧**怎么出去**：packed 逐行写回调用方的 offset / row stride；只读租约在入口拒绝，不做半帧写入 |
 
 三条规矩：
@@ -480,6 +528,28 @@ public sealed record LoadOptions
 2026-12-02 契约有了第一个消费方：`Image.FromSurface`（`SurfaceImportOptions`）把外部 `PixelSurface` 直接变成 `Image`，此前 `PixelSurface` 只能到 `WorkingBuffer` 为止，任何算子都碰不到外部帧。packed 布局按 plane 的 `Offset`/`RowStride`/`PixelStride` 逐行读，深度只有一条规则（16→8 取高字节，有效位不足的按有效位重缩放，MSB 对齐先右移），与 `TryCopyTo` 对称；8 位 planar 展宽成 16 位样本时从 `IPixelPool` 租用，4K 一帧的分配从 24.3 MiB 降到 1 KiB（见 `measurements.md`）。方向与密度随描述符进入 `Image.Info`，转换后只剩 primaries / transfer / ICC / HDR，矩阵与 range 标记为 `Identity` / 全范围——那是像素现在的事实，不是对它们的假设。明确拒绝而不是猜的三种输入：预乘 alpha（工作核心是 straight）、planar 平面声明了加宽 pixel stride（转换按样本逐个索引）、以及 float 目标格式（这一层没有 tone 策略）。`AotSmoke` 的 `import.surface` / `import.planar` 哈希把它钉在 ILC 下。
 
 2026-12-02 同一天补上出口：`Image.CopyTo(PixelSurface, …)` 写指定帧（默认第 0 帧），`PixelSurface.WritableBytes` 只给可写租约。packed 目标复用 `WorkingBuffer.TryCopyTo` 的唯一一套行映射（Bgra / Rgb / Gray 的布局规则、16→8 取高字节），因此导入—导出—导入是逐字节闭环；16 位工作图写进 8 位表面仍需 `AllowBitDepthReduction`，并把损失记进返回的 `ConversionReport`。**窄有效位（10/12-in-16）不再是拒绝**：LSB 对齐按有效位重标定、MSB 对齐保留高位，两条规则与导入对称且双射（`NarrowDepthTests`、`TenBitDestination_MapsTheFullRangeValueIntoItsValidBits`）。**planar / semi-planar YCbCr 也是写目标**：`Image.CopyYuv` 把每个平面的 offset / stride 直接交给 `YuvConversion.FromRgba`，矩阵、range 与色度几何与导入是同一份声明，色度在子采样块内先平均再量化（`YuvExportTests`）。明确拒绝预乘 alpha、加宽 pixel stride、带 alpha 平面的 YUV 目标；只读租约在任何像素被写之前抛 `InvalidOperationException`。`AotSmoke` 的 `export.surface` / `export.yuv` 哈希把它钉在 ILC 下，4K packed 实测 28.4–36.1 ms、0 KiB 分配（见 `measurements.md`）。
+
+2026-12-05 补上 packed 4:2:2 YCbCr 的导入。此前 `NativeSurfaceImport` 与 `ImageDescriptor` 各自写着「YCbCr 永远不 packed」，
+于是 YUY2 / UYVY / Y210 —— 视频管线里最常见的三种形状 —— 在入口被拒且说不出理由。现在 `ImageDescriptor` 认这一个
+packed YCbCr 形状：宽度按 2 像素一组、偶数、平面按组计（`RequirePackedYuv422`），`YuvLayout` 多了一组
+`lumaComponentStride` / `lumaOffset`，于是同一份 `ToRgba` 既能读 planar 的连续 luma，也能读组内隔一个的 luma，
+色度落在组内的 `cbOffset` / `crOffset` 上。**布局表只有一份**：`PackedFormats`（`SimdImaging.Abstractions`）同时回答
+「能不能读」「分量在组内第几位」「能不能写」，读侧（`NativeSurfaceImport`）、写侧（`WorkingBuffer.TryCopyTo`）和出口
+白名单（`Image.CopyTo`）都问它，而不是各自列一张。它不覆盖 depth / 对齐 / 字节序——那是 `PixelFormatDescriptor`
+的规则，对每种布局一样。出口是对称的：`Image.CopyTo` 把 packed 4:2:2 目标交给 `CopyYuv` 的同一条分支，`FromRgba` 用同样的
+`lumaComponentStride` / `lumaOffset` / `chromaComponentStride` 写回组内位置，所以「packed 导出」与「等价平面导出」逐样本
+相同（`PackedExport_MatchesTheEquivalentPlanarExport`），而带 padding 的行不会读错组（`PaddedPackedRow_ReadsTheSameGroups`）。
+
+2026-12-03 两个打包边界的行写入器重写。原来的 `NativeSurfaceImport.Copy` 与 `WorkingBuffer.ConvertRow` 都是逐像素循环，
+每个分量一次带分支的 `Read` / `Write`，导出侧还把 `format.Order` 的 `switch` 放在像素循环内部、每像素再调四次 `Narrow`
+和四次 `WriteSample`。吞吐因此恒定在 400–750 MiB/s、不随尺寸变化——逐像素的签名，不是内存带宽的签名。现在格式属性
+（分量宽度、目标宽度、顺序、深度规则）每次转换只算一次，然后按 `(分量宽度, 目标宽度)` 与顺序走专用循环；同布局同深度的
+行直接 `Span.CopyTo`（循环写的就是本来在那里的字节，`CopyTo` 不是近似而是它本身）；`bgra8 → rgba8` 把四个字节当一个
+32 位字做红蓝交换；导入的行再分给 `RowParallel`。1080p 导入 12.4–27.6 → 0.50–3.26 ms、导出 12.6–25.1 → 0.81–6.69 ms，
+4K packed 导入 48.0 → 4.14 ms、导出 → 6.08 ms（见 `measurements.md` 的 `boundary` 一节）。**导出仍是单线程**：`RowParallel`
+在 `Processing`，`WorkingBuffer` 在 `Abstractions`，依赖方向不允许反向引用，而另写一份行带策略会与执行器的那套漂移——
+这是决定不是欠账，理由记在 `known-gaps.md`。这一轮没有换 SIMD，也没有换定点：`import.surface` 的 AOT 哈希与三档
+`smoke-body-sha256` 在改动前后完全相同。
 
 2026-12-02 P0 的最后一种布局落地：`YuvLayout` 多出 `ChromaComponentStride` / `CbOffset` / `CrOffset`，同一个色度行循环既读三平面也读 NV12/NV21 的交错对（planar 是 stride=1、两个 offset 都是 0，原有逐字节结果不变）。`ImageImporter.ToBuffer` 对 `ImageLayout.SemiPlanar` 给出独立入口，16-bit P010 直接读租约里的交错样本，8-bit NV12 展宽到池化 scratch；交错 plane 的 `PixelStride` 必须是两个样本，奇字节 stride 被拒绝。`AotSmoke` 的 `import.semiplanar` 与 `import.planar` 哈希相同，就是 ILC 下的逐字节等价证明。
 
@@ -1394,7 +1464,7 @@ Region 执行器产出（与 `Load → 处理 → Crop` 逐字节相同），随
 | 类型 | 输入 | 复用方式 |
 |---|---|---|
 | `ImageBatch` | 一组同尺寸同格式的 `Image` | 一次 `PipelineCompiler.Compile`，`Parallel.For` 里逐图 `ExecuteFrame` |
-| `FrameSequence` | `IAsyncEnumerable<MediaFrame>` | 一次编译（第一帧的几何决定），逐帧 `ExecuteFrame` |
+| `FrameSequence` | `IAsyncEnumerable<MediaFrame>` | 首帧编译一份 plan；几何或格式变化时重编译并记账，逐帧 `ExecuteFrame` |
 
 **为什么不是循环。** `foreach (img) img.Pipe()...` 每张图都重编译一次 plan，各自新建 workspace，互不知道对方
 占了多少内存。两者都继承 `ImageOpPipeline<TSelf>`——算子集合与单图路径是**同一份声明**（AGENTS.md 的单一
@@ -1403,8 +1473,10 @@ Region 执行器产出（与 `Load → 处理 → Crop` 逐字节相同），随
 
 **帧序列的三条边界。**
 
-1. **几何绑定在第一帧**。一份 plan 只服务一种几何/格式；中途尺寸变化按 `InvalidDataException` 拒绝，不静默
-   重编译——重编译意味着中途换了一份 plan，而调用方拿到的报告会说不清跑的是哪一份。
+1. **几何绑定在第一帧，变了就重编译**。首帧的几何与格式决定第一份 plan；中途出现不同尺寸或格式时，按新形状
+   编译一份、丢掉旧的，重建的帧号记在 `FrameSequenceReport.RecompiledAt`（输入顺序、0 基）。拒绝整条流
+   解决不了真实问题——HLS/DASH 自适应码率换分辨率是常态——而「不静默」仍然成立：报告里查得到是哪几帧引起的。
+   首帧编译失败才让整条流失败，因为那时还没有可服务的形状。
 2. **背压来自有界 `Channel`**（`FullMode = Wait`）。生产者在满时等待，`MaxInFlightFrames` 是排队深度；
    `FrameSequenceReport.PeakInFlightFrames` 是实测高水位，口径是「泵持有的帧」——等待入队 + 在队列 + 在 sink，
    因此上界是 `MaxInFlightFrames + 2`。把等待入队的那一帧排除在外，背压发生时的数字就会少一。
@@ -1638,7 +1710,7 @@ Console.WriteLine($"Tier: Avx512={SimdTier.Avx512} Avx2={SimdTier.Avx2} V128={Si
 
 | 项目 | 场景 |
 |---|---|
-| `SimdImaging.Comparison` | 对 ImageSharp 4.1.3 的算子对拍：`surface` / `parity` / `perf` / `perf16` / `perf32` / `matrix` / `perfpipe` / `icc` / `realworld` / `cores` |
+| `SimdImaging.Comparison` | 对 ImageSharp 4.1.3 的算子对拍：`surface` / `parity` / `perf` / `perf16` / `perf32` / `matrix` / `perfpipe` / `icc` / `realworld` / `cores`，以及场景类 `boundary` / `transcode` / `randomchain` / `fusionab` / `crossover` / `video` |
 | `SimdImaging.Benchmarks` | 本库自测：`mem` / `peakmem` / `fusion` / `chainab` / `seamprofile` / `disposecheck` / `nlm-ablate` / `batch`，以及默认轮次里的 tile 吞吐（`tile invert` / `tile gaussian`）；模式列表见 `benchmarks/README.md` |
 | `SimdImaging.ColdStart` | 冷启动与首调用成本 |
 | `SimdImaging.Comparison.AotOracle` | AOT 产物作为黑盒参照 |
@@ -1724,3 +1796,29 @@ Console.WriteLine($"Tier: Avx512={SimdTier.Avx512} Avx2={SimdTier.Avx2} V128={Si
 待定：
 
 - **文字渲染**：推荐 v1 不做。若业务必须要，它会是比整个 `SimdImaging.Processing` 还大的独立工程。
+
+---
+
+## 13. 演进阶段（P0–P6）
+
+§11 的里程碑记的是「已建成什么」，按能力切；这里记的是「数据契约成熟到哪一步」，按**外部数据的接入深度**
+切。两套编号不重叠，也不互相推导。
+
+> **注意编号冲突**：`known-gaps.md` 另有一节「执行引擎 P0 可信基线」，那是**引擎自己的** P0（规划器、预算、
+> 回退），与本节路线图的 P0（数据模型）不是同一件事。引用时写明是哪一个。
+
+| 阶段 | 目标 | 状态 | 落点与证据 |
+|---|---|---|---|
+| **P0 数据模型与资源契约** | 外部像素的描述与生命周期：布局、位深、有效位、所有权 | **已完成** | `PixelSurface` / `PixelFormatDescriptor` / `ImageDescriptor` / `MediaColorInfo` / `PixelLease`；packed / planar / semi-planar 三种布局都有校验与拒绝路径（`SurfaceImportTests`、`PixelLeaseTests`） |
+| **P1 转换与色彩契约** | 从原生表示进入工作核心的规则：导入导出、策略、损失可报告 | **已完成** | `ImageImporter` / `ImageExporter` / `ConversionPolicy` / `ConversionReport`；`import.surface` / `export.surface` 在 AOT 与三档矩阵内；边界吞吐见 `measurements.md` |
+| **P2 现有核心适配** | 在不破坏 `Image` / `Pipeline` 的前提下接入新契约 | **已完成（2026-12-03）** | `Image.Load` 与 `Image.FromSurface` 走同一个 `ImageImporter.ToBuffer`；`ImageIo.CopyDecoded` 已删除，不留第二条转换规则 |
+| **P3 AVIF 真实验证** | 用复杂真实数据验证架构，而不是围绕 AVIF 设计架构 | **已完成（2026-12-05）** | 本机带语料跑通 planar 门禁：`[planar] observed: failed=0 passed=2 skipped=0`，样本覆盖 4:2:0 / 4:4:4、8/10/12-bit、full/limited、未声明 / BT.709 / BT.2020 NCL。语料与本地 codec main 都不入库，所以干净克隆仍打印 SKIP——证据是「有料时真的跑」，不是「默认绿」。范围与逐样本拒绝表见 `known-gaps.md` §planar |
+| **P4 数据表示与算子能力扩展** | 只在真实需求与测量收益支持时扩展 | **待做** | YUV 原生算子、线性光、更丰富的外部缓冲；**不建立「格式 × 算子」全面支持承诺** |
+| **P5 Media Frame Processing** | 复用图像核心处理外部解码帧 | **已完成（2026-12-03）** | `MediaFrame` / `FrameSequence` / `ImageBatch` / `TimeBase`；有界在途 + 背压、逐帧释放、真实解码帧与单图路径逐字节相同。验收对照见 `known-gaps.md` §P5 |
+| **P6 异构计算评估** | 真实需求与测量支持时再评估 GPU | **不做（当前阶段）** | 与 NativeAOT + 纯托管 + 确定性三条约束冲突，见 §1.2 |
+
+**推进条件不是「功能做完了」。** 在第一个真实使用者出现之前，再做一个功能缺少依据 —— 这条判定在
+`known-gaps.md` 结尾，也是引擎冻结的依据。所以 P4 停在「待做」不是遗漏，P6 停在「不做」是决策；
+两者与「暂时没轮到」不是一回事。P3 的结项方式不同：它要的证据本来就是「有真实数据时门禁真的跑」，
+2026-12-05 在本机补齐了这份数据，没有新增任何功能。
+

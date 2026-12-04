@@ -6,11 +6,16 @@ the operator list is in [`docs/operators.md`](docs/operators.md); the theory eac
 
 ## Goal
 
-A managed .NET image **processing** layer over `Sdcb.SimdCodecs`: everything between a decoded raster and an
-encoded file. Feature parity with ImageSharp 4.1.x and beyond; NativeAOT from the first commit; every vector
-kernel has a scalar twin that produces identical bytes.
+A managed .NET **image computing infrastructure** over `Sdcb.SimdCodecs`. It does not decode or encode; it owns
+everything a decoded raster passes through — the external pixel contract (packed / planar / semi-planar, depth,
+valid bits, colour semantics, ownership and lifetime), representation conversion with explicit loss, the
+operator core, the execution engine, and the resource accounting.
 
-Not in scope: codecs (SimdCodecs owns them), text rendering, GPU backends.
+ImageSharp 4.1.x is the **parity baseline we measure against, not the goal**: parity is a floor for operators
+that have a counterpart, and the reason to exist is the things a copy of ImageSharp cannot do — no codec
+ownership, NativeAOT as a build gate, byte identity across SIMD tiers, and a bounded resident set.
+
+Not in scope: codecs (SimdCodecs owns them), video codecs, text rendering, GPU backends.
 
 ## Clean-room rules (non-negotiable)
 
@@ -195,49 +200,16 @@ bash tests/SimdImaging.AotSmoke/run.sh            # needs the C++ workload (see 
 - Untrusted input fails with `InvalidDataException`, caller mistakes with `ArgumentException` /
   `NotSupportedException`; no silent fallback to another format, depth or sampler.
 
-## Status (2026-11-26)
+## Execution model rules
 
-**Milestone status: M0, M1, M5, M6–M14 and M16–M18 complete and verified; M15 (SIMD coverage / gates /
-contracts) in progress. M2–M4 were implemented earlier and their exit criteria closed on 2026-11-26** —
-the zero-allocation criterion was redefined as ≤4 KiB/op single-worker (measured 256 B/op, guarded by
-`AllocationBoundTests`), antialiasing coverage became a measured ±2% area criterion (`PathOpsTests`), the
-8K `gaussian-blur` peak stays a recorded 7.1% overrun, and the HEIF 10-bit endpoint is out of this
-library's scope (a separate codec package this build does not register). M2's "zero allocation after
-point fusion" remains judged **not met as originally worded** (~4.3 KiB/op per-thread, ~6.0 KiB/op
-process-wide; see `docs/known-gaps.md` §「M2『点算子融合后分配』重测与判定」) — the residual is per-call
-plan rebuild and scheduling, not pixel buffers. Each milestone has acceptance criteria in
-`docs/architecture.md` §11. Do not call a milestone done until its row has numbers **and they meet the
-criterion**; M5 is the precedent, with two of its seven criteria recorded as not met.
-
-M2–M4 in code: `SimdImaging.Processing` has geometry (Crop, Pad, Trim, Flip, Rotate 90/180/arbitrary, affine, perspective, Resize with
-sixteen named resamplers (fifteen kernels; `Triangle` is `Bilinear` and `CatmullRom` is `Bicubic`) and the five resize modes, canvas pad/crop, tiling, rounded corners, entropy crop, transposes, combined rotate-flip, delegate warping, point sampling, aspect-preserving resize by one axis), point operators (Brightness, Contrast, Saturation, Grayscale, Invert, Gamma, Threshold, Posterize,
-Levels, colour matrices, hue rotation, sepia, normalize,
-vibrance, temperature, tint, colour balance, channel swap,
-black/white, curves, opacity), blurs
-(Gaussian, box — both separable and row-banded, 4K scratch 8.9 MB; median) a Sobel edge map,
-3×3 morphology (erode / dilate / open / close)
-a bilateral filter, 3×3 convolution, emboss, unsharp mask, Gaussian sharpen, motion blur, bokeh, pixelate, vignette, glow, bit-depth dither (five diffusion kernels, Bayer 2/4/8), oil paint, CLAHE, seeded noise, guided filter (row-banded and vectorised: 4K 523–540 ms / 11 MB, was 893–990 ms / 162 MB), non-local means (exact, unpruned: 1080p 5.8 s at S=3/P=1, 16.1 s at S=5/P=2), the local Laplacian pyramid (layer-native, per-level sample selection), Richardson–Lucy deconvolution (Gaussian and motion PSFs, 1080p 254 ms at σ=1.5 / ten iterations), seam carving (content-aware, 1080p 10 ms per seam), transfer curves (sRGB/γ2.2/Rec.709/PQ/HLG), adaptive threshold, background replacement, colour-vision simulation, colour-space conversion (XYZ/Lab/Luv/LCh/HSL/HSV/YCbCr with chromatic adaptation), chroma subsampling (row-banded, 4K working set 1.1 MB), tone mapping (Reinhard/Hable/ACES/BT.2390 with auto exposure), gain maps, SSIM, gradients, image placement and watermarking and median-cut, Wu, octree, web-safe and dithered palette quantization (one-step `ReduceColors` included),
-transcode with metadata replacement, EXIF auto-orient, metadata transfer, multi-frame loading with kept durations, animation composition, embedded thumbnails, ICC transforms (matrix/TRC and LUT: `mft1`/`mft2`/`mAB`/`mBA` with a tetrahedral CLUT, 1080p 40 ms at a 33-point grid), CIEDE2000 colour difference, gain-map pairs (base + gain map kept in step through crop, flip, rotate, resize, affine, perspective and normalised warp, with Ultra HDR read/write), channel statistics, histogram equalization, Premultiply / Unpremultiply and the twelve Porter-Duff operators
-18 W3C blend modes,
-in-place fills, line/rect drawing,
-ellipse and polygon fills, and Bézier paths — coverage-antialiased fill (even-odd / non-zero) and stroke (miter / round / bevel joins, butt / round / square caps, dashes), plus path clipping.
-The full suite is green — read the count from the gate's `observed:` line rather than pinning it here,
-because it grows with every milestone. The resize passes and the Rgba8 premultiplied row read are vectorized (≈1.8–2.1× / ≈2.0–2.3×
-end to end, ranges and caveats in `benchmarks/README.md`). Since 2026-11-07 the hot paths also include
-byte-domain SIMD for `Median3x3` (16 lanes, 575 ms → 0.8 ms at 1080p), shifted-row accumulation for
-`BokehBlur` and `Convolve2D` (169/81 taps), and row-band parallelism behind `OilPaint`, `Bilateral`,
-`Sobel`, `Clahe` and `EqualizeHistogram`. Point operators are still scalar; at equal core counts we are
-1.1–1.3× behind the oracle overall, and the headline lead comes from the same number of cores doing
-more work per pass, not from more cores. Numbers and protocol: `docs/measurements.md`. `ProcessingPlan` runs same-size steps in row bands with halo-aware source rects, and `PlanSteps` adapts the
-existing operators into steps. Since M10 consecutive band-able steps are **fused** by default: each segment
-runs through band windows (two per worker) with the halo accumulated along the chain, and the output is
-byte-identical to the step-by-step path — `ExecuteOptions.AllowFusion = false` restores it, and a
-`PlanObserver` forces it because the observer has to see every full-size intermediate. Consecutive
-`AddPointLut` steps fold into a single 4×256 table and run in one pass (Rgba8 only). Band-safety is per
-operator and not guessable: `Vignette` derives its falloff from the centre of the view it is given, so
-slicing it into bands yields one ellipse per band. It has to run `Global` — and an operator that reads its
-own view's height is not bandable at all, which is why the fused executor hands every step a view anchored
-at the same `winTop`.
+Consecutive band-able steps are **fused** by default: each segment runs through band windows (two per worker)
+with the halo accumulated along the chain, and the output is byte-identical to the step-by-step path —
+`ExecuteOptions.AllowFusion = false` restores it, and a `PlanObserver` forces it because the observer has to see
+every full-size intermediate. Consecutive `AddPointLut` steps fold into a single 4×256 table and run in one
+pass (Rgba8 only). Band-safety is per operator and not guessable: `Vignette` derives its falloff from the centre
+of the view it is given, so slicing it into bands yields one ellipse per band. It has to run `Global` — and an
+operator that reads its own view's height is not bandable at all, which is why the fused executor hands every
+step a view anchored at the same `winTop`.
 
 **A step's declared halo must equal the operator's real support.** Fusion changes the failure mode of an
 understated halo from "seam at the band edge" to "the neighbouring real rows are read instead of clamped
@@ -296,9 +268,20 @@ same operator is 1.20× at 1080p and 0.77× at 640×480 — that is not arithmet
 (same-process, interleaved) and **0.24×** under `cores` (subprocess-isolated, min of 21 rounds). Say which
 protocol a number came from, or the number means nothing.
 
-**NativeAOT is verified on both tiers** (`run.sh`: 77 hash entries, 50 of them required). `run.sh` publishes twice — `-p:IlcInstructionSet=avx2` and the default
+**NativeAOT is verified on both tiers** (`run.sh`: 88 hash entries, 59 of them required). `run.sh` publishes twice — `-p:IlcInstructionSet=avx2` and the default
 SSE2 baseline — and both binaries produce byte-identical PNG/JPEG output **and** byte-identical geometry
 output (crop, bicubic/Lanczos3 resize, 16-bit resize, rotate, flip, pad, composite) to the JIT run. The tier
 line proves it: the AVX2 publish reports `avx2=True`, the default one `avx2=False`, both `dynamic-code=False`.
 
 Environment notes for reproducing it: the Windows SDK may live on another drive (this machine: `D:\Windows Kits\10`) — the AOT targets find it through the registry, no extra properties needed. `reg.exe` must not be blocked, or SDK discovery silently loses the library path and the link fails on `advapi32.lib`.
+
+## Declaring something done
+
+A milestone or phase is done when its row carries numbers **and they meet the criterion**. A criterion that
+turns out unreachable is redefined in the open — the reason recorded — not quietly satisfied by a weaker
+measurement. M5 is the precedent: two of its seven criteria are recorded as not met.
+
+**Status never lives in this file.** Milestones are `docs/architecture.md` §11, phases (P0–P6) are §13, and
+what is missing or deliberately not done is `docs/known-gaps.md`. A progress table here would be a second copy
+of the same facts, and the copy in the file nobody re-reads is the one that goes stale.
+

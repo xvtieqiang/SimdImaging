@@ -33,7 +33,7 @@
 | SIMD 档位自动化 | 已实现（M6）：`benchmarks/simd-tiers.sh` 三档 JIT 全量测试 + 算子输出 body SHA-256 逐档比对。修正了 §7.5 设计稿的 `--filter "FullyQualifiedName~Kernel"` —— 它实际只匹配名字里恰好带 Kernel 的用例，不匹配 scalar-twin 测试，现改为跑全量 |
 | 性能回退门禁 | **M15 起真的会判，判的是机器校正后的读数**：29 个场景里 **设闸条数随录制时的机器噪声浮动**（规则：五次运行归一化后的偏差 `S` → `threshold = max(20, ceil(3×S))`，`S > 20%` 留 `null`；当前 m16 主基线 15/29（阈值 25–53%），tile 基线 2/2（30% / 35%）），`value` 取五次 `best-of-3` 的均值。只比对 `machine` + `sourceSha`（`src/` 树哈希）+ `protocol` 全同的运行，否则打印 "not comparable" 并跳过。校正是每跑自带两个探针（`degradation = max(mem, alu)` 相对基线）；负载验证：4 核抢占下探针报 x1.59、校正后最差 −1.2% 全过，而未校正的原始读数均值 +40%。`--self-test` 把阈值压到 0 并**要求失败**（29 条全部纳入、exit=1）。留 `null` 的 14 条集中在亚毫秒（crop）、短路径（fill / clip / stroke / oil）、ICC 与数据相关算子——它们的归一化偏差本身就 >20%，这台机器测不出这一级别的变化 |
 | CC0 语料 | 已实现（M6）：`tests/Fixtures/corpus.tsv` 2 条 Wikimedia Commons `Category:CC-Zero` 真实照片，URL + 实测 SHA-256（2026-11-14 下载校验）；`.cache/` git-ignored 不入库；离线由 `SyntheticCorpus.cs` 的 9 类确定性合成图兜底。实验台 3 张 Unsplash 演示图仍非测试夹具 |
-| AOT smoke 覆盖 | M6 补 `warp` / `samplepixel` 两条 hash 与 `REQUIRED` 必需项检查，防止「绿的 gate 什么都没验」；M15 已全量核对（77 条 hash / 50 条设闸 / 0 悬空） |
+| AOT smoke 覆盖 | M6 补 `warp` / `samplepixel` 两条 hash 与 `REQUIRED` 必需项检查，防止「绿的 gate 什么都没验」；M15 已全量核对，2026-12-05 复核为 88 条 hash / 59 条设闸 / 0 悬空 |
 
 ## SIMD 覆盖盘点（2026-11-15）
 
@@ -48,13 +48,13 @@
 | reduce colors 4K（抖动） | 614 | **标量**：误差扩散天然串行，前一像素决定后一像素 | `Filter/DitherOps.cs` |
 | guided filter 4K | 607（自引导未改） | AVX2（窗口相减） | `Filter/GuidedFilterOps.cs` |
 | seam 1080p（去 50 列） | **404**（原 532，−24%） | **AVX2**：DP 行四路（向量轴=像素、三路 tie-break 复现严格比较），外加 luma 缓存 | `Geometry/SeamCarving.cs` |
-| rl / rl.motion 1080p | 245 / 237 | AVX2 **+ AVX-512**（走卷积内核） | `Internal/PlanarConvolve.cs` |
+| rl / rl.motion 1080p | 245 / 237 | AVX2 **+ AVX-512**（走卷积内核） | `Internal/RowConvolve.cs` |
 | chroma 4:2:0 4K | 228 | **标量**：双精度散列累加到色度格 | `Color/ColorConversionOps.cs` |
 | quantize 4K（octree） | **185–192**（改前 224） | 建表标量、映射行带并行；文件在 `Quantization/OctreeQuantizer.cs` |
 | bilateral 4K | 180 | **标量**：权重由邻域像素值查表，逐 lane 都不同 | `Filter/FilterOps.cs` |
 | oil paint 4K | **117–141**（本机改前 204–214） | **标量散点**（AVX2 无 scatter，这条路不存在）；已做行基址提升 + 样本预计算 + `FloatScratch` | `Filter/OilPaintOps.cs` |
 | resize 4K→1080p bicubic | ~67 | AVX2（行带 + 两遍 + 水平/垂直向量） | `Geometry/Resize.cs` |
-| gaussian / box blur 4K | ~88 / — | AVX2 + **AVX-512**（卷积内核） | `Internal/PlanarConvolve.cs` |
+| gaussian / box blur 4K | ~88 / — | AVX2 + **AVX-512**（卷积内核） | `Internal/RowConvolve.cs` |
 
 **seam carving 两步优化（2026-11-15，532 → 404 ms，−24%）**
 
@@ -325,7 +325,7 @@ AOT 哈希 `8FA3D1E85EAAA05F` **逐字符未变**。
 gather（LL、ICC CLUT）。它们不是"没来得及写"，是**按现有契约写不成向量**——要做就得先改累加结构，
 而改累加结构就要承认输出变化、重跑全部黄金与三档矩阵。这是一次独立的、有风险的重构，不能顺手做。
 
-**第四档（AVX-512）**：`PlanarConvolve` 的三个循环已有 `Vector512` 路径（2026-11-15）。本机无硬件，
+**第四档（AVX-512）**：`RowConvolve` 的两个模板（水平 / 垂直）已有 `Vector512` 路径（2026-11-15 落在 `PlanarConvolve`，2026-12-04 抽成共享模板后由模糊、反卷积、接缝裁剪共用）。本机无硬件，
 正确性用 `Vector512<T>` 的软件实现验证（与标量/256 逐字节相同），吞吐仍无数据——见文末「已评估、不落地的方向」。
 
 ## M15 性能回退门禁（判定口径于 2026-11-15 重做）
@@ -343,9 +343,9 @@ gather（LL、ICC CLUT）。它们不是"没来得及写"，是**按现有契约
 | 可比性 | `machine`（`OS|arch|核数`）+ `protocol`（含 `slow=` 与 `norm=max(mem,alu)`）全同才算可比；`sourceSha` **只做提示**（不同源码树打印一行 warn 后照常判定）——代码变了正是要跑门禁的理由；`repeats` 只在读取基线时决定本次跑几次，**不参与比较**（脚本头注释旧称「含 repeat count」，以实现为准）。任一不同就跳过并打印原因——跨机器的秒表读数不是门禁 |
 | 已知局限 | 校正只消掉「跟探针同向退化」的机器状态。若退化只影响某类访存而两个探针都不动，仍会误报——失败行里 raw 与 normalised 的差值就是识别它的线索。探针不调用本库，所以「代码慢到把探针一起拖慢」不会发生 |
 | 已知近似 | `machine` 不含 CPU 型号，两台同 OS/同核数的机器会撞 id；`sourceSha` 因此成为第二道闸：它只随 `src/` 变，所以文档/测试改动不会误伤基线；但**改了 `src/` 就必须重录**，否则静默跳过——这是设计而非疏漏 |
-| 第四档（AVX-512） | **代码已落地（2026-11-15），性能未出数**。落点是 `PlanarConvolve` 的三个循环（水平/垂直两遍 + 稀疏 PSF），gaussian / box / RL 反卷积等经由它受益；`Vector512.IsHardwareAccelerated` 为假时不进该分支，测试用 `ForceVector512` 钩子在**软件实现**上跑通并与标量/256 逐字节比对（3 例）。**能力边界写清楚**：这只证明「512 位算法与另三档同字节」，不证明「512 位硬件上更快」——本机 `avx512=False`，吞吐仍是空白。其余内核（NLM、ICC CLUT、Median3x3）未铺 512：NLM 的 SSD 已有 AVX2，ICC CLUT 的 3D gather 在消费级 Zen4 上收益不明，需先有硬件再测 |
+| 第四档（AVX-512） | **代码已落地（2026-11-15），性能未出数**。落点是 `RowConvolve` 的水平/垂直两个模板（2026-12-04 从 `PlanarConvolve` 抽出，模糊、RL 反卷积、接缝裁剪共用；稀疏 PSF 仍在 `PlanarConvolve.Sparse`），gaussian / box / RL 反卷积等经由它受益；`Vector512.IsHardwareAccelerated` 为假时不进该分支，测试用 `ForceVector512` 钩子在**软件实现**上跑通并与标量/256 逐字节比对（4 例，含一次模糊）。**能力边界写清楚**：这只证明「512 位算法与另三档同字节」，不证明「512 位硬件上更快」——本机 `avx512=False`，吞吐仍是空白。其余内核（NLM、ICC CLUT、Median3x3）未铺 512：NLM 的 SSD 已有 AVX2，ICC CLUT 的 3D gather 在消费级 Zen4 上收益不明，需先有硬件再测 |
 | AotSmoke 全量核对 | **已核对**：77 条 hash，`REQUIRED` 50 条，**无悬空项**（`REQUIRED ⊆ hashed`，0 条 REQUIRED 没有对应 hash）。M15 点名的六类都在闸内：`warp` / `ewa.rotate` / `nlm` / `gainmap.hdr` / `icc.lut` / `plan.fused`；`dt` 与 `guided.cross` 于 2026-11-14 补入。其余 27 条只 hash 不设闸，属信息性覆盖 |
-| 契约表 | **已完成**：`docs/contracts.md` 30 条，每条锚定一个测试类；`ContractsTests` 反射校验类存在、且该类至少有一个 `[Fact]/[Theory]`，同时校验"恰好 30 条、编号 1..30 连续"。它不解析 markdown——解析只能证明文件与数组一致，数组才是"必须存在"的那份清单 |
+| 契约表 | **已完成**：`docs/contracts.md` 40 条，每条锚定一个测试类；`ContractsTests` 反射校验类存在、且该类至少有一个 `[Fact]/[Theory]`，同时校验"恰好 40 条、编号 1..40 连续"。它不解析 markdown——解析只能证明文件与数组一致，数组才是"必须存在"的那份清单 |
 
 ## 实现边界（已实现，但有明确上限）
 
@@ -491,9 +491,18 @@ P4 的「更丰富的外部缓冲区操作」这一项，落在一个真实缺�
 
 | 目标 | 规则 | 证据 |
 |---|---|---|
-| packed 整数（Gray / Bgr / Rgb / Rgba / Bgra） | `WorkingBuffer.TryCopyTo` 的唯一一套行映射；16→8 取高字节 | `Rgba8_RoundTripsThroughTheWritersSurface` |
+| packed 整数（Gray / GrayAlpha / Bgr / Rgb / Rgba / Bgra，8 位与 16 位） | `WorkingBuffer.TryCopyTo` 的唯一一套行映射；16→8 取高字节 | `Rgba8_RoundTripsThroughTheWritersSurface`、`LayoutsThatOnlyTheImporterKnew_AreWritableToo` |
 | 窄有效位（10 / 12-in-16） | LSB 对齐按 `(v × maxOut + maxIn/2) / maxIn` 重标定；MSB 对齐保留高位 `v & ~((1<<drop)-1)` | `TenBitDestination_MapsTheFullRangeValueIntoItsValidBits`（两种对齐的解析值）、`NarrowDepthTests` |
 | planar / semi-planar YCbCr | `YuvConversion.FromRgba` 用与导入**同一套** H.273 矩阵、range 与色度几何；色度在每个子采样块内先平均再量化（最近邻会走样） | `YuvExportTests`（4:4:4 / 4:2:0 / 16-bit / NV12-NV21 往返，容差 2 / 12） |
+| packed 4:2:2 YCbCr（来源与目标） | `PackedFormats` 的布局表给出组内位置；`YuvLayout` 的 `lumaComponentStride` / `lumaOffset` 让同一份 `ToRgba` / `FromRgba` 读写组内隔一个的 luma，色度落在组内 `cbOffset` / `crOffset` | `PackedYuvImportTests`（packed 与等价平面逐字节相同；导出逐样本相同；带 padding 的行读同一组） |
+
+**能不能写是查表，不是散落的 `switch`。** `PackedFormats.CanWrite` / `CanRead` 是唯一的答案，`WorkingBuffer` 的行写入器、
+`NativeSurfaceImport` 的读入口和 `Image.CopyTo` 的白名单都问它。此前三处各列一张，于是「导入接受、导出拒绝」这种
+不对称只能靠读三份代码才发现；`GrayAlpha` 与 16 位 `Bgr` / `Bgra` 的写入器就是这样缺了一整个版本。packed 4:2:2
+**不进行写入器**：行写入器把「一个四分量像素」摊成一组，而 4:2:2 的一组覆盖两个像素、色度要先在组内平均，它没有这个
+上下文。这个目标走 `Image.CopyYuv` 的 packed 分支——同一份 `YuvLayout`（`lumaComponentStride = 2`、
+`chromaComponentStride = 4`、组内 `luma` / `cb` / `cr` 位置），所以打包导出与打包导入是同一套位置规则，
+`PackedExport_MatchesTheEquivalentPlanarExport` 用逐样本比对把它钉住。
 
 窄位深不是「近似」：`Narrow` 是双射的（`IsLossless` 为真），所以 10-bit 表面写 8-bit 工作图再读回来，值仍在
 同一个格点上。多帧图按 `frameIndex` 写指定帧，越界抛 `ArgumentOutOfRangeException`。
@@ -507,6 +516,34 @@ P4 的「更丰富的外部缓冲区操作」这一项，落在一个真实缺�
 | 加宽 pixel stride / 尺寸不符 | 行写入器按紧密分量写，跨像素 padding 没有定义 |
 | planar / semi-planar **带 alpha 平面** | 工作核心没有 YCbCr alpha，写三平面进四平面表面等于静默丢弃 alpha（`PlanarDestinationWithAnAlphaPlane_IsRefusedRatherThanDropped`） |
 | 有子采样的 YUV 目标但未授权 | 色度重采样是损失，要 `ConversionPolicy.AllowChromaResample` |
+
+### 打包表面边界的吞吐：一条逐像素循环（2026-12-03）
+
+`Image.FromSurface` 和 `Image.CopyTo` 的打包路径原来各是一条逐像素循环，吞吐恒定在 400–750 MiB/s，**不随
+尺寸变化**——这是逐像素的签名，不是内存带宽的签名（同机 `memcpy` 是 9–11 GB/s）。1080p 上一次导入 12.4 ms、
+一次导出 12.6 ms；4K 上 48.0 / 28.4–36.1 ms。它不影响正确性，所以没有一条测试会红，只有拿它和 `memcpy`
+并排才看得出来。
+
+修法不是新算法，是把「格式的属性」从「像素的循环」里拿出来：
+
+- 同布局同深度（`Rgba8 → Rgba8`、`Rgba16 → Rgba16`）就是 `Span.CopyTo`——循环写的就是本来在那里的字节。
+- 分量宽度、目标宽度、顺序、深度规则各算一次，然后按 `(分量宽度, 目标宽度)` 和顺序走专用循环；
+  `bgra8 → rgba8` 把四个字节当一个 32 位字做红蓝交换。
+- 导入的行再分给 `RowParallel`。
+
+结果（1080p，`boundary` 模式，同协议前后各跑一遍）：导入 12.4–27.6 → 0.50–3.26 ms，导出 12.6–25.1 →
+0.81–6.69 ms。完整表格与协议见 `docs/measurements.md` 的「打包表面边界」一节。
+
+**已知的不对称：导出仍是单线程。** `RowParallel` 在 `SimdImaging.Processing`，`WorkingBuffer` 在
+`SimdImaging.Abstractions`，而依赖方向是 `Abstractions ← Processing ← SimdImaging`，所以导出侧拿不到那套
+行带策略。在 `Abstractions` 里另写一份 `Parallel.For` 能快 3–8×，但那是第二套并行策略，会与执行器的那套
+（嵌套检测、泵的顶层模式、64 K 像素下限、`DegreeOverride`）在一个月内漂移——**这条不做，是决定，不是欠账**。
+要补的话，正确做法是把导出的行循环交给 facade 驱动（`Image.CopyTo` 能看见 `RowParallel`），而不是在
+`Abstractions` 里再造一个。
+
+**没有换 SIMD**：三档 `smoke-body-sha256` 与 `import.surface` 的 AOT 哈希在改动前后完全相同，所以这一轮
+只是整数算术的重排。真要再快一档，`bgra8 → rgba8` 这类纯置换可以走 `Vector256.Shuffle`（隔离测量
+1.23 ms vs 标量的 3.00 ms，1080p），但那需要标量孪生 + 三档对照，而现在的数字已经在 `memcpy` 的 1–3 倍内。
 
 ### 10/12-bit 有效位对齐的验收证据（2026-12-02）
 
@@ -710,7 +747,7 @@ codec 对象由内部的 `MediaContractAdapter` 转换，公开签名里不再�
   | AVX2（`Vector256`） | 8 | CI 三档矩阵每次强制 | ✅ |
   | Vector128 | 8 | 同上 | ✅ |
   | 标量 | 全部（孪生） | 同上 | ✅ |
-  | **AVX-512（`Vector512`）** | **1**（`Internal/PlanarConvolve.cs`） | `Vector512<T>` 软件模拟下与三档逐字节相同；**本机 `avx512=False`，无硬件吞吐数据** | ❌ |
+  | **AVX-512（`Vector512`）** | **1**（`Internal/RowConvolve.cs`） | `Vector512<T>` 软件模拟下与三档逐字节相同；**本机 `avx512=False`，无硬件吞吐数据** | ❌ |
 
   **「四档一致」不再是承诺**，正确表述是「三档承诺 + 一条未验证的加速路径」。把未在真硬件上跑过的路径
   算进确定性承诺，会让「逐字节一致」这句话失去可验证性——这不是措辞问题。要恢复四档口径，前提是
@@ -1353,8 +1390,16 @@ SIMD 查表先例——`PointLut.ApplyRgba8` 也是标量——所以这不是�
 `WorkspacePlan.Unmanaged` 里明确排除，`predictedTotalBytes` 是报告总额；`BandRowsFor` / `ExecBandRows` /
 `SequentialBands.For` 服务三种不同执行器（整图带数=并行度、融合段修正、顺序出带带内并行），合并会破坏语义。
 
-**仍未做**：`OutputStrategy.Direct` 是零使用点的死枚举；`_steps.Count == 0 && Diagnostics` 时 `report` 仍为
-null（空计划没有段可报）。两条都记录不修。
+## 报告口径收尾（2026-12-05）
+
+上一轮清算时把这两条记为「记录不修」，复核后都属于报告/公开面、不涉及像素，已修：
+
+| 项 | 修复前 | 修复后 |
+|---|---|---|
+| **`OutputStrategy.Direct` 没有任何生产者** | 公开枚举的第四个值；全仓只有 `Buffered` / `Banded` / `Region` 三处赋值，`Direct` 既无写入点也无读者 | 删除该成员。公开面少一行，这一行就是 review 的 diff——一个值要成立得先有人写它，没人写就只是第二套口径 |
+| **空计划 + `Diagnostics` 仍返回 null 报告** | `_steps.Count == 0` 分支先 `report = null` 再 `return Copy`，后面整段诊断构造走不到；`FusionFallbackReason.EmptyPlan` 因此是死值 | 空计划分支自己建报告：`SegmentCount = 0`、`FallbackReason = EmptyPlan`、`WorkerCount = 1`（拷贝是调用线程上的一趟顺序执行，`BandCount = 0`；不读未复位的 `RowParallel.LastWorkerCount`），`PoolRentCount` / `PeakWorkingBytes` 取 `CountingPool` 实测——拷贝确实租一个目标缓冲。`Diagnostics_EmptyPlanReportsTheCopy` 钉住 |
+
+两条都不改执行路径：空计划仍然是一次 `Transforms.Copy`，`MaxWorkingBytes` 的判定仍然在租缓冲之前。
 
 ## 转码的内存交叉点（2026-11-28，新 `transcode` 模式实测）
 
@@ -1509,8 +1554,10 @@ FMA 合并、不跨 lane 求和，四个像素只是同一条式子的宽度。�
 ### 已知边界
 
 - **单消费者、保序**。每帧内部仍然行并行，但帧之间不并行；要帧级并行需要重排序缓冲，是另一种取舍，没做。
-- **一份 plan 只服务一种几何/格式**。中途出现不同尺寸的帧按 `InvalidDataException` 拒绝，不静默重编译
-  （`MismatchedGeometry_IsRefusedMidStream`）。
+- **几何或格式变了就重编译，不拒绝整条流**。HLS/DASH 自适应码率和解码器延迟给出真实几何都是常态，所以
+  中途换分辨率不再抛 `InvalidDataException`：新形状编译一份新 plan，旧的丢弃，重建次数与帧号记在
+  `FrameSequenceReport.RecompiledAt`（输入顺序、0 基）。「不静默」保留——报告里能查到是哪几帧引起的；
+  「拒绝整条流」拿掉。首个编译失败仍然整条流失败，因为那时还没有可服务的形状。
 - **sink 不能持有 `ProcessedFrame`**。回调返回后帧被释放，要留像素必须自己拷贝。
 - **帧测试有真实解码数据了，但解码仍然不归仓库**。`tests/Fixtures/make-video.sh` 用 ffmpeg（libx264 /
   libx265 / libaom-av1）把一张 CC0 照片的横移和一段移动渐变编成 4:2:0、BT.709 limited 的短片，再解回
@@ -1551,14 +1598,23 @@ FMA 合并、不跨 lane 求和，四个像素只是同一条式子的宽度。�
 ### 下一阶段取决于什么
 
 **取决于是否有人用。** 在第一个真实使用者出现之前，任何"再做一个功能"的判断都缺少依据——
-现在的 0 下载意味着定位陈述（"为什么用我而不是 ImageSharp"）还没有被任何人检验过。
+现在的 0 下载意味着定位陈述（"为什么用我而不是 ImageSharp"）还没有被任何人检验过。阶段划分见
+`architecture.md` §13：P4 停在「待做」、P6 停在「不做」，依据都是这一句；P3 已由 planar 门禁结项
+（2026-12-05，本机语料 + 本地 codec main，干净克隆仍 SKIP）。
 
 技术主张已经可以单句表述，且不依赖形容词：
 
-> 纯托管、零原生依赖、NativeAOT；8K 图转码常驻内存 **21.6 MiB**，ImageSharp 同场景 **401.4 MiB**（18.6×）。
+> 纯托管、零原生依赖、NativeAOT；8K 图转码常驻内存 **21.6 MiB**——本库整图路径同场景 **401.4 MiB**（18.6×），
+> ImageSharp 4.1.3 同场景 **149.3–295.0 MiB**（3–14×）。
 
 这条比"快 2 倍"硬：内存是可复现的物理量，不随机器噪声漂移；它命中的是容器内存上限与 Serverless 冷启动，
 而不是"所有算子都要更快"这种无法验证的承诺。
+
+**2026-12-04 修正归属**：上面这句此前写作「ImageSharp 同场景 **401.4 MiB**（18.6×）」——把**本库整图路径**的读数
+当成了对手的。401.4 MiB 是 `measurements.md`「内存：8K 上差 18.6 倍」一表里**「整图」那一列**；对手 8K 的范围是
+149.3–295.0 MiB，同表「流式÷对手」为 0.14–0.31×。两个数字都是实测，但它们回答的是不同的问题：18.6× 说的是
+「同一个库，开流式比不开流式省多少」，3–14× 说的是「对 ImageSharp 省多少」。引用任一条都要说清是谁对谁——
+这是全项目最容易被外部直接拿去转述的一句，写错归属的代价高于少写一个倍数。
 
 ### 重开冻结的条件
 

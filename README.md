@@ -2,15 +2,15 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
 
-托管 .NET 图片处理层。底层编解码全部由 [`Sdcb.SimdCodecs`](https://github.com/sdcb/SimdCodecs) 承担，本项目只做**解码之后、编码之前**的像素工作：几何、色彩、滤波、合成、绘制、量化、分析。
+面向 .NET 的高性能、自适应**图像计算基础设施**。底层编解码全部由 [`Sdcb.SimdCodecs`](https://github.com/sdcb/SimdCodecs) 承担：本库不解码、不编码，负责一个已解码栅格所经过的其余全部——外部像素契约（packed / planar / semi-planar、位深、有效位、色彩语义、所有权与生命周期）、表示转换、算子核心、执行引擎与资源核算。
 
 依赖：`Sdcb.SimdCodecs`（解码 / 编码 / 容器 / 元数据 / 像素布局转换）。
 
-目标：功能对标 ImageSharp 4.1.x；NativeAOT 一等公民；AVX2 / Vector128 / 标量三档 SIMD 输出逐字节一致。
+目标：数据从任何来源进来都能被准确接入、在不需要转换时不被转换、处理完能被可预测地释放。**ImageSharp 4.1.3 是对照基线，不是目标**——对有对应实现的算子，对齐是底线；存在的理由是没有对应实现的那部分：不持有 codec、NativeAOT 是构建门禁、跨 SIMD 档逐字节一致、常驻内存有上界。
 
 ## 定位
 
-**高性能 .NET 图像处理与计算摄影引擎。** 四个方向建立竞争力：
+**高性能 .NET 图像计算基础设施。** 四个方向建立竞争力：
 
 | 方向 | 内容 |
 |---|---|
@@ -19,27 +19,34 @@
 | **计算架构** | 纯托管 SIMD 零原生依赖；`ProcessingPlan` 分段融合；`MemoryBudget` + `MemoryEstimator`；NativeAOT 作为构建门禁 |
 | **图像数据保真** | 全链路 Rgba16 不塌 8 位；Rgba32F 的 HDR>1 不钳位；直通 alpha 与预乘语义分离；ICC matrix/TRC 与 RGB LUT 型 profile + CIEDE2000 |
 
+**职责边界**：不负责编解码、视频编解码、文字排版、GPU 后端——这些是划出去的部分，不是待办。逐条原因见
+[`docs/architecture.md`](docs/architecture.md) §1.2。
+
 ## 性能
 
 21 项算子端到端对拍 ImageSharp 4.1.3（同进程交错计时，取稳态中位）：
 
 | 尺寸 | 总加速比 | 领先 / 持平 / 落后 |
 |---|---|---|
-| 640×360 | 1.73× | 15 / 1 / 5 |
-| 1920×1080 | **2.15×** | 20 / 1 / 0 |
-| 3840×2160 | 1.95× | 20 / 1 / 0 |
-| 7680×4320 | 1.87× | 18 / 1 / 2 |
+| 640×360 | 1.78× | 15 / 2 / 4 |
+| 1920×1080 | **2.42×** | 21 / 0 / 0 |
+| 3840×2160 | 2.11× | 21 / 0 / 0 |
+| 7680×4320 | 1.91× | 18 / 1 / 2 |
 
-**中间尺寸没有落后项。** 落后集中在两端：小图上 `crop` / `grayscale` / `saturation` / `pixelate` 略慢
-（固定开销占比高），8K 上 `box-blur` 略慢（带宽主导）。`sharpen` 两端都落后，是已知待修项。
-逐项数字与判定口径见 [`docs/measurements.md`](docs/measurements.md)。
+**中间尺寸没有落后项，21 项全领先。** 落后集中在两端：小图上 `crop` / `grayscale` / `saturation` 略慢
+（固定开销占比高），8K 上 `box-blur` 略慢（带宽主导）。`sharpen` 两端都落后（0.87× / 0.63×），是已知待修项。
+逐项数字与判定口径见 [`docs/measurements.md`](docs/measurements.md)（2026-12-04 读数）。
 
 内存：Resize 走行带执行，4K→1080p 分配 16 MB 预算下 **17 MB**，输出与整图路径逐字节相同。
 
 ## 状态
 
-**全部里程碑（M0–M18）完成并验收。** 全量测试通过、`Release` 构建 0 警告、public API 由快照锁定、
-NativeAOT 与 JIT 逐字节一致、性能回退门禁按机器校正口径设闸。
+**里程碑 M0–M18 全部收口**（M15 于 2026-11-29 关闭），逐行判定见 [`docs/architecture.md`](docs/architecture.md) §11——
+其中 M2 的「点算子融合后分配 = 0」与 M5 的两条判据记录为**未达标**，不是悄悄改成达标。
+
+**当前阶段：P0 / P1 / P2 / P3 / P5 已完成，引擎冻结；P4 待做，P6 不做。** 阶段划分与逐项验收见
+[`docs/architecture.md`](docs/architecture.md) §13 与 [`docs/known-gaps.md`](docs/known-gaps.md)。冻结的含义是
+不新增算子、不新增执行策略、不重构规划器；修正确性问题、更新过期陈述、补测量覆盖不在冻结范围。
 
 **已可用：**
 
@@ -57,6 +64,8 @@ NativeAOT 与 JIT 逐字节一致、性能回退门禁按机器校正口径设�
 - **外部像素契约**：`PixelSurface` / `ImageDescriptor` / `PixelFormatDescriptor` / `MediaColorInfo` /
   `PixelLease` 描述 packed / planar / semi-planar 布局、位深、色彩语义和借用/拥有边界；`ImageImporter`
   与 `ImageExporter` 是唯一的进出通道；`ConversionPolicy` 逐项授权信息损失，`ConversionReport` 记录实际损失。
+  packed 4:2:2（YUY2 / UYVY / Y210）进出都支持，布局能力由 `PackedFormats` 一张表回答；
+  `ReadOnlyPixelView` 让借来的只读租约可以直接参与测量而不必先拷一份。
   当前 codec 构建未提供平面解码器与 AVIF 编码器，实际可用面见 [`docs/known-gaps.md`](docs/known-gaps.md)
 
 ### API 兼容
@@ -222,7 +231,7 @@ RegionCapabilities caps = Image.DescribeRegion("huge.tif");
 photo.Mutate(p => p.Resize(800, 600).Saturation(1.2f));
 ```
 
-## 与 ImageSharp 4.1.x 的定位差异
+## 与 ImageSharp 4.1.x 的差异（基线对照）
 
 | 维度 | ImageSharp 4.1.3 | SimdImaging |
 |---|---|---|
@@ -242,7 +251,7 @@ photo.Mutate(p => p.Resize(800, 600).Saturation(1.2f));
 
 | 文档 | 回答什么 |
 |---|---|
-| [`docs/architecture.md`](docs/architecture.md) | 设计是什么：分层、边界、SIMD 策略、AOT、里程碑 |
+| [`docs/architecture.md`](docs/architecture.md) | 设计是什么：分层、边界、SIMD 策略、AOT、里程碑与 P0–P6 阶段 |
 | [`docs/operators.md`](docs/operators.md) | 有哪些算子、进不进流水线 |
 | [`docs/theory-baseline.md`](docs/theory-baseline.md) | 为什么是这样：公式、适用范围、失效边界 |
 | [`docs/measurements.md`](docs/measurements.md) | 实测是多少：数字、口径、机器 |

@@ -317,7 +317,7 @@
 | `ProcessingPlan.ExecuteWithOptions` / `FusedExecutor` / `PlanReport` | D1 | M10：连续 `Point`/`Neighborhood`/`Separable` 段按 band 窗口递归执行（`R_k = Σ_{j>k} halo_j`，所有视图同一 `winTop` 原点，每 worker 两张窗口 ping-pong），输出与逐步骤**逐字节相同**；`Global`/`Composite` 整图分段；`PlanObserver` 强制逐步骤并在 `FallbackReason` 说明；`Diagnostics=false` 不建报告、不计时。`MaxWorkingBytes` 是估算上限（1 张输出 + 2×worker 窗口），超限抛 `InvalidOperationException` |
 | `ProcessingPlan.AddPointLut` | 恒等 | M10：`T_AB[c][v] = T_B[c][T_A[c][v]]`，连续 4×256 字节表折叠成一张、单遍执行；逐步执行本来就在字节域量化，折叠是构造性恒等而非近似。**Rgba8 only**，其它格式入口抛 `NotSupportedException` |
 
-**仍未完成**：`ColorConversionOps.Sample` 第 4 插值器明确排除在 M8 之外；HDR 背景语义（`RgbaColor` 为 8-bit）仍是已知边界；`ewa.aa.tier.*` / `ewa.aa.tap.budget` / `k` 的摩尔纹语料扫描回填（P4）待跑；Local Laplacian 的样本间线性插值（抹平量化台阶）未做，留 M15；FFT 反卷积只做了评估、不落地（σ ≳ 18 px 才有算术优势，且与 D1 冲突，见 `known-gaps.md` 的评估记录）。
+**仍未完成**：`ColorConversionOps.Sample` 第 4 插值器明确排除在 M8 之外；HDR 背景语义（`RgbaColor` 为 8-bit）仍是已知边界；`ewa.aa.tier.*` / `ewa.aa.tap.budget` / `k` 的摩尔纹语料扫描回填（P4）待跑；Local Laplacian 的样本间线性插值（抹平量化台阶）未做，尚未排期；FFT 反卷积只做了评估、不落地（σ ≳ 18 px 才有算术优势，且与 D1 冲突，见 `known-gaps.md` 的评估记录）。
 
 ## 进不进流水线
 
