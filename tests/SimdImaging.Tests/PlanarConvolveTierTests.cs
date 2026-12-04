@@ -3,9 +3,10 @@ using SimdImaging.Processing;
 namespace SimdImaging.Tests;
 
 /// <summary>
-/// The convolution kernel now has a fourth tier. This machine has no AVX-512, so the 512 path is exercised
-/// through <c>Vector512&lt;T&gt;</c>'s software implementation: the arithmetic — and therefore the bytes — can
-/// be checked here, the throughput cannot.
+/// The shared stencil (<see cref="RowConvolve"/>) now has a fourth tier, and every operator that reaches it
+/// inherits that tier: deconvolution, seam carving, gaussian and box blur. This machine has no AVX-512, so the
+/// 512 path is exercised through <c>Vector512&lt;T&gt;</c>'s software implementation: the arithmetic — and
+/// therefore the bytes — can be checked here, the throughput cannot.
 /// <para>
 /// All three paths must agree exactly, not approximately. The kernel's determinism argument is that the vector
 /// axis is pixels and every lane sums its taps in ascending index order, so a lane's addition sequence is
@@ -66,17 +67,56 @@ public class PlanarConvolveTierTests
         // would compare 256 against 256 and go green without ever running the tier they claim to check.
         try
         {
-            PlanarConvolve.ForceScalar = true;
-            PlanarConvolve.Use512.ShouldBeFalse("scalar is forced");
+            RowConvolve.ForceScalar = true;
+            RowConvolve.Use512.ShouldBeFalse("scalar is forced");
 
-            PlanarConvolve.ForceScalar = false;
-            PlanarConvolve.ForceVector512 = true;
-            PlanarConvolve.Use512.ShouldBeTrue("the hook must select the 512 path");
+            RowConvolve.ForceScalar = false;
+            RowConvolve.ForceVector512 = true;
+            RowConvolve.Use512.ShouldBeTrue("the hook must select the 512 path");
         }
         finally
         {
-            PlanarConvolve.ForceScalar = false;
-            PlanarConvolve.ForceVector512 = false;
+            RowConvolve.ForceScalar = false;
+            RowConvolve.ForceVector512 = false;
+        }
+    }
+
+    [Fact]
+    public void Blur_AllTiersAgreeExactly()
+    {
+        // RowConvolve is the stencil behind the separable blur too, so the tier contract cannot be a
+        // deconvolution-only promise. Two things here are specific to the blur: alpha varies, so the
+        // premultiply round trip is inside the comparison, and the blur convolves each channel inside the
+        // same plane array it de-interleaved from — source and destination alias, which the stencil's
+        // "every read of a block happens before its store" rule has to survive.
+        const int width = 101;
+        const int height = 37;
+        using var image = Image.Create(width, height, WorkingFormat.Rgba8);
+        var pixels = image.WritablePixels;
+        for (var i = 0; i < pixels.Length; i++)
+            pixels[i] = (byte)((i * 37 + (i >> 5) * 11) & 0xFF);
+
+        var scalar = BlurBytes(image, scalar: true, wide: false);
+        var hardware = BlurBytes(image, scalar: false, wide: false);
+        var software512 = BlurBytes(image, scalar: false, wide: true);
+
+        hardware.ShouldBe(scalar);
+        software512.ShouldBe(scalar);
+    }
+
+    private static byte[] BlurBytes(Image image, bool scalar, bool wide)
+    {
+        try
+        {
+            RowConvolve.ForceScalar = scalar;
+            RowConvolve.ForceVector512 = wide;
+            using var blurred = FilterOps.GaussianBlur(image[0].Pixels.View, 3f);
+            return blurred.View.Span.ToArray();
+        }
+        finally
+        {
+            RowConvolve.ForceScalar = false;
+            RowConvolve.ForceVector512 = false;
         }
     }
 
@@ -84,19 +124,19 @@ public class PlanarConvolveTierTests
     {
         try
         {
-            PlanarConvolve.ForceScalar = true;
+            RowConvolve.ForceScalar = true;
             scalarRun();
 
-            PlanarConvolve.ForceScalar = false;
+            RowConvolve.ForceScalar = false;
             hardwareRun();
 
-            PlanarConvolve.ForceVector512 = true;
+            RowConvolve.ForceVector512 = true;
             software512Run();
         }
         finally
         {
-            PlanarConvolve.ForceScalar = false;
-            PlanarConvolve.ForceVector512 = false;
+            RowConvolve.ForceScalar = false;
+            RowConvolve.ForceVector512 = false;
         }
     }
 

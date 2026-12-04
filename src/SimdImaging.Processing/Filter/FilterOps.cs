@@ -47,16 +47,6 @@ public static class FilterOps
             Sse.Shuffle(high0, high1, 0x44), Sse.Shuffle(high0, high1, 0xEE));
     }
 
-    /// <summary>One output sample of a planar 1-D convolution, taps ascending — the reference the vector
-    /// interior must reproduce bit for bit.</summary>
-    private static float HorizontalSample(float[] planes, int from, int x, int width, float[] kernel, int radius)
-    {
-        var sum = 0f;
-        for (var k = -radius; k <= radius; k++)
-            sum += planes[from + Math.Clamp(x + k, 0, width - 1)] * kernel[k + radius];
-        return sum;
-    }
-
     /// <summary>A box blur of the given radius; the kernel is <c>1/(2r+1)</c> over 2r+1 taps.</summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="radius"/> is negative.</exception>
     public static WorkingBuffer BoxBlur(PixelView source, int radius, IPixelPool? pool = null)
@@ -275,33 +265,10 @@ public static class FilterOps
 
                     for (var c = 0; c < 4; c++)
                     {
-                        var from = c * width;
-                        var to = (4 + c) * width;
-
-                        // A group of 8 pixels loads plane[x + k .. x + k + 7] as if all lanes shared one
-                        // offset. The moment a lane in the group needs its index clamped that shortcut reads
-                        // the wrong samples, so the first and last `radius` pixels stay scalar. Missing this
-                        // is what made an earlier cut differ on 1.1% of samples.
-                        // The prefix is bounded by BOTH the radius and the width. Bounding it by the radius
-                        // alone runs past the plane whenever radius >= width (an 11-px wide image with
-                        // sigma 5 gives radius 15), and because FloatScratch may hand back a buffer larger
-                        // than requested, the overrun either threw or silently wrote into the next plane
-                        // depending on pool state. That was the intermittent failure.
-                        var x = 0;
-                        var prefix = Math.Min(radius, width);
-                        for (; x < prefix; x++)
-                            planes[to + x] = HorizontalSample(planes, from, x, width, kernel, radius);
-
-                        for (; x + 7 + radius <= width - 1; x += 8)
-                        {
-                            var sum = Vector256<float>.Zero;
-                            for (var k = -radius; k <= radius; k++)
-                                sum += Vector256.LoadUnsafe(ref planes[from + x + k]) * Vector256.Create(kernel[k + radius]);
-                            sum.StoreUnsafe(ref planes[to + x]);
-                        }
-
-                        for (; x < width; x++)
-                            planes[to + x] = HorizontalSample(planes, from, x, width, kernel, radius);
+                        // The stencil itself lives in RowConvolve: gaussian, box, Richardson–Lucy and seam
+                        // carving all run the same four-accumulator row pass, so the shape cannot drift
+                        // between them. See that type for why one accumulator is the defect.
+                        RowConvolve.Horizontal(planes, c * width, width, planes, (4 + c) * width, kernel, radius);
                     }
 
                     x4 = 0;

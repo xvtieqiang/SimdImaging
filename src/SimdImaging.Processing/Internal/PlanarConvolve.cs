@@ -19,37 +19,11 @@ internal readonly record struct SparseTap(int Dx, int Dy, float Weight);
 /// </summary>
 internal static class PlanarConvolve
 {
-    /// <summary>Test hook: forces the scalar twin so a test can compare the two paths on real data.</summary>
-    internal static bool ForceScalar;
-
-    /// <summary>
-    /// Test hook: takes the <see cref="Vector512{T}"/> path even when the hardware has no AVX-512.
-    /// <para>
-    /// That is not a benchmark trick — it is the only way to check the fourth tier's correctness on a machine
-    /// that cannot execute it natively. <c>Vector512&lt;T&gt;</c> is a 64-byte struct with a software
-    /// implementation, so the arithmetic and therefore the bytes can be compared here; the throughput cannot.
-    /// </para>
-    /// </summary>
-    internal static bool ForceVector512;
-
-    /// <summary>Widest tier that will run: 512 when the hardware (or the test hook) allows and scalar is not forced.</summary>
-    /// <summary>
-    /// Whether the 512-bit path may run. Some server SKUs clock down under AVX-512 and are slower with it than
-    /// without, so the tier is switchable at process start: <c>SIMDIMAGING_DISABLE_AVX512=1</c>. Read once, so a
-    /// benchmark cannot change the answer half way through a run.
-    /// </summary>
-    private static readonly bool Avx512Allowed =
-        Environment.GetEnvironmentVariable("SIMDIMAGING_DISABLE_AVX512") is not "1";
-
-    // The switch turns the real-hardware path off; ForceVector512 is a test hook and outranks it, or the
-    // equivalence tests could not run on a machine whose environment happens to disable the tier.
-    internal static bool Use512 =>
-        !ForceScalar && (ForceVector512 || (Avx512Allowed && Vector512.IsHardwareAccelerated));
-
-    private static bool Use256 => !ForceScalar && !Use512 && Vector256.IsHardwareAccelerated;
-
     /// <summary>Rows per band when the caller does not pin one.</summary>
     private const int DefaultBandRows = 64;
+
+    /// <summary>Whether the 512-bit stencil path will run; see <see cref="RowConvolve.Use512"/>.</summary>
+    internal static bool Use512 => RowConvolve.Use512;
 
     /// <summary>
     /// Symmetric separable kernel: horizontal pass into a band scratch of <c>rows + 2·radius</c> filtered
@@ -83,11 +57,11 @@ internal static class PlanarConvolve
                     for (var i = 0; i < bottom - top + 2 * radius; i++)
                     {
                         var y = Math.Clamp(top - radius + i, 0, height - 1);
-                        HorizontalRow(source, y * width, width, scratch, i * width, kernel, radius);
+                        RowConvolve.Horizontal(source, y * width, width, scratch, i * width, kernel, radius);
                     }
 
                     for (var y = top; y < bottom; y++)
-                        VerticalRow(scratch, (y - top) * width, width, destination, y * width, kernel);
+                        RowConvolve.Vertical(scratch, (y - top) * width, width, destination, y * width, kernel);
                 }
             }
             finally
@@ -148,7 +122,7 @@ internal static class PlanarConvolve
                                 (partial + sample * vector).StoreUnsafe(ref destination[output + column]);
                             }
                         }
-                        else if (Use256)
+                        else if (RowConvolve.Use256)
                         {
                             var vector = Vector256.Create(weight);
                             for (; column + 7 < rightEdge; column += 8)
@@ -166,131 +140,5 @@ internal static class PlanarConvolve
                 }
             }
         });
-    }
-
-    /// <summary>One output sample of the scalar twin; taps ascending, indices clamped.</summary>
-    private static float Sample(float[] source, int row, int width, int x, float[] kernel, int radius)
-    {
-        var sum = 0f;
-        for (var k = -radius; k <= radius; k++)
-            sum += source[row + Math.Clamp(x + k, 0, width - 1)] * kernel[k + radius];
-        return sum;
-    }
-
-    private static void HorizontalRow(float[] source, int sourceRow, int width, float[] destination,
-        int destinationRow, float[] kernel, int radius)
-    {
-        if (Use512)
-        {
-            HorizontalRow512(source, sourceRow, width, destination, destinationRow, kernel, radius);
-            return;
-        }
-
-        if (ForceScalar || !Vector256.IsHardwareAccelerated)
-        {
-            for (var scalar = 0; scalar < width; scalar++)
-                destination[destinationRow + scalar] = Sample(source, sourceRow, width, scalar, kernel, radius);
-            return;
-        }
-
-        // Only the interior can take eight lanes at once: a lane that needs its index clamped is not a
-        // neighbour of the others, and reading past the row silently borrows the next row's samples.
-        var prefix = Math.Min(radius, width);
-        var x = 0;
-        for (; x < prefix; x++)
-            destination[destinationRow + x] = Sample(source, sourceRow, width, x, kernel, radius);
-
-        for (; x + 7 + radius <= width - 1; x += 8)
-        {
-            var sum = Vector256<float>.Zero;
-            for (var k = -radius; k <= radius; k++)
-                sum += Vector256.LoadUnsafe(ref source[sourceRow + x + k]) * Vector256.Create(kernel[k + radius]);
-            sum.StoreUnsafe(ref destination[destinationRow + x]);
-        }
-
-        for (; x < width; x++)
-            destination[destinationRow + x] = Sample(source, sourceRow, width, x, kernel, radius);
-    }
-
-    /// <summary>
-    /// Sixteen pixel lanes, taps ascending. Identical arithmetic to the scalar twin per lane, so the bytes
-    /// match; the interior rule is the 256 version's — a lane that needs its index clamped is not a neighbour
-    /// of the others and must go through <see cref="Sample"/>.
-    /// </summary>
-    private static void HorizontalRow512(float[] source, int sourceRow, int width, float[] destination,
-        int destinationRow, float[] kernel, int radius)
-    {
-        var prefix = Math.Min(radius, width);
-        var x = 0;
-        for (; x < prefix; x++)
-            destination[destinationRow + x] = Sample(source, sourceRow, width, x, kernel, radius);
-
-        for (; x + 15 + radius <= width - 1; x += 16)
-        {
-            var sum = Vector512<float>.Zero;
-            for (var k = -radius; k <= radius; k++)
-                sum += Vector512.LoadUnsafe(ref source[sourceRow + x + k]) * Vector512.Create(kernel[k + radius]);
-            sum.StoreUnsafe(ref destination[destinationRow + x]);
-        }
-
-        for (; x < width; x++)
-            destination[destinationRow + x] = Sample(source, sourceRow, width, x, kernel, radius);
-    }
-
-    private static void VerticalRow(float[] source, int sourceRow, int width, float[] destination,
-        int destinationRow, float[] kernel)
-    {
-        var taps = kernel.Length;
-        if (Use512)
-        {
-            var x16 = 0;
-            for (; x16 + 15 < width; x16 += 16)
-            {
-                var sum = Vector512<float>.Zero;
-                for (var k = 0; k < taps; k++)
-                    sum += Vector512.LoadUnsafe(ref source[sourceRow + k * width + x16]) * Vector512.Create(kernel[k]);
-                sum.StoreUnsafe(ref destination[destinationRow + x16]);
-            }
-
-            for (; x16 < width; x16++)
-            {
-                var scalar = 0f;
-                for (var k = 0; k < taps; k++)
-                    scalar += source[sourceRow + k * width + x16] * kernel[k];
-                destination[destinationRow + x16] = scalar;
-            }
-
-            return;
-        }
-
-        if (ForceScalar || !Vector256.IsHardwareAccelerated)
-        {
-            for (var x = 0; x < width; x++)
-            {
-                var sum = 0f;
-                for (var k = 0; k < taps; k++)
-                    sum += source[sourceRow + k * width + x] * kernel[k];
-                destination[destinationRow + x] = sum;
-            }
-
-            return;
-        }
-
-        var x4 = 0;
-        for (; x4 + 7 < width; x4 += 8)
-        {
-            var sum = Vector256<float>.Zero;
-            for (var k = 0; k < taps; k++)
-                sum += Vector256.LoadUnsafe(ref source[sourceRow + k * width + x4]) * Vector256.Create(kernel[k]);
-            sum.StoreUnsafe(ref destination[destinationRow + x4]);
-        }
-
-        for (; x4 < width; x4++)
-        {
-            var sum = 0f;
-            for (var k = 0; k < taps; k++)
-                sum += source[sourceRow + k * width + x4] * kernel[k];
-            destination[destinationRow + x4] = sum;
-        }
     }
 }

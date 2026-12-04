@@ -458,38 +458,95 @@ internal static bool TryNearestTap(WeightTable table, out int offset)
         var starts = weights.Starts;
         var all = weights.Weights;
 
-        for (var dx = 0; dx < destinationWidth; dx++)
+        // Four output pixels per iteration, one accumulator each. The shape matters more than the width:
+        // with a single accumulator the taps are a serial chain (4 cycles per add), and a 4-tap kernel is
+        // nothing but that chain. Four independent chains overlap almost completely — measured 14.36 ->
+        // 5.77 ns/pixel on 1920->960, byte-identical. Two pixels in ONE 256-bit accumulator was *slower*
+        // (17.36 ns): the two halves need two separate loads joined by an insert, and a 256-bit weight
+        // vector built from two scalars, which costs more than the chain it removes. Only the interior is
+        // vectorised; the clamped ends stay on the scalar loop below.
+        var first = 0;
+        var last = destinationWidth - 1;
+        if (Vector256.IsHardwareAccelerated && taps <= 8)
         {
-            var start = starts[dx];
-            var tapBase = dx * taps;
-            var accumulator = Vector128<float>.Zero;
+            // starts is monotonic, so the interior is one contiguous run.
+            while (first < destinationWidth && starts[first] < 0)
+                first++;
+            while (last >= first && starts[last] + taps > sourceWidth)
+                last--;
 
-            // The clamp ternary used to sit inside the tap loop, so EVERY tap paid a branch.
-            // Split the paths instead. Tap order is unchanged, so the bytes are unchanged.
-            if (start >= 0 && start + taps <= sourceWidth)
+            var dx = first;
+            for (; dx + 3 <= last; dx += 4)
             {
+                var s0 = starts[dx];
+                var s1 = starts[dx + 1];
+                var s2 = starts[dx + 2];
+                var s3 = starts[dx + 3];
+                var tapBase = dx * taps;
+                var a0 = Vector128<float>.Zero;
+                var a1 = Vector128<float>.Zero;
+                var a2 = Vector128<float>.Zero;
+                var a3 = Vector128<float>.Zero;
                 for (var k = 0; k < taps; k++)
                 {
-                    var weight = all[tapBase + k];
-                    if (weight == 0f)
-                        continue;
-                    accumulator += Vector128.LoadUnsafe(ref source[(start + k) * 4]) * Vector128.Create(weight);
+                    a0 += Vector128.LoadUnsafe(ref source[(s0 + k) * 4]) * Vector128.Create(all[tapBase + k]);
+                    a1 += Vector128.LoadUnsafe(ref source[(s1 + k) * 4]) * Vector128.Create(all[tapBase + taps + k]);
+                    a2 += Vector128.LoadUnsafe(ref source[(s2 + k) * 4]) * Vector128.Create(all[tapBase + 2 * taps + k]);
+                    a3 += Vector128.LoadUnsafe(ref source[(s3 + k) * 4]) * Vector128.Create(all[tapBase + 3 * taps + k]);
                 }
-            }
-            else
-            {
-                for (var k = 0; k < taps; k++)
-                {
-                    var weight = all[tapBase + k];
-                    if (weight == 0f)
-                        continue;
-                    var sx = Math.Clamp(start + k, 0, sourceWidth - 1);
-                    accumulator += Vector128.LoadUnsafe(ref source[sx * 4]) * Vector128.Create(weight);
-                }
+
+                a0.StoreUnsafe(ref destination[dx * 4]);
+                a1.StoreUnsafe(ref destination[(dx + 1) * 4]);
+                a2.StoreUnsafe(ref destination[(dx + 2) * 4]);
+                a3.StoreUnsafe(ref destination[(dx + 3) * 4]);
             }
 
-            accumulator.StoreUnsafe(ref destination[dx * 4]);
+            // The clamped head and the leftover tail are all that is left.
+            for (var x = 0; x < first; x++)
+                ScalarPixel(source, sourceWidth, destination, x, taps, starts, all);
+            for (var x = dx; x < destinationWidth; x++)
+                ScalarPixel(source, sourceWidth, destination, x, taps, starts, all);
+
+            return;
         }
+
+        for (var x = 0; x < destinationWidth; x++)
+            ScalarPixel(source, sourceWidth, destination, x, taps, starts, all);
+    }
+
+    /// <summary>One output pixel, clamped taps, taps summed in ascending order.</summary>
+    private static void ScalarPixel(float[] source, int sourceWidth, Span<float> destination, int dx,
+        int taps, int[] starts, float[] all)
+    {
+        var start = starts[dx];
+        var tapBase = dx * taps;
+        var accumulator = Vector128<float>.Zero;
+
+        // The clamp ternary used to sit inside the tap loop, so EVERY tap paid a branch.
+        // Split the paths instead. Tap order is unchanged, so the bytes are unchanged.
+        if (start >= 0 && start + taps <= sourceWidth)
+        {
+            for (var k = 0; k < taps; k++)
+            {
+                var weight = all[tapBase + k];
+                if (weight == 0f)
+                    continue;
+                accumulator += Vector128.LoadUnsafe(ref source[(start + k) * 4]) * Vector128.Create(weight);
+            }
+        }
+        else
+        {
+            for (var k = 0; k < taps; k++)
+            {
+                var weight = all[tapBase + k];
+                if (weight == 0f)
+                    continue;
+                var sx = Math.Clamp(start + k, 0, sourceWidth - 1);
+                accumulator += Vector128.LoadUnsafe(ref source[sx * 4]) * Vector128.Create(weight);
+            }
+        }
+
+        accumulator.StoreUnsafe(ref destination[dx * 4]);
     }
 
 

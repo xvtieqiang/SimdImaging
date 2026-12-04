@@ -110,7 +110,7 @@ public class RichardsonLucyTests
         using var vector = image.Pipe().RichardsonLucy(1.3f, 4).ToImage();
         var expected = vector.WritablePixels.ToArray();
 
-        PlanarConvolve.ForceScalar = true;
+        RowConvolve.ForceScalar = true;
         try
         {
             using var scalar = image.Pipe().RichardsonLucy(1.3f, 4).ToImage();
@@ -118,7 +118,7 @@ public class RichardsonLucyTests
         }
         finally
         {
-            PlanarConvolve.ForceScalar = false;
+            RowConvolve.ForceScalar = false;
         }
     }
 
@@ -129,7 +129,7 @@ public class RichardsonLucyTests
         using var vector = image.Pipe().RichardsonLucyMotion(7, 33f, 3).ToImage();
         var expected = vector.WritablePixels.ToArray();
 
-        PlanarConvolve.ForceScalar = true;
+        RowConvolve.ForceScalar = true;
         try
         {
             using var scalar = image.Pipe().RichardsonLucyMotion(7, 33f, 3).ToImage();
@@ -137,7 +137,7 @@ public class RichardsonLucyTests
         }
         finally
         {
-            PlanarConvolve.ForceScalar = false;
+            RowConvolve.ForceScalar = false;
         }
     }
 
