@@ -521,6 +521,28 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
 
         var input = _current ?? _source;
 
+        // A native source whose whole chain is layout-blind runs on its surface: cropping a planar frame must
+        // not convert the frame to RGBA just to cut a rectangle. Any other step converts once, as before — the
+        // import is recorded in the plan and explained there. A native frame has one surface, so a chain that
+        // changes size cannot be banded here; it is the surface's own rows that are cut.
+        if (input.Representation == ImageRepresentation.Native &&
+            recipe.Steps.All(step => step is GeometryStep { Descriptor.SurfaceCrop: not null }))
+        {
+            var current = input;
+            foreach (var step in recipe.Steps)
+            {
+                var region = ((GeometryStep)step).Descriptor.SurfaceCrop!.Value;
+                var cropped = SurfaceGeometry.Crop(current.Surface!, region, _pool);
+                var next = current.ReplaceSurface(cropped, _pool);
+                if (!ReferenceEquals(current, _source))
+                    current.Dispose();
+                current = next;
+            }
+
+            _current = current;
+            return current;
+        }
+
         // One step has nothing to fuse and nothing to gain from banding: the operator already parallelises over the
         // image itself. Running it directly is the same call the facade used to make. A native source does not take
         // this shortcut: it has to go through the plan, because that is where its import is decided and explained.

@@ -46,7 +46,8 @@ internal static class GeometrySteps
             MapRegions: (destination, sourceWidth, sourceHeight, _, _) => SourceRegionSet.Of(
                 new ImageRect(destination.X + region.X, destination.Y + region.Y, destination.Width,
                     destination.Height)).Clamp(sourceWidth, sourceHeight),
-            Semantics: PixelSemantics.EncodedInteger);
+            Semantics: PixelSemantics.EncodedInteger,
+            SurfaceCrop: region);
 
     /// <summary>Applies the EXIF orientation as a geometry step; the metadata is set by the pipeline.</summary>
     internal static GeometryDescriptor AutoOrient(ImageOrientation orientation) =>

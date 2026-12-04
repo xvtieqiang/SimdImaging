@@ -587,6 +587,27 @@ public sealed partial class Image : IDisposable
             .InheritContract(this);
     }
 
+    /// <summary>
+    /// Re-binds frame 0 to a surface this library produced — a crop of a native frame — without converting it.
+    /// The surface's lease becomes the image's; the caller must not dispose it separately.
+    /// </summary>
+    internal Image ReplaceSurface(PixelSurface surface, IPixelPool? pool)
+    {
+        ArgumentNullException.ThrowIfNull(surface);
+        var descriptor = surface.Descriptor;
+        var properties = new ImageProperties(
+            descriptor.Width, descriptor.Height, descriptor.PrimaryFormat.ContainerBits, 4,
+            descriptor.PrimaryFormat.Sample, descriptor.Orientation, 1, ContainerFormat.Unknown,
+            descriptor.Resolution);
+
+        return new Image([_frames[0].Rebind(surface, pool)], MediaContractAdapter.ToHeader(properties),
+            Format, CodecColor, CodecMetadata)
+        {
+            // The samples are still the surface's, so the surface's colour statement is the truthful one.
+            Color = descriptor.Color,
+        }.InheritContract(this);
+    }
+
     /// <summary>Returns an 8-bit image rescaled from a wider container. A new buffer is required: the old one
     /// has a 16-bit stride, and relabelling it as 8-bit would make the encoder read the rows with the wrong
     /// pixel size. Only frame 0 is narrowed; the export path already refuses multi-frame images.</summary>

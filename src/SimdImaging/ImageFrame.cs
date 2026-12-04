@@ -110,4 +110,9 @@ public sealed class ImageFrame : IDisposable
         _surface is { } surface
             ? new ImageFrame(ImageImporter.CopySurface(surface, pool), _target, _policy, pool, Duration)
             : new ImageFrame(Pixels.Clone(pool), Duration);
+
+    /// <summary>Binds this frame to a different surface, keeping the format its first read converts into and the
+    /// policy that conversion obeys — a crop of a native frame is still a native frame of the same source.</summary>
+    internal ImageFrame Rebind(PixelSurface surface, IPixelPool? pool) =>
+        new(surface, _target, _policy, pool, Duration);
 }

@@ -470,6 +470,24 @@ P4 的「更丰富的外部缓冲区操作」这一项，落在一个真实缺�
 保留解码器的 0..1023，surface 边界归一化成满量程 16 位——所以 10-bit 源不承诺 Working 与 Native 逐字节相同，
 原因见 `architecture.md` §5。
 
+### P4 第二步：裁剪在 surface 上完成（2026-12-05）
+
+契约从「描述」变成「被算子消费」的第一处。`SurfaceGeometry.Crop` 逐平面搬行，`Image.ReplaceSurface` 把新
+surface 的租约交给图像；整条链都是布局无关步骤时，`ImagePipeline` 不再先转 RGBA。
+
+| 项 | 结果 |
+|---|---|
+| 路径 | `Load(Native) → Pipe().Crop(r) → ToImage()` 仍是 `Native`，`Surface.Descriptor` 的平面尺寸按子采样换算 |
+| 等价 | `NativeGeometryTests`：4:2:0 对齐矩形下原生裁剪与工作路径裁剪的 RGBA 逐字节相同；两次裁剪可叠加 |
+| 分配 | 同一条路只租一次（裁剪后的 surface），没有整帧 RGBA 缓冲（`CountingPool` 断言） |
+| 拒绝 | 不对齐子采样网格的矩形、声明了可见区域的 surface，都抛 `NotSupportedException` 并说明原因 |
+| 回退 | 链里混入任何非布局无关步骤，整条链回到原路径：转换一次，计划首行仍是 `import:` |
+| AOT | `crop.native` / `crop.native.surface` 进 `REQUIRED` |
+
+下一步同一条缝上的候选：Flip / Rotate 的原生形态（在 semi-planar 与 packed 4:2:2 上各需要一条组内交换规则）、
+原生 Resize（逐平面可分离滤波，chroma 按子采样比例调核宽）。两者都要先有规格，再写 kernel——Crop 能先做，
+正是因为它在三种布局上都是同一个矩形换算。
+
 ### 表面导入边界的三条拒绝（2026-12-02）
 
 `Image.FromSurface` 让外部帧第一次能进算子（此前 `PixelSurface` 只能到 `WorkingBuffer`），但它只承诺读得懂的布局。

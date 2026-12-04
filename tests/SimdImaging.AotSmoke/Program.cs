@@ -225,6 +225,22 @@ using (var native = Image.Load(png, new LoadOptions { Representation = ImageRepr
         new SurfaceImportOptions { Conversion = ConversionPolicy.AllowChromaResample });
     Console.WriteLine($"import.planar sha={Hash(yuvImage.WritablePixels)}");
 
+    // A crop that never converts: the same planar surface kept native, cut on the subsampling grid, hashed both
+    // as surface bytes and as the pixels its first read produces. A trimmed surface path that lost a plane, a
+    // stride or the colour tag fails one of the two.
+    using (var nativePlanar = Image.FromSurface(yuvSurface, new SurfaceImportOptions
+           {
+               Representation = ImageRepresentation.Native,
+               Conversion = ConversionPolicy.AllowChromaResample,
+           }))
+    {
+        using var cropped = nativePlanar.Pipe().Crop(new ImageRect(8, 4, 32, 24)).ToImage();
+        if (cropped.Representation != ImageRepresentation.Native || cropped.Surface is null)
+            throw new InvalidOperationException("A crop of a native frame converted it.");
+        Console.WriteLine($"crop.native.surface sha={Hash(cropped.Surface.Bytes)}");
+        Console.WriteLine($"crop.native sha={Hash(cropped.WritablePixels)}");
+    }
+
     // And the interleaved variant: same pixels presented as an NV12 pair, proving the component stride in
     // YuvLayout survived trimming.
     var semiFormat = PixelFormatDescriptor.YCbCr(8);

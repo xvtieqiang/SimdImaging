@@ -49,10 +49,11 @@
 | 40 | packed 4:2:2 与等价平面产出逐字节相同的 RGBA（同一份 H.273 矩阵与色度位置） | D0 | `PackedYuvImportTests` |
 | 41 | 核内异常穿过 band 拆分后保持原类型（`InvalidDataException` / `ArgumentException`），不变成 `AggregateException` | D0 | `ExecutionExceptionContractTests` |
 | 42 | 入口按请求保留原生表示（`LoadOptions.Representation = Native`）：解码止于 surface，首次读取像素时才转换，损失记在那一次转换上，计划里出现 `import:` 一步 | D0 | `NativeRepresentationTests` |
+| 43 | 原生几何：对齐子采样网格的裁剪在 surface 上完成、不转 RGBA，与工作路径逐字节相同；不对齐的矩形按名字拒绝 | D0 | `NativeGeometryTests` |
 
-## 为什么是这 42 条
+## 为什么是这 43 条
 
 它们覆盖四类风险：**跨档一致性**（1、2、10、11）、**资源与所有权**（3、26、27、33）、**边界与拒绝面**
-（20、21、28、32、35、36、37、38、39）、**外部数据接入**（31、34、40、42）、**失败可判别**（41）。算法正确性由各自里程碑的测试承担，这里只收"对外承诺且能机械判定"的部分。
+（20、21、28、32、35、36、37、38、39）、**外部数据接入**（31、34、40、42、43）、**失败可判别**（41）。算法正确性由各自里程碑的测试承担，这里只收"对外承诺且能机械判定"的部分。
 
 新增契约时：先加测试，再在上表加一行，`ContractsTests` 的数量断言会提醒你改。

@@ -97,7 +97,7 @@ internal sealed record GeometryDescriptor(string Name, GeometryRule Geometry, Re
     WrapRowSource? Wrap = null, GeometryKind Kind = GeometryKind.Other, Resampler? Resampler = null,
     MapGeometryRegions? MapRegions = null, PassModel Pass = PassModel.Single, StateScope State = StateScope.None,
     ExecutionOrder Order = ExecutionOrder.Any, Determinism Determinism = Determinism.CoordinateDeterministic,
-    PixelSemantics? Semantics = null, WorkspaceModel? Workspace = null)
+    PixelSemantics? Semantics = null, WorkspaceModel? Workspace = null, ImageRect? SurfaceCrop = null)
 {
     /// <summary>The requirements a row pump must honour. State or ordering turn a row-wrappable step into a
     /// whole-image one, because the pump may interleave calls and cannot replay a previous band.</summary>

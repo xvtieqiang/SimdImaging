@@ -553,6 +553,19 @@ packed YCbCr 形状：宽度按 2 像素一组、偶数、平面按组计（`Req
 这是决定不是欠账，理由记在 `known-gaps.md`。这一轮没有换 SIMD，也没有换定点：`import.surface` 的 AOT 哈希与三档
 `smoke-body-sha256` 在改动前后完全相同。
 
+2026-12-05 契约第一次被算子层消费：裁剪在 surface 上完成，不转 RGBA。`GeometryDescriptor` 多一个
+`SurfaceCrop`（只有 `GeometrySteps.Crop` 填它），`ImagePipeline` 在整条链都是布局无关步骤时把矩形直接交给
+`SurfaceGeometry.Crop`：逐平面按 `Offset` / `RowStride` / `PixelStride` 搬行，产出一个紧凑的新 surface，
+`Image.ReplaceSurface` 把它的租约交给图像，`ImageFrame.Rebind` 保留「首次读取会转成什么」和那份转换策略。
+**判据不是"看起来对"**：`NativeGeometryTests` 要求对齐矩形下原生裁剪与工作路径裁剪的 RGBA 逐字节相同
+（4:2:0 对齐到 2×2 块时，先裁后转与先转后裁是同一幅图），并断言这条路只租一次（裁剪后的 surface 本身），
+没有整帧 RGBA 缓冲。不对齐的矩形按名字拒绝——那需要重采样色度，是另一个操作，叫它裁剪会把代价藏起来；
+声明了可见区域的 surface 同样拒绝，因为矩形要同时对两个网格求解。AOT 名单加了 `crop.native` 与
+`crop.native.surface`。**为什么只有 Crop**：翻转在 semi-planar 的色度平面里要先交换组内 Cb/Cr 再反转组序，
+packed 4:2:2 要连像素对一起反，旋转则改变平面的 stride 方向——它们不是"纯搬行"，各自需要一条有规格的规则，
+而裁剪在三种布局上都是同一个矩形换算。混入任何非布局无关步骤时，整条链回到原来的路径（转换一次、记在计划的
+`import:` 一步），不新增第二条执行器。
+
 2026-12-02 P0 的最后一种布局落地：`YuvLayout` 多出 `ChromaComponentStride` / `CbOffset` / `CrOffset`，同一个色度行循环既读三平面也读 NV12/NV21 的交错对（planar 是 stride=1、两个 offset 都是 0，原有逐字节结果不变）。`ImageImporter.ToBuffer` 对 `ImageLayout.SemiPlanar` 给出独立入口，16-bit P010 直接读租约里的交错样本，8-bit NV12 展宽到池化 scratch；交错 plane 的 `PixelStride` 必须是两个样本，奇字节 stride 被拒绝。`AotSmoke` 的 `import.semiplanar` 与 `import.planar` 哈希相同，就是 ILC 下的逐字节等价证明。
 
 导入边界：`ImageImporter.ToBuffer(DecodedImage, …)` 是四个解码入口共用的唯一转换实现（`DecodedImage` 对外只讲本库类型，内部借用 codec 像素）；`TryImportPlanar` 保留 codec 的 Y/Cb/Cr 三平面与它声明的矩阵、Range、siting。**带 alpha 的文件不走这条路**：平面契约只有三个平面，codec 的 `PlanarInfo` 也没有 alpha 平面，所以 `TryImportPlanar` 在头部报出 2 / 4 个通道时直接返回 `false`，由调用方退回 RGBA 解码——悄悄丢掉 alpha 会让透明帧变成不透明，这是拒绝而不是近似。导出边界：`ImageExporter.Encode` 是唯一的编码实现，`Image.Save` / `Image.Encode` / 行式与 tile 写入都走它，编码器选项只在那里构造一次。
@@ -1815,7 +1828,7 @@ Console.WriteLine($"Tier: Avx512={SimdTier.Avx512} Avx2={SimdTier.Avx2} V128={Si
 | **P1 转换与色彩契约** | 从原生表示进入工作核心的规则：导入导出、策略、损失可报告 | **已完成** | `ImageImporter` / `ImageExporter` / `ConversionPolicy` / `ConversionReport`；`import.surface` / `export.surface` 在 AOT 与三档矩阵内；边界吞吐见 `measurements.md` |
 | **P2 现有核心适配** | 在不破坏 `Image` / `Pipeline` 的前提下接入新契约 | **已完成（2026-12-03）** | `Image.Load` 与 `Image.FromSurface` 走同一个 `ImageImporter.ToBuffer`；`ImageIo.CopyDecoded` 已删除，不留第二条转换规则 |
 | **P3 AVIF 真实验证** | 用复杂真实数据验证架构，而不是围绕 AVIF 设计架构 | **已完成（2026-12-05）** | 本机带语料跑通 planar 门禁：`[planar] observed: failed=0 passed=2 skipped=0`，样本覆盖 4:2:0 / 4:4:4、8/10/12-bit、full/limited、未声明 / BT.709 / BT.2020 NCL。语料与本地 codec main 都不入库，所以干净克隆仍打印 SKIP——证据是「有料时真的跑」，不是「默认绿」。范围与逐样本拒绝表见 `known-gaps.md` §planar |
-| **P4 数据表示与算子能力扩展** | 只在真实需求与测量收益支持时扩展 | **进行中（2026-12-05）** | 第一步是入口：`ImageRepresentation` / `LoadOptions.Representation` / `Image.Surface`，计划用 `ImportTarget` 记录导入，见 §5 与契约 42。仍未做：YUV 原生算子、线性光、`LumaOnly`（计划已撤回，未写一行代码）；**不建立「格式 × 算子」全面支持承诺** |
+| **P4 数据表示与算子能力扩展** | 只在真实需求与测量收益支持时扩展 | **进行中（2026-12-05）** | 第一步是入口：`ImageRepresentation` / `LoadOptions.Representation` / `Image.Surface`，计划用 `ImportTarget` 记录导入，见 §5 与契约 42。第二步是原生几何：`SurfaceGeometry.Crop` 在 surface 上裁剪、不转 RGBA，`NativeGeometryTests` 钉住逐字节等价与拒绝面，见 §5 与契约 43。仍未做：Flip / Rotate 的原生形态、原生 Resize、YUV 原生算子、线性光、`LumaOnly`（计划已撤回，未写一行代码）；**不建立「格式 × 算子」全面支持承诺** |
 | **P5 Media Frame Processing** | 复用图像核心处理外部解码帧 | **已完成（2026-12-03）** | `MediaFrame` / `FrameSequence` / `ImageBatch` / `TimeBase`；有界在途 + 背压、逐帧释放、真实解码帧与单图路径逐字节相同。验收对照见 `known-gaps.md` §P5 |
 | **P6 异构计算评估** | 真实需求与测量支持时再评估 GPU | **不做（当前阶段）** | 与 NativeAOT + 纯托管 + 确定性三条约束冲突，见 §1.2 |
 
