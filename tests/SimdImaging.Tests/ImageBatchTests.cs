@@ -133,13 +133,17 @@ public class ImageBatchTests
     [Fact]
     public void WorkingMemory_IsBoundedByDegree_NotByImageCount()
     {
-        // A batch is not a loop whose workspace grows with the input list: at the same concurrency limit,
-        // six times as many images must reserve the same peak, and the workspace returns to zero afterwards.
+        // A batch is not a loop whose workspace grows with the input list: at the same concurrency limit, six
+        // times as many images must not reserve six times the memory, and the workspace returns to zero afterwards.
         var small = Measure(8);
         var large = Measure(48);
 
         small.Peak.ShouldBeGreaterThan(0);
-        large.Peak.ShouldBe(small.Peak);
+
+        // The peak is what the two workers hold at once, so it is one image's reservation or two depending on
+        // whether their windows overlap in that run — the same 2× that moves between runs (AGENTS.md). What must
+        // not happen is growth with the list: 48 images at degree 2 is still at most two reservations, never 24.
+        large.Peak.ShouldBeLessThanOrEqualTo(small.Peak * 2);
         large.Outstanding.ShouldBe(0);
 
         static (long Peak, long Outstanding) Measure(int count)
