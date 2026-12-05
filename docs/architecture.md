@@ -523,13 +523,15 @@ public sealed record LoadOptions
 3. **信息不能丢。** `LoadOptions.Conversion` 默认 `Strict`：降位、色度重采样、Alpha 重解释、色彩变换、假定未声明色彩，逐项授权。10/12-bit 源降成 Rgba8 走按有效位的重缩放，不走 codec 的取高字节（那会毁掉图像）。损失记在 `Image.Conversion`，源布局记在 `Image.NativeFormat`。转码默认保留 EXIF/XMP/ICC；显式退出时流式与物化路径在同一处剥离，含义一致。
 4. **有界内存和逐字节一致仍是执行器的规矩。** 新契约只负责把数据**接进来**；进入 `WorkingBuffer` 之后，行带、融合、拒绝与报告规则一个字没改。
 
+**原生执行窗口（2026-12-05）**：规则 4 管的是「进入 `WorkingBuffer` 之后」。一个 `Native` 源在进入之前还有一段窗口：布局无关的几何（裁剪 / 翻转 / 旋转 / 缩放）直接在 `PixelSurface` 的平面上完成，读的是 `Offset` / `RowStride` / `PixelStride`，产出另一个 `PixelSurface`，全程不经过 `WorkingBuffer`。所以它没有带、没有 halo、没有融合——一次整帧拷贝，能不能做由 `SurfaceCapability.Plan(descriptor, step)` 在租约之前判定，判定结果同时给出产出描述符，检查与执行不各算一套尺寸。窗口在第一次读取像素时关闭：`ImageImporter.ToBuffer` 把 surface 变成 `WorkingBuffer`，从那一刻起规则 4 一字不改。窗口内只允许「样本搬家」；任何依赖样本含义的操作（色彩、滤波、合成）都在窗口之外，只能读 `WorkingBuffer`。两条规则不冲突，因为它们约束的是不同的数据：surface 的平面是解码器给的，`WorkingBuffer` 的是本库的。
+
 2026-12-02 补齐四个描述字段：`PixelFormatDescriptor.Endianness`（`SampleEndianness`，8 位样本强制 `LittleEndian`，多字节样本可声明大端）和 `MediaColorInfo.Hdr`（`HdrMetadata`：ST 2086 主控显示 + CTA-861.3 内容光级）。`TryCopyTo` 的目标字节序由描述符决定，不再假设宿主字节序；`HdrMetadata` 是值相等的引用类型，避免把 `MediaColorInfo` 这个高频拷贝的值撑大。`ImageDescriptor.VisibleRegion` 区分存储尺寸与可见尺寸（planes 仍覆盖整幅存储图），`ImageDescriptor.Orientation` 记录把存储像素转正所需的方向，`SwapsDimensions` / `DisplayWidth` / `DisplayHeight` 给出方向应用后的显示尺寸（EXIF 5..8 交换长宽），`Resolution` 带上声明的像素密度与单位；`PixelLease` 与 `PixelSurface` 都实现 `IDisposable` / `IAsyncDisposable`，异步调用方可以用 `await using` 表达同一份单一 owner 生命周期；取消路径与长时循环的释放次数由 `PixelLeaseTests` 固定（`CancelledAsyncWork_StillReleasesTheLease`、`RepeatedSurfaceLifecycle_ReleasesEachOwnerExactlyOnce`）。
 
 2026-12-02 契约有了第一个消费方：`Image.FromSurface`（`SurfaceImportOptions`）把外部 `PixelSurface` 直接变成 `Image`，此前 `PixelSurface` 只能到 `WorkingBuffer` 为止，任何算子都碰不到外部帧。packed 布局按 plane 的 `Offset`/`RowStride`/`PixelStride` 逐行读，深度只有一条规则（16→8 取高字节，有效位不足的按有效位重缩放，MSB 对齐先右移），与 `TryCopyTo` 对称；8 位 planar 展宽成 16 位样本时从 `IPixelPool` 租用，4K 一帧的分配从 24.3 MiB 降到 1 KiB（见 `measurements.md`）。方向与密度随描述符进入 `Image.Info`，转换后只剩 primaries / transfer / ICC / HDR，矩阵与 range 标记为 `Identity` / 全范围——那是像素现在的事实，不是对它们的假设。明确拒绝而不是猜的三种输入：预乘 alpha（工作核心是 straight）、planar 平面声明了加宽 pixel stride（转换按样本逐个索引）、以及 float 目标格式（这一层没有 tone 策略）。`AotSmoke` 的 `import.surface` / `import.planar` 哈希把它钉在 ILC 下。
 
 2026-12-02 同一天补上出口：`Image.CopyTo(PixelSurface, …)` 写指定帧（默认第 0 帧），`PixelSurface.WritableBytes` 只给可写租约。packed 目标复用 `WorkingBuffer.TryCopyTo` 的唯一一套行映射（Bgra / Rgb / Gray 的布局规则、16→8 取高字节），因此导入—导出—导入是逐字节闭环；16 位工作图写进 8 位表面仍需 `AllowBitDepthReduction`，并把损失记进返回的 `ConversionReport`。**窄有效位（10/12-in-16）不再是拒绝**：LSB 对齐按有效位重标定、MSB 对齐保留高位，两条规则与导入对称且双射（`NarrowDepthTests`、`TenBitDestination_MapsTheFullRangeValueIntoItsValidBits`）。**planar / semi-planar YCbCr 也是写目标**：`Image.CopyYuv` 把每个平面的 offset / stride 直接交给 `YuvConversion.FromRgba`，矩阵、range 与色度几何与导入是同一份声明，色度在子采样块内先平均再量化（`YuvExportTests`）。明确拒绝预乘 alpha、加宽 pixel stride、带 alpha 平面的 YUV 目标；只读租约在任何像素被写之前抛 `InvalidOperationException`。`AotSmoke` 的 `export.surface` / `export.yuv` 哈希把它钉在 ILC 下，4K packed 实测 28.4–36.1 ms、0 KiB 分配（见 `measurements.md`）。
 
-2026-12-05 入口开始按表示决策，而不是按类型。此前 `Image.Load` 一定产出 `WorkingBuffer`：解码器给出什么布局，到了门口都变成 RGBA，`PixelSurface` 只活在 `FromSurface` 这一条旁路上。现在 `LoadOptions.Representation` 可以选择 `Native`：解码止于 surface（有平面解码器时是 Y/Cb/Cr 三平面，否则把 codec 的交错光栅拷进自有租约），`Image.Representation` / `Image.Surface` 说出真相，`Image.Format` 是「第一次读取会转成什么」。首次读 `Pixels` 时才走 `ImageImporter.ToBuffer(PixelSurface, …)` —— 与 `FromSurface` 同一条边界、同一份策略和报告 —— 转换完释放原生租约，并把描述符改写成产出的缓冲区（`NativeFormat`）。计划侧由 `CompileOptions.ImportTarget` 记录这次导入，`PlanExplanation.Notes` 的第一行是 `import: native surface -> Rgba8`，所以转换从「入口的常量」变成「计划里说得出口的一步」。默认仍是 `Working`：普通 RGB/JPEG/PNG 路径的字节、报告、分配都不变（`NativeRepresentationTests` 把 8/16-bit 的 Working 与 Native 两条路逐字节比对）。三条边界明确拒绝而不是近似：多帧源（逐帧只有 codec 合成的 RGBA）、float 源（surface 边界没有 tone 策略）、以及 `ImageTranscode` 的 `LoadOptions`（它从 codec 拉行，没有 surface 可交）。窄有效位（10/12-in-16）在两条路上不是同一种容器约定：`Load(Working)` 保留解码器的 0..1023，surface 边界把它归一化成满量程 16 位 —— 这是 `FromSurface` 早已固定的规则，`NativeFormat` 在转换后跟着改写，因此导出降位仍按产出的位深重缩放。
+2026-12-05 入口开始按表示决策，而不是按类型。此前 `Image.Load` 一定产出 `WorkingBuffer`：解码器给出什么布局，到了门口都变成 RGBA，`PixelSurface` 只活在 `FromSurface` 这一条旁路上。现在 `LoadOptions.Representation` 可以选择 `Native`：解码止于 surface（有平面解码器时是 Y/Cb/Cr 三平面，否则把 codec 的交错光栅拷进自有租约），`Image.Representation` / `Image.Surface` 说出真相，`Image.Format` 是「第一次读取会转成什么」。首次读 `Pixels` 时才走 `ImageImporter.ToBuffer(PixelSurface, …)` —— 与 `FromSurface` 同一条边界、同一份策略和报告 —— 转换完释放原生租约，并把描述符改写成产出的缓冲区（`NativeFormat`）。计划侧由 `CompileOptions.SourceSurface` 记录这次导入：`PlanExplanation.Representation` 里是一段 `Surface`、一段 `Import`、再一段 `Working`，所以转换从「入口的常量」变成「计划里说得出口的一步」。默认仍是 `Working`：普通 RGB/JPEG/PNG 路径的字节、报告、分配都不变（`NativeRepresentationTests` 把 8/16-bit 的 Working 与 Native 两条路逐字节比对）。三条边界明确拒绝而不是近似：多帧源（逐帧只有 codec 合成的 RGBA）、float 源（surface 边界没有 tone 策略）、以及 `ImageTranscode` 的 `LoadOptions`（它从 codec 拉行，没有 surface 可交）。窄有效位（10/12-in-16）在两条路上不是同一种容器约定：`Load(Working)` 保留解码器的 0..1023，surface 边界把它归一化成满量程 16 位 —— 这是 `FromSurface` 早已固定的规则，`NativeFormat` 在转换后跟着改写，因此导出降位仍按产出的位深重缩放。
 
 2026-12-05 补上 packed 4:2:2 YCbCr 的导入。此前 `NativeSurfaceImport` 与 `ImageDescriptor` 各自写着「YCbCr 永远不 packed」，
 于是 YUY2 / UYVY / Y210 —— 视频管线里最常见的三种形状 —— 在入口被拒且说不出理由。现在 `ImageDescriptor` 认这一个
@@ -553,18 +555,37 @@ packed YCbCr 形状：宽度按 2 像素一组、偶数、平面按组计（`Req
 这是决定不是欠账，理由记在 `known-gaps.md`。这一轮没有换 SIMD，也没有换定点：`import.surface` 的 AOT 哈希与三档
 `smoke-body-sha256` 在改动前后完全相同。
 
-2026-12-05 契约第一次被算子层消费：裁剪在 surface 上完成，不转 RGBA。`GeometryDescriptor` 多一个
-`SurfaceCrop`（只有 `GeometrySteps.Crop` 填它），`ImagePipeline` 在整条链都是布局无关步骤时把矩形直接交给
-`SurfaceGeometry.Crop`：逐平面按 `Offset` / `RowStride` / `PixelStride` 搬行，产出一个紧凑的新 surface，
-`Image.ReplaceSurface` 把它的租约交给图像，`ImageFrame.Rebind` 保留「首次读取会转成什么」和那份转换策略。
-**判据不是"看起来对"**：`NativeGeometryTests` 要求对齐矩形下原生裁剪与工作路径裁剪的 RGBA 逐字节相同
-（4:2:0 对齐到 2×2 块时，先裁后转与先转后裁是同一幅图），并断言这条路只租一次（裁剪后的 surface 本身），
-没有整帧 RGBA 缓冲。不对齐的矩形按名字拒绝——那需要重采样色度，是另一个操作，叫它裁剪会把代价藏起来；
-声明了可见区域的 surface 同样拒绝，因为矩形要同时对两个网格求解。AOT 名单加了 `crop.native` 与
-`crop.native.surface`。**为什么只有 Crop**：翻转在 semi-planar 的色度平面里要先交换组内 Cb/Cr 再反转组序，
-packed 4:2:2 要连像素对一起反，旋转则改变平面的 stride 方向——它们不是"纯搬行"，各自需要一条有规格的规则，
-而裁剪在三种布局上都是同一个矩形换算。混入任何非布局无关步骤时，整条链回到原来的路径（转换一次、记在计划的
-`import:` 一步），不新增第二条执行器。
+2026-12-05 契约第一次被算子层消费：布局无关的几何在 surface 上完成，不转 RGBA。`GeometryDescriptor` 带一个
+`SurfaceStep`（只有裁剪、翻转、旋转、缩放四类步骤填它，参数随步骤走而不是从名字猜），`SurfaceGeometry` 逐平面按
+`Offset` / `RowStride` / `PixelStride` 搬样本，产出一个紧凑的新 surface，`Image.ReplaceSurface` 把它的租约交给
+图像，`ImageFrame.Rebind` 保留「首次读取会转成什么」和那份转换策略。
+
+**决定权在编译器，不在入口。** `CompileOptions.SourceSurface` 把解码器的描述符交给 `PipelineCompiler`，它用
+`SurfaceCapability.Plan` 逐步骤规划前导的布局无关段：能做的进 `SurfaceRun.Steps`（计划里是 `CompiledSectionKind.Surface`
+一段，每步带着自己的产出描述符与字节数），第一个需要像素的步骤停在那里，`PlanExplanation.Representation` 的
+`Import` 段就落在它前面；一段覆盖整条链的计划没有 `Import` 段，因为它一次都不转换。`ImagePipeline` 只执行计划给出的
+那段（`Image.RunSurfacePrefix`），不再自己扫步骤、不再自己判断——加第 7 个布局无关算子只填一行 `SurfaceStep`，边界由
+编译器落。`SurfaceCapability.Plan` 同时返回产出描述符，检查与执行不各算一套平面尺寸。
+
+**布局表达不了，是退一步而不是整条链失败。** 一个步骤在某个布局上做不了（半块宽度、交错组、非方形子采样、float
+平面），规划到它时前导段结束、链条转换一次，该步骤在工作缓冲上执行——结果仍然精确，代价是多一次转换，而这次转换
+在时间线里是 `Import` 段的 `Reason`（`SurfaceCapability` 给出的拒绝理由）。只有**调用方的错误**（矩形越界、目标尺寸
+非正）才抛 `ArgumentOutOfRangeException`，因为转换一次并不能让一个不可能的请求变成可能。
+
+**每条规则按布局写，因为"翻转"不是一次字节反转**：planar 平面反转组序；semi-planar 的色度平面反转 Cb/Cr 对
+的顺序而**不动**对内的顺序；packed 4:2:2 反转组序**并**交换组内两个 luma 样本（`SwapLuma`，位置由
+`ComponentOrder` 决定，不是猜的）。四分之一转只在每个平面都是一个样本一组时成立：semi-planar 的色度对和
+packed 4:2:2 的组是横向构造的，转 90° 会让组变成竖向，布局表达不了。
+
+**判据不是"看起来对"**：`NativeGeometryTests` 要求裁剪、水平/垂直翻转、180° 与 90° 旋转在原生路径与工作路径
+下逐字节相同（4:2:0 对齐到 2×2 块时，先变换后转与先转后变换是同一幅图），并断言这条路只租一次、没有整帧 RGBA
+缓冲。缩放的判据不同：它不能与工作路径逐字节比较（工作路径的 luma 是 RGB 重建出来的），所以参考实现是**同一份
+`WeightTable` 上的直接二维卷积**——没有 band、没有 scratch、不跨目标行复用水平结果，差的正是实现结构；1:1 缩放
+另外要求逐平面字节不变。拒绝面由 `SurfaceCapability.Plan` 给出（直接调用 `SurfaceGeometry` 时是
+`NotSupportedException`）：不对齐子采样网格的矩形、不是整块数的水平翻转、声明了可见区域的 surface、把交错组当单
+通道重采样、float 平面。AOT 名单加了 `crop.native` / `flip.native` / `rotate.native` / `resize.native` 及各自的
+`.surface` 哈希。混入任何非布局无关步骤时，前导段之后的链条回到原来的路径（转换一次，时间线里是一段 `Import`），
+不新增第二条执行器。
 
 2026-12-02 P0 的最后一种布局落地：`YuvLayout` 多出 `ChromaComponentStride` / `CbOffset` / `CrOffset`，同一个色度行循环既读三平面也读 NV12/NV21 的交错对（planar 是 stride=1、两个 offset 都是 0，原有逐字节结果不变）。`ImageImporter.ToBuffer` 对 `ImageLayout.SemiPlanar` 给出独立入口，16-bit P010 直接读租约里的交错样本，8-bit NV12 展宽到池化 scratch；交错 plane 的 `PixelStride` 必须是两个样本，奇字节 stride 被拒绝。`AotSmoke` 的 `import.semiplanar` 与 `import.planar` 哈希相同，就是 ILC 下的逐字节等价证明。
 
@@ -738,11 +759,14 @@ bandRows  = min(max(byWorkers, byPixels), byBudget, height);
 
 ### 6.2.3 一次执行会走哪条路：全条件表
 
-代码里有三条互相独立的开关——**要不要融合**、**要不要分带**、**要不要走算子的整图形式**——它们决定四种组合。
+代码里有四条开关——**要不要保留原生表示**、**要不要融合**、**要不要分带**、**要不要走算子的整图形式**。
+前三条互相独立，整图形式只在单步链上生效，表示这一条只在源是 `Native` 时生效。
 任何一次「为什么这条路慢」的问题，先在这张表里定位，不要拿两个不同路径的读数直接比。
 
 | 条件 | 走向 | 并行度来自 | 代价 |
 |---|---|---|---|
+| 源是 `Native` + 前导段都是布局无关几何 | surface 路径：逐平面搬样本，不转 RGBA | 无（整帧拷贝，单线程） | 一次新 surface，没有 RGBA 帧 |
+| 源是 `Native` + 之后还有需要像素的步骤 | 前导段之后转换一次，再走下面任一条 | 同所选路径 | 一次 RGBA 帧，只覆盖前导段之后的部分 |
 | 链为空 | 直接复制 | 拷贝本身 | 一次全图拷贝 |
 | 单步 + 算子有整图形式（`Kernels.WholeImage`） | 整图直调 | **算子自己**（`RowParallel.For`） | 无计划、无分带、无核派发 |
 | 单步 + 无整图形式 | 计划，逐步 | 带数 | 每带一次核派发 |
@@ -751,6 +775,12 @@ bandRows  = min(max(byWorkers, byPixels), byBudget, height);
 | 多步 + 类别边界（Global/几何步骤） | 按边界切段，逐段判定 | 带数 | 段间落帧 |
 | 多步 + `ShouldFuse`（见 6.2.1） | 融合或逐步 | 带数 | 见 6.2.1 |
 | `MaxWorkingBytes > 0` 且步骤未声明 scratch | 抛异常 | — | 估计值只是下界，拒绝放行 |
+
+**表示是每帧的，判断却只有一处（编译器）。** `ImageFrame.Representation` 是每帧的事实；`Image.Representation` 报告第 0 帧，因为一份编译好的计划只按一个描述符规划、只跑一帧。多帧源在入口就拒绝 `Native`（逐帧只有 codec 合成的 RGBA），所以今天不存在混合表示的序列；一旦允许，判断就沿 `ImageFrame.Representation` 下沉，表示进入计划重编译的 key——`FrameSequence` 已经按形状重编译，表示是同一个 key 的一部分，`ImageBatch` 现在也把表示和平面几何一起算进「一份计划服务哪些源」的边界。
+
+**一帧是计划的边界，所以入口要么选帧，要么拒绝。** `Apply` / `Mutate` / `ImageBatch` / `Save` 早已对 `FrameCount > 1` 抛 `NotSupportedException` 并提示 `KeepFrames`，`Pipe()` 现在也一样：带步骤的链不再悄悄只返回第 0 帧。identity 链（`Pipe().ToImage()` 没有任何步骤）仍然复制整段，因为它没有计划，也就没有「一帧」的问题。
+
+**表示的代价模型是一张能力表，不是一次搜索。** 规划只问一个问题：当前布局能不能表达下一步。能，就在 surface 上做（零转换）；不能，就在那里转换一次（工作路径对每个算子都精确，退回它不会产错图）。今天没有第二种策略可供比较——「先转再裁」永远比「先裁再转」多转换像素，所以不存在需要全局搜索的权衡；写一个代价模型只会是在和一个不存在的对手比较。将来若出现一个能直接读平面 YUV 的算子，第二个策略才存在，而接口已经固定：`SurfaceCapability.Plan` 是唯一的判定函数，`SurfaceRun` 是唯一的产物，增加策略不改计划模型，也不改 `PlanExplanation` 的形状。
 
 **带数是两条路径共同的并行度来源，因为带内一定是串行的。** 每个计划步骤的适配器都包一层
 `RowParallel.EnterNested()`，算子内部的 `RowParallel.For` 看到嵌套就把 `Degree` 当作 1，整段在带内顺序执行。
@@ -794,7 +824,8 @@ halo」用的，拿它切逐步路径会切出几带、只用几个核。
   `Determinism` / `PixelSemantics` / `WorkspaceModel`）；`GeometryStep.CanWrap` 由 `Requirements.Partition` 推出，
   `PerImage` 状态或 `SourceOrder` 会否决 `Wrap`；未声明 workspace 的几何步计入计划下界。
 - **后端**：Tile 请求 → `TileRefused`（首个真实阻塞：无区域写 Sink / 块对齐 / Global / 无 Tile 内核）；Region 请求且源有 `RandomRegion`、无几何 → Region；全部算子段可流、几何步的 `Requirements.Partition == RowBands`、Sink 可写行 → Stream；否则 Frame。拒绝原因复用 `StreamRefusal` / `RegionRefusal`，不新增平行词汇。
-- **解释**：每个决定一行 `Explanation`，测试直接断言这些行。
+- **解释**：每个决定一行 `Explanation`，测试直接断言这些行；表示时间线例外——它是 `PlanExplanation.Representation` 里的
+  结构字段（§6.3.12），不再在 `Notes` 里写第二份。
 - **Workspace**：`WorkspacePlan` 汇总 `Source` / `Destination` / `Window` / `PerWorker` / `WholeImage` / `Resize*`
   各项，并列出未纳管项（权重表、FloatScratch 常驻、像素池保留、编解码器缓冲）。Frame 项来自 `MemoryEstimator`，
   Stream 的窗口来自 `SequentialBands`，resize 四项来自 `ResizeWorkspace.Estimate`——`ResizeRowSource` 构造时用的是
@@ -1039,10 +1070,17 @@ resize 由「编译区域执行产出矩形 + 编译缩放段」组成，与 `Lo
 - `Output`：最终尺寸是否已知、区域成本（读取面积、输出面积、区域数、放大比）。
 - `Workspace`：`PredictedBytes`、`IsLowerBound`（有算子未声明 scratch 时为 true）、逐项 `PlanWorkspaceTerm`，以及引擎
   看不到的 `PlanUnmanagedTerm`（权重表、FloatScratch、编解码器缓冲等）。
-- `Sections`：编译段（算子段 / 几何段 / 格式段）、映射回 recipe 的起始索引、算子步数与是否融合。
+- `Sections`：编译段（`Surface` / 算子段 / 几何段 / 格式段）、映射回 recipe 的起始索引、算子步数与是否融合。
+  `Surface` 段占住 recipe 的前缀，所以它后面各段的 `RecipeIndex` 是从前缀之后算起的，不会出现「第 0 步去哪了」；
+  这一段由入口执行，执行器跳过它。
 - `Steps`：每步尺寸/格式、每端口源矩形、读取面积/放大比，以及契约声明的 `PlanStepRequirements`
   （`Partitioning` / `PassModel` / `StateScope` / `ExecutionOrder` / `Determinism`）。
-- `Notes`：编译器写入的逐行文字解释（流/区域不可用、tile 拒绝、逐段推导等）。
+- `Representation`：表示时间线，按执行顺序。`Surface` 段带它产出的 `ImageDescriptor`（逐平面几何），`Import` 段带
+  目标工作格式与「surface 为什么在这里结束」（布局表达不了时的拒绝理由；下一步本来就要像素时为 null），`Working`
+  段覆盖剩余步骤。整条链都在 surface 上时没有 `Import` 段；工作源只有一段 `Working`。这些字段由编译器记录、`From`
+  只做投影，不在解释阶段重新问一次能力函数。
+- `Notes`：编译器写入的逐行文字解释（流/区域不可用、tile 拒绝、逐段推导等）。表示时间线不在其中——它已经有结构化
+  字段，再写一遍就会漂移。
 
 `Partitioning` / `PassModel` / `StateScope` / `ExecutionOrder` / `Determinism` 因此从 `Processing.Contracts` 的内部词表
 变为公开类型：解释与契约共用一套术语，而不是另造一份字符串。几何步的 requirements 取 `RowBands`（可包装的
@@ -1828,7 +1866,7 @@ Console.WriteLine($"Tier: Avx512={SimdTier.Avx512} Avx2={SimdTier.Avx2} V128={Si
 | **P1 转换与色彩契约** | 从原生表示进入工作核心的规则：导入导出、策略、损失可报告 | **已完成** | `ImageImporter` / `ImageExporter` / `ConversionPolicy` / `ConversionReport`；`import.surface` / `export.surface` 在 AOT 与三档矩阵内；边界吞吐见 `measurements.md` |
 | **P2 现有核心适配** | 在不破坏 `Image` / `Pipeline` 的前提下接入新契约 | **已完成（2026-12-03）** | `Image.Load` 与 `Image.FromSurface` 走同一个 `ImageImporter.ToBuffer`；`ImageIo.CopyDecoded` 已删除，不留第二条转换规则 |
 | **P3 AVIF 真实验证** | 用复杂真实数据验证架构，而不是围绕 AVIF 设计架构 | **已完成（2026-12-05）** | 本机带语料跑通 planar 门禁：`[planar] observed: failed=0 passed=2 skipped=0`，样本覆盖 4:2:0 / 4:4:4、8/10/12-bit、full/limited、未声明 / BT.709 / BT.2020 NCL。语料与本地 codec main 都不入库，所以干净克隆仍打印 SKIP——证据是「有料时真的跑」，不是「默认绿」。范围与逐样本拒绝表见 `known-gaps.md` §planar |
-| **P4 数据表示与算子能力扩展** | 只在真实需求与测量收益支持时扩展 | **进行中（2026-12-05）** | 第一步是入口：`ImageRepresentation` / `LoadOptions.Representation` / `Image.Surface`，计划用 `ImportTarget` 记录导入，见 §5 与契约 42。第二步是原生几何：`SurfaceGeometry.Crop` 在 surface 上裁剪、不转 RGBA，`NativeGeometryTests` 钉住逐字节等价与拒绝面，见 §5 与契约 43。仍未做：Flip / Rotate 的原生形态、原生 Resize、YUV 原生算子、线性光、`LumaOnly`（计划已撤回，未写一行代码）；**不建立「格式 × 算子」全面支持承诺** |
+| **P4 数据表示与算子能力扩展** | 只在真实需求与测量收益支持时扩展 | **进行中（2026-12-05）** | 第一步是入口：`ImageRepresentation` / `LoadOptions.Representation` / `Image.Surface`，见 §5 与契约 42。第二步是原生几何：`SurfaceGeometry` 在 surface 上完成裁剪 / 翻转 / 旋转 / 缩放，不转 RGBA，见 §5 与契约 43–44。第三步是表示进计划：`CompileOptions.SourceSurface` 让编译器规划前导 `Surface` 段，把 `Import` 段放在第一个需要像素的步骤之前，并在 `PlanExplanation.Representation` 里作为结构字段报出，入口只执行计划给的那段，见 §5 与契约 45。第四步是帧边界：`ImageFrame.Representation` 是每帧的事实，跑计划的入口对多帧显式拒绝，`ImageBatch` 把表示与平面几何算进一份计划的 key，见契约 46。仍未做：semi-planar 与 packed 4:2:2 的组级重采样、YUV 原生算子、线性光、`LumaOnly`（计划已撤回，未写一行代码）；**不建立「格式 × 算子」全面支持承诺** |
 | **P5 Media Frame Processing** | 复用图像核心处理外部解码帧 | **已完成（2026-12-03）** | `MediaFrame` / `FrameSequence` / `ImageBatch` / `TimeBase`；有界在途 + 背压、逐帧释放、真实解码帧与单图路径逐字节相同。验收对照见 `known-gaps.md` §P5 |
 | **P6 异构计算评估** | 真实需求与测量支持时再评估 GPU | **不做（当前阶段）** | 与 NativeAOT + 纯托管 + 确定性三条约束冲突，见 §1.2 |
 

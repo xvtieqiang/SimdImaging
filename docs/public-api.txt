@@ -813,8 +813,8 @@
   SimdImaging.ImageExporter.Encode(SimdImaging.Image image, SimdImaging.Abstractions.ContainerFormat format, SimdImaging.Abstractions.SaveOptions? options, System.Threading.CancellationToken cancellationToken, SimdImaging.Abstractions.ConversionReport& report) -> System.Byte[]
   SimdImaging.ImageFrame.Dispose() -> System.Void
   SimdImaging.ImageFrame.Duration : System.TimeSpan? { get; }
-  SimdImaging.ImageFrame.IsNative : System.Boolean { get; }
   SimdImaging.ImageFrame.Pixels : SimdImaging.Abstractions.WorkingBuffer { get; }
+  SimdImaging.ImageFrame.Representation : SimdImaging.Abstractions.ImageRepresentation { get; }
   SimdImaging.ImageFrame.Surface : SimdImaging.Abstractions.PixelSurface { get; }
   SimdImaging.ImageImporter.Describe(SimdImaging.DecodedImage source) -> SimdImaging.Abstractions.ImageDescriptor
   SimdImaging.ImageImporter.Import(SimdImaging.DecodedImage source) -> SimdImaging.ImportedImage
@@ -979,15 +979,16 @@
   SimdImaging.PlanBackend.Region = 2
   SimdImaging.PlanBackend.Stream = 1
   SimdImaging.PlanBackend.Tile = 3
-  SimdImaging.PlanExplanation.#ctor(SimdImaging.PlanBackend Backend, SimdImaging.PlanRefusals Refusals, SimdImaging.PlanOutputGeometry Output, SimdImaging.PlanWorkspaceReport Workspace, System.Collections.Generic.IReadOnlyList<SimdImaging.PlanSectionExplanation> Sections, System.Collections.Generic.IReadOnlyList<SimdImaging.PlanStepExplanation> Steps, System.Collections.Generic.IReadOnlyList<System.String> Notes)
+  SimdImaging.PlanExplanation.#ctor(SimdImaging.PlanBackend Backend, SimdImaging.PlanRefusals Refusals, SimdImaging.PlanOutputGeometry Output, SimdImaging.PlanWorkspaceReport Workspace, System.Collections.Generic.IReadOnlyList<SimdImaging.PlanSectionExplanation> Sections, System.Collections.Generic.IReadOnlyList<SimdImaging.PlanStepExplanation> Steps, System.Collections.Generic.IReadOnlyList<SimdImaging.PlanRepresentationStage> Representation, System.Collections.Generic.IReadOnlyList<System.String> Notes)
   SimdImaging.PlanExplanation.Backend : SimdImaging.PlanBackend { get; set; }
-  SimdImaging.PlanExplanation.Deconstruct(SimdImaging.PlanBackend& Backend, SimdImaging.PlanRefusals& Refusals, SimdImaging.PlanOutputGeometry& Output, SimdImaging.PlanWorkspaceReport& Workspace, System.Collections.Generic.IReadOnlyList<SimdImaging.PlanSectionExplanation>& Sections, System.Collections.Generic.IReadOnlyList<SimdImaging.PlanStepExplanation>& Steps, System.Collections.Generic.IReadOnlyList<System.String>& Notes) -> System.Void
+  SimdImaging.PlanExplanation.Deconstruct(SimdImaging.PlanBackend& Backend, SimdImaging.PlanRefusals& Refusals, SimdImaging.PlanOutputGeometry& Output, SimdImaging.PlanWorkspaceReport& Workspace, System.Collections.Generic.IReadOnlyList<SimdImaging.PlanSectionExplanation>& Sections, System.Collections.Generic.IReadOnlyList<SimdImaging.PlanStepExplanation>& Steps, System.Collections.Generic.IReadOnlyList<SimdImaging.PlanRepresentationStage>& Representation, System.Collections.Generic.IReadOnlyList<System.String>& Notes) -> System.Void
   SimdImaging.PlanExplanation.Equals(SimdImaging.PlanExplanation? other) -> System.Boolean
   SimdImaging.PlanExplanation.Equals(System.Object? obj) -> System.Boolean
   SimdImaging.PlanExplanation.GetHashCode() -> System.Int32
   SimdImaging.PlanExplanation.Notes : System.Collections.Generic.IReadOnlyList<System.String> { get; set; }
   SimdImaging.PlanExplanation.Output : SimdImaging.PlanOutputGeometry { get; set; }
   SimdImaging.PlanExplanation.Refusals : SimdImaging.PlanRefusals { get; set; }
+  SimdImaging.PlanExplanation.Representation : System.Collections.Generic.IReadOnlyList<SimdImaging.PlanRepresentationStage> { get; set; }
   SimdImaging.PlanExplanation.Sections : System.Collections.Generic.IReadOnlyList<SimdImaging.PlanSectionExplanation> { get; set; }
   SimdImaging.PlanExplanation.Steps : System.Collections.Generic.IReadOnlyList<SimdImaging.PlanStepExplanation> { get; set; }
   SimdImaging.PlanExplanation.ToString() -> System.String
@@ -1020,6 +1021,23 @@
   SimdImaging.PlanRefusals.ToString() -> System.String
   SimdImaging.PlanRefusals.op_Equality(SimdImaging.PlanRefusals? left, SimdImaging.PlanRefusals? right) -> System.Boolean
   SimdImaging.PlanRefusals.op_Inequality(SimdImaging.PlanRefusals? left, SimdImaging.PlanRefusals? right) -> System.Boolean
+  SimdImaging.PlanRepresentationStage.#ctor(SimdImaging.PlanRepresentationStageKind Kind, System.Int32 RecipeIndex, System.Int32 StepCount, SimdImaging.Abstractions.ImageDescriptor? Descriptor, SimdImaging.Abstractions.WorkingFormat? Format, System.String? Reason)
+  SimdImaging.PlanRepresentationStage.Deconstruct(SimdImaging.PlanRepresentationStageKind& Kind, System.Int32& RecipeIndex, System.Int32& StepCount, SimdImaging.Abstractions.ImageDescriptor& Descriptor, SimdImaging.Abstractions.WorkingFormat?& Format, System.String& Reason) -> System.Void
+  SimdImaging.PlanRepresentationStage.Descriptor : SimdImaging.Abstractions.ImageDescriptor { get; set; }
+  SimdImaging.PlanRepresentationStage.Equals(SimdImaging.PlanRepresentationStage? other) -> System.Boolean
+  SimdImaging.PlanRepresentationStage.Equals(System.Object? obj) -> System.Boolean
+  SimdImaging.PlanRepresentationStage.Format : SimdImaging.Abstractions.WorkingFormat? { get; set; }
+  SimdImaging.PlanRepresentationStage.GetHashCode() -> System.Int32
+  SimdImaging.PlanRepresentationStage.Kind : SimdImaging.PlanRepresentationStageKind { get; set; }
+  SimdImaging.PlanRepresentationStage.Reason : System.String { get; set; }
+  SimdImaging.PlanRepresentationStage.RecipeIndex : System.Int32 { get; set; }
+  SimdImaging.PlanRepresentationStage.StepCount : System.Int32 { get; set; }
+  SimdImaging.PlanRepresentationStage.ToString() -> System.String
+  SimdImaging.PlanRepresentationStage.op_Equality(SimdImaging.PlanRepresentationStage? left, SimdImaging.PlanRepresentationStage? right) -> System.Boolean
+  SimdImaging.PlanRepresentationStage.op_Inequality(SimdImaging.PlanRepresentationStage? left, SimdImaging.PlanRepresentationStage? right) -> System.Boolean
+  SimdImaging.PlanRepresentationStageKind.Import = 1
+  SimdImaging.PlanRepresentationStageKind.Surface = 0
+  SimdImaging.PlanRepresentationStageKind.Working = 2
   SimdImaging.PlanSectionExplanation.#ctor(SimdImaging.PlanSectionKind Kind, System.Int32 RecipeIndex, System.Int32 StepCount, System.Boolean Fused)
   SimdImaging.PlanSectionExplanation.Deconstruct(SimdImaging.PlanSectionKind& Kind, System.Int32& RecipeIndex, System.Int32& StepCount, System.Boolean& Fused) -> System.Void
   SimdImaging.PlanSectionExplanation.Equals(SimdImaging.PlanSectionExplanation? other) -> System.Boolean
@@ -1035,6 +1053,7 @@
   SimdImaging.PlanSectionKind.Format = 2
   SimdImaging.PlanSectionKind.Geometry = 1
   SimdImaging.PlanSectionKind.OperatorRun = 0
+  SimdImaging.PlanSectionKind.Surface = 3
   SimdImaging.PlanSourceRegion.#ctor(System.Int32 Port, SimdImaging.Abstractions.ImageRect Region)
   SimdImaging.PlanSourceRegion.Deconstruct(System.Int32& Port, SimdImaging.Abstractions.ImageRect& Region) -> System.Void
   SimdImaging.PlanSourceRegion.Equals(SimdImaging.PlanSourceRegion other) -> System.Boolean
@@ -1105,6 +1124,7 @@
   SimdImaging.PlanWorkspaceKind.ResizeWorkerRows = 8
   SimdImaging.PlanWorkspaceKind.SectionTransition = 11
   SimdImaging.PlanWorkspaceKind.Source = 0
+  SimdImaging.PlanWorkspaceKind.SurfaceFrame = 12
   SimdImaging.PlanWorkspaceKind.WholeImageScratch = 4
   SimdImaging.PlanWorkspaceKind.Window = 2
   SimdImaging.PlanWorkspaceReport.#ctor(System.Int64 PredictedBytes, System.Boolean IsLowerBound, System.Collections.Generic.IReadOnlyList<SimdImaging.PlanWorkspaceTerm> Terms, System.Collections.Generic.IReadOnlyList<SimdImaging.PlanUnmanagedTerm> Unmanaged)
@@ -2047,6 +2067,7 @@ class SimdImaging.ImportedImage
 class SimdImaging.PlanExplanation
 class SimdImaging.PlanOutputGeometry
 class SimdImaging.PlanRefusals
+class SimdImaging.PlanRepresentationStage
 class SimdImaging.PlanSectionExplanation
 class SimdImaging.PlanStepExplanation
 class SimdImaging.PlanStepRequirements
@@ -2154,6 +2175,7 @@ enum SimdImaging.Abstractions.SeamAxis
 enum SimdImaging.Abstractions.WorkingFormat
 enum SimdImaging.Abstractions.WorkingFormatMask
 enum SimdImaging.PlanBackend
+enum SimdImaging.PlanRepresentationStageKind
 enum SimdImaging.PlanSectionKind
 enum SimdImaging.PlanTileRefusal
 enum SimdImaging.PlanWorkspaceKind

@@ -2,6 +2,8 @@ using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing;
 using SimdImaging.Processing.Color;
+using SimdImaging.Processing.Compilation;
+using SimdImaging.Processing.Geometry;
 
 namespace SimdImaging;
 
@@ -53,13 +55,21 @@ public sealed partial class Image : IDisposable
     /// decoder's own layout is <see cref="NativeFormat"/>.</summary>
     public WorkingFormat Format { get; private set; }
 
-    /// <summary>Which representation the frames hold right now. Reading any frame's pixels turns a native image
-    /// into a working one, and records the conversion on <see cref="Conversion"/>.</summary>
+    /// <summary>
+    /// Frame 0's representation. Representation is per frame (<see cref="ImageFrame.Representation"/>), and a
+    /// compiled plan is planned for one frame's descriptor, so this is the fact the plan sees.
+    /// <para>
+    /// A multi-frame source is refused at the entry when it asks for <see cref="ImageRepresentation.Native"/>
+    /// (each frame would be codec-composed RGBA), so a sequence cannot mix representations today. Reading any
+    /// frame's pixels turns that frame into a working one and records the conversion on
+    /// <see cref="Conversion"/>.
+    /// </para>
+    /// </summary>
     public ImageRepresentation Representation =>
-        _frames.Length > 0 && _frames[0].IsNative ? ImageRepresentation.Native : ImageRepresentation.Working;
+        _frames.Length > 0 ? _frames[0].Representation : ImageRepresentation.Working;
 
-    /// <summary>Frame 0's decoder surface while the image is native; null once it has been converted, and for an
-    /// image created in memory. A caller that wants to keep the native bytes must copy them before reading
+    /// <summary>Frame 0's decoder surface while that frame is native; null once it has been converted, and for
+    /// an image created in memory. A caller that wants to keep the native bytes must copy them before reading
     /// <c>Pixels</c>.</summary>
     public PixelSurface? Surface => _frames.Length > 0 ? _frames[0].Surface : null;
 
@@ -588,8 +598,13 @@ public sealed partial class Image : IDisposable
     }
 
     /// <summary>
-    /// Re-binds frame 0 to a surface this library produced — a crop of a native frame — without converting it.
-    /// The surface's lease becomes the image's; the caller must not dispose it separately.
+    /// Re-binds the image's only frame to a surface this library produced — a crop of a native frame — without
+    /// converting it. The surface's lease becomes the image's; the caller must not dispose it separately.
+    /// <para>
+    /// The image must hold exactly one frame: a plan is compiled from one descriptor, so a sequence has no
+    /// single surface to replace. <see cref="RunSurfacePrefix"/> is the only caller, and every entry that reaches
+    /// it refuses a sequence first.
+    /// </para>
     /// </summary>
     internal Image ReplaceSurface(PixelSurface surface, IPixelPool? pool)
     {
@@ -606,6 +621,30 @@ public sealed partial class Image : IDisposable
             // The samples are still the surface's, so the surface's colour statement is the truthful one.
             Color = descriptor.Color,
         }.InheritContract(this);
+    }
+
+    /// <summary>
+    /// Runs the plan's native-surface prefix on this image's surface, in order, and returns the image that carries
+    /// the result. The receiver is not disposed; an intermediate this produces is. An empty prefix returns the
+    /// receiver unchanged, so a working source costs one call and no allocation.
+    /// <para>
+    /// The prefix was planned against one descriptor, so it describes one frame. Every entry that calls this
+    /// refuses a sequence first (<see cref="ImagePipeline"/> does it before it compiles), which is why the check
+    /// is not repeated here.
+    /// </para>
+    /// </summary>
+    internal Image RunSurfacePrefix(CompiledExecutionPlan plan, IPixelPool? pool)
+    {
+        var current = this;
+        foreach (var step in plan.Surface.Steps)
+        {
+            var next = current.ReplaceSurface(SurfaceGeometry.Apply(current.Surface!, step.Step, pool), pool);
+            if (!ReferenceEquals(current, this))
+                current.Dispose();
+            current = next;
+        }
+
+        return current;
     }
 
     /// <summary>Returns an 8-bit image rescaled from a wider container. A new buffer is required: the old one

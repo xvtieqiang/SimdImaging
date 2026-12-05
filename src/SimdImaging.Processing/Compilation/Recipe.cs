@@ -97,7 +97,7 @@ internal sealed record GeometryDescriptor(string Name, GeometryRule Geometry, Re
     WrapRowSource? Wrap = null, GeometryKind Kind = GeometryKind.Other, Resampler? Resampler = null,
     MapGeometryRegions? MapRegions = null, PassModel Pass = PassModel.Single, StateScope State = StateScope.None,
     ExecutionOrder Order = ExecutionOrder.Any, Determinism Determinism = Determinism.CoordinateDeterministic,
-    PixelSemantics? Semantics = null, WorkspaceModel? Workspace = null, ImageRect? SurfaceCrop = null)
+    PixelSemantics? Semantics = null, WorkspaceModel? Workspace = null, SurfaceStep? Surface = null)
 {
     /// <summary>The requirements a row pump must honour. State or ordering turn a row-wrappable step into a
     /// whole-image one, because the pump may interleave calls and cannot replay a previous band.</summary>
@@ -115,6 +115,22 @@ internal sealed record GeometryDescriptor(string Name, GeometryRule Geometry, Re
     internal StepRequirements StepRequirements => new(Requirements.Partition, Pass, State, Order, Determinism,
         PixelSemantics);
 }
+
+/// <summary>A step whose result does not depend on what the samples mean, so it can run on a native surface
+/// instead of a working buffer. The parameters are the step's own; nothing is inferred from its name.</summary>
+internal enum SurfaceStepKind : byte
+{
+    Crop = 0,
+    FlipHorizontal = 1,
+    FlipVertical = 2,
+    Rotate180 = 3,
+    Rotate90 = 4,
+    Resize = 5,
+}
+
+/// <summary>One layout-blind step, in the terms the surface path needs.</summary>
+internal readonly record struct SurfaceStep(SurfaceStepKind Kind, ImageRect Rect = default, int Width = 0,
+    int Height = 0, Resampler Resampler = Resampler.Nearest, bool Clockwise = true);
 
 /// <summary>The geometry operations the library exposes as steps. The compiler does not need this; the file-side
 /// paths do, to recognise the one geometry step a region pipeline can carry.</summary>

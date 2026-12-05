@@ -516,36 +516,21 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
         if (_recipe.IsEmpty)
             return _current ?? _source;
 
+        var input = _current ?? _source;
+
+        // A compiled plan is planned for one frame's descriptor and executed on one frame's view. A sequence
+        // would come back as frame 0 alone — the same silent truncation `Apply`, `Mutate` and `Save` already
+        // refuse. Checked before the recipe is consumed, so the refusal leaves the pipeline as it was.
+        if (input.FrameCount > 1)
+            throw new NotSupportedException(
+                $"The image has {input.FrameCount} frames and a chain runs one; select a frame with KeepFrames first.");
+
         var recipe = _recipe.Build();
         _recipe = new PipelineRecipeBuilder();
 
-        var input = _current ?? _source;
-
-        // A native source whose whole chain is layout-blind runs on its surface: cropping a planar frame must
-        // not convert the frame to RGBA just to cut a rectangle. Any other step converts once, as before — the
-        // import is recorded in the plan and explained there. A native frame has one surface, so a chain that
-        // changes size cannot be banded here; it is the surface's own rows that are cut.
-        if (input.Representation == ImageRepresentation.Native &&
-            recipe.Steps.All(step => step is GeometryStep { Descriptor.SurfaceCrop: not null }))
-        {
-            var current = input;
-            foreach (var step in recipe.Steps)
-            {
-                var region = ((GeometryStep)step).Descriptor.SurfaceCrop!.Value;
-                var cropped = SurfaceGeometry.Crop(current.Surface!, region, _pool);
-                var next = current.ReplaceSurface(cropped, _pool);
-                if (!ReferenceEquals(current, _source))
-                    current.Dispose();
-                current = next;
-            }
-
-            _current = current;
-            return current;
-        }
-
         // One step has nothing to fuse and nothing to gain from banding: the operator already parallelises over the
         // image itself. Running it directly is the same call the facade used to make. A native source does not take
-        // this shortcut: it has to go through the plan, because that is where its import is decided and explained.
+        // this shortcut: it has to go through the plan, because that is where its representation is decided.
         if (recipe.Count == 1 && recipe.Steps[0] is OperatorStep only &&
             only.Operator.Kernels.WholeImage is { } direct &&
             input.Representation == ImageRepresentation.Working)
@@ -563,7 +548,7 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
             SourceWidth = input.Width,
             SourceHeight = input.Height,
             SourceFormat = input.Format,
-            ImportTarget = input.Representation == ImageRepresentation.Native ? input.Format : null,
+            SourceSurface = input.Representation == ImageRepresentation.Native ? input.Surface!.Descriptor : null,
             Source = SourceCapabilities.Seekable | SourceCapabilities.Replayable |
                      SourceCapabilities.StableContent,
             Sink = SinkCapabilities.None,
@@ -572,12 +557,25 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
 
         var compiled = PipelineCompiler.Compile(recipe, options);
 
+        // The plan says how much of the chain runs on the surface; running that part before the first pixel is read
+        // is what makes the import convert only the part of the frame the remaining steps need. A chain the plan
+        // covers entirely never converts at all, and returns the surface image.
+        var working = input.RunSurfacePrefix(compiled, _pool);
+        if (!ReferenceEquals(input, _source) && !ReferenceEquals(input, working))
+            input.Dispose();
+
+        if (compiled.Surface.Steps.Count == recipe.Count)
+        {
+            _current = working;
+            return working;
+        }
+
         // Reading the pixels runs the plan's import when it has one: a native frame converts here, once, and
         // reports what it cost. The view is what every section below expects either way.
-        var buffer = CompiledPlanExecutor.ExecuteFrame(compiled, input[0].Pixels.View, _pool);
-        var result = input.ReplaceBuffer(buffer, input.CodecMetadata, _orientation);
-        if (!ReferenceEquals(input, _source))
-            input.Dispose();
+        var buffer = CompiledPlanExecutor.ExecuteFrame(compiled, working[0].Pixels.View, _pool);
+        var result = working.ReplaceBuffer(buffer, working.CodecMetadata, _orientation);
+        if (!ReferenceEquals(working, _source))
+            working.Dispose();
 
         _current = result;
         return result;

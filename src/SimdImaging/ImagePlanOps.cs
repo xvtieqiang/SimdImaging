@@ -94,7 +94,7 @@ public sealed partial class Image
             SourceWidth = Width,
             SourceHeight = Height,
             SourceFormat = Format,
-            ImportTarget = Representation == ImageRepresentation.Native ? Format : null,
+            SourceSurface = Surface?.Descriptor,
             Sink = SinkCapabilities.None,
             BandRows = plan.BandRows,
             Region = region,
@@ -127,14 +127,27 @@ public sealed partial class Image
             SourceWidth = Width,
             SourceHeight = Height,
             SourceFormat = Format,
-            ImportTarget = Representation == ImageRepresentation.Native ? Format : null,
+            SourceSurface = Surface?.Descriptor,
             Sink = SinkCapabilities.None,
             BandRows = plan.BandRows,
             Execute = options,
             ObserveSteps = observe is not null,
         });
 
-        return ReplaceBuffer(CompiledPlanExecutor.ExecuteFrame(compiled, this[0].Pixels.View, pool, options, observe));
+        // The plan decides how much of the chain runs on the surface. Running that part first means the import
+        // converts only what the remaining steps read, and a plan that is entirely surface work never converts.
+        var working = RunSurfacePrefix(compiled, pool);
+
+        // A non-empty chain the surface covers entirely is the result. An empty recipe is not: it is a copy, and
+        // returning the receiver would make the caller's dispose release the caller's own buffer.
+        if (compiled.Recipe.Count > 0 && compiled.Surface.Steps.Count == compiled.Recipe.Count)
+            return working;
+
+        var buffer = CompiledPlanExecutor.ExecuteFrame(compiled, working[0].Pixels.View, pool, options, observe);
+        var result = working.ReplaceBuffer(buffer);
+        if (!ReferenceEquals(working, this))
+            working.Dispose();
+        return result;
     }
 
     /// <summary>

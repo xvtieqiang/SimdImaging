@@ -16,15 +16,16 @@ internal sealed record CompileOptions
     internal WorkingFormat SourceFormat { get; init; }
 
     /// <summary>
-    /// The working format a native source converts into before the first section, or null when the source is
-    /// already a working buffer.
+    /// The decoder's own layout when the source is a native surface, or null when the source is already a working
+    /// buffer.
     /// <para>
-    /// This is a decision, not a description: the caller that supplies the source pixels performs the conversion
-    /// exactly when the plan says it is needed, so the plan's explanation and its report can name the import
-    /// instead of hiding it in the entry.
+    /// This is what lets the compiler decide the representation: it plans the leading run of layout-blind geometry
+    /// against this descriptor, so the conversion lands where the first step that needs pixels needs it, and it
+    /// records the conversion it had to insert as the plan's import. <see cref="SourceFormat"/> is then what that
+    /// import produces, not what the decoder produced.
     /// </para>
     /// </summary>
-    internal WorkingFormat? ImportTarget { get; init; }
+    internal ImageDescriptor? SourceSurface { get; init; }
 
     /// <summary>What the source can do. Defaults to a rewound file: seekable, replayable, stable.</summary>
     internal SourceCapabilities Source { get; init; } = SourceCapabilities.Seekable | SourceCapabilities.Replayable |

@@ -35,6 +35,9 @@ public sealed class CompiledApplyTests
 
         using var copy = image.Apply(new ProcessingPlan());
 
+        // A distinct image, not the receiver: the `using` on a copy the caller owns must not return the
+        // caller's own buffer to the pool.
+        ReferenceEquals(copy, image).ShouldBeFalse();
         copy.WritablePixels.ToArray().ShouldBe(image.WritablePixels.ToArray());
         copy.Width.ShouldBe(image.Width);
         copy.Height.ShouldBe(image.Height);

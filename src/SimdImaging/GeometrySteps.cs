@@ -23,7 +23,8 @@ internal static class GeometrySteps
                 executeOptions ?? execute), Kind: GeometryKind.Resize, Resampler: resampler,
             MapRegions: (destination, sourceWidth, sourceHeight, destWidth, destHeight) =>
                 ScaleRegion(destination, sourceWidth, sourceHeight, destWidth, destHeight, Support(resampler)),
-            Semantics: PixelSemantics.EncodedFloatAlphaComputed);
+            Semantics: PixelSemantics.EncodedFloatAlphaComputed,
+            Surface: new(SurfaceStepKind.Resize, Width: width, Height: height, Resampler: resampler));
 
     internal static GeometryDescriptor Resize(int width, int height, ResizeMode mode, Anchor anchor,
         Resampler resampler, RgbaColor background)
@@ -47,7 +48,7 @@ internal static class GeometrySteps
                 new ImageRect(destination.X + region.X, destination.Y + region.Y, destination.Width,
                     destination.Height)).Clamp(sourceWidth, sourceHeight),
             Semantics: PixelSemantics.EncodedInteger,
-            SurfaceCrop: region);
+            Surface: new(SurfaceStepKind.Crop, Rect: region));
 
     /// <summary>Applies the EXIF orientation as a geometry step; the metadata is set by the pipeline.</summary>
     internal static GeometryDescriptor AutoOrient(ImageOrientation orientation) =>
@@ -64,14 +65,16 @@ internal static class GeometrySteps
                         destination.Height, destination.Width)
                     : new ImageRect(sourceWidth - (destination.Y + destination.Height), destination.X,
                         destination.Height, destination.Width)).Clamp(sourceWidth, sourceHeight),
-            Semantics: PixelSemantics.EncodedInteger);
+            Semantics: PixelSemantics.EncodedInteger,
+            Surface: new(SurfaceStepKind.Rotate90, Clockwise: clockwise));
 
     internal static GeometryDescriptor Rotate180() =>
         new("rotate180", GeometryRule.SameSize, (view, pool) => Transforms.Rotate180(view, pool),
             MapRegions: (destination, sourceWidth, sourceHeight, _, _) => SourceRegionSet.Of(
                 new ImageRect(sourceWidth - (destination.X + destination.Width),
                     sourceHeight - (destination.Y + destination.Height), destination.Width,
-                    destination.Height)).Clamp(sourceWidth, sourceHeight));
+                    destination.Height)).Clamp(sourceWidth, sourceHeight),
+            Surface: new(SurfaceStepKind.Rotate180));
 
     internal static GeometryDescriptor FlipHorizontal() =>
         new("flip-horizontal", GeometryRule.SameSize,
@@ -80,13 +83,15 @@ internal static class GeometrySteps
             MapRegions: (destination, sourceWidth, sourceHeight, _, _) => SourceRegionSet.Of(
                 new ImageRect(sourceWidth - (destination.X + destination.Width), destination.Y,
                     destination.Width, destination.Height)).Clamp(sourceWidth, sourceHeight),
-            Semantics: PixelSemantics.EncodedInteger);
+            Semantics: PixelSemantics.EncodedInteger,
+            Surface: new(SurfaceStepKind.FlipHorizontal));
 
     internal static GeometryDescriptor FlipVertical() =>
         new("flip-vertical", GeometryRule.SameSize, (view, pool) => Transforms.FlipVertical(view, pool),
             MapRegions: (destination, sourceWidth, sourceHeight, _, _) => SourceRegionSet.Of(
                 new ImageRect(destination.X, sourceHeight - (destination.Y + destination.Height),
-                    destination.Width, destination.Height)).Clamp(sourceWidth, sourceHeight));
+                    destination.Width, destination.Height)).Clamp(sourceWidth, sourceHeight),
+            Surface: new(SurfaceStepKind.FlipVertical));
 
     internal static GeometryDescriptor ResizeCanvas(int width, int height, Anchor anchor, RgbaColor background) =>
         new($"canvas {width}x{height}", new FixedSizeRule(width, height),

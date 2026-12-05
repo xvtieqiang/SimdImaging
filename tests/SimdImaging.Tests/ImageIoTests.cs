@@ -363,10 +363,15 @@ internal sealed class CountingPool : IPixelPool
 {
     public int Rented;
     public int Returned;
+    public long Bytes;
+    public int MaxRent;
 
     public IMemoryOwner<byte> Rent(int length)
     {
         Rented++;
+        Bytes += length;
+        if (length > MaxRent)
+            MaxRent = length;
         return new Owner(this, System.Buffers.ArrayPool<byte>.Shared.Rent(length));
     }
 

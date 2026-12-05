@@ -136,8 +136,13 @@ public class NativeRepresentationTests
         var plan = new ProcessingPlan().Add(PlanOps.Contrast(1.1f));
         var explanation = image.Explain(plan);
 
-        explanation.Notes.ShouldContain(note => note.StartsWith("import:", StringComparison.Ordinal),
-            "the plan says the source is native and that it converts it first");
+        // The plan says the source is native and where it converts: an import before step 0, then working steps.
+        explanation.Representation.Select(stage => stage.Kind).ShouldBe(
+            [PlanRepresentationStageKind.Import, PlanRepresentationStageKind.Working]);
+        explanation.Representation[0].RecipeIndex.ShouldBe(0);
+        explanation.Representation[0].Format.ShouldBe(WorkingFormat.Rgba8);
+        explanation.Representation[0].Reason.ShouldBeNull();
+        explanation.Representation[1].StepCount.ShouldBe(1);
     }
 
     [Fact]

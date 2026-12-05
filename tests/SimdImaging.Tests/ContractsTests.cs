@@ -56,6 +56,9 @@ public class ContractsTests
         (41, nameof(ExecutionExceptionContractTests)),
         (42, nameof(NativeRepresentationTests)),
         (43, nameof(NativeGeometryTests)),
+        (44, nameof(NativeGeometryTests)),
+        (45, nameof(NativeGeometryTests)),
+        (46, nameof(FrameScopeTests)),
     ];
 
     [Fact]
@@ -74,8 +77,8 @@ public class ContractsTests
     [Fact]
     public void ContractIdsAreDenseAndNoneIsUnanchored()
     {
-        Contracts.Length.ShouldBe(43, "docs/contracts.md lists 43; update both together");
-        Contracts.Select(c => c.Id).ShouldBe(Enumerable.Range(1, 43));
+        Contracts.Length.ShouldBe(46, "docs/contracts.md lists 46; update both together");
+        Contracts.Select(c => c.Id).ShouldBe(Enumerable.Range(1, 46));
         Contracts.ShouldAllBe(c => !string.IsNullOrWhiteSpace(c.Anchor));
     }
 }

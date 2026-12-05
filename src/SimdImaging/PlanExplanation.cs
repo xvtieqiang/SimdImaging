@@ -61,6 +61,9 @@ public enum PlanSectionKind : byte
 
     /// <summary>One whole-image step that changes the working format.</summary>
     Format = 2,
+
+    /// <summary>Layout-blind geometry that runs on the source's own surface, before the import.</summary>
+    Surface = 3,
 }
 
 /// <summary>The kind of one engine-managed workspace term.</summary>
@@ -101,6 +104,9 @@ public enum PlanWorkspaceKind : byte
 
     /// <summary>The largest input+output frame pair a geometry or format section holds at once.</summary>
     SectionTransition = 11,
+
+    /// <summary>The largest native surface input+output pair the surface prefix holds at once.</summary>
+    SurfaceFrame = 12,
 }
 
 /// <summary>One input port's source rectangle in a <see cref="PlanStepExplanation"/>.</summary>
@@ -133,8 +139,36 @@ public sealed record PlanOutputGeometry(bool SizeKnown, int Width, int Height, l
     public double RegionAmplification => RegionOutputArea <= 0 ? 0 : (double)RegionSourceArea / RegionOutputArea;
 }
 
+/// <summary>What one stage of the representation timeline does.</summary>
+public enum PlanRepresentationStageKind : byte
+{
+    /// <summary>Layout-blind geometry on the source's own surface: the samples move, nothing converts.</summary>
+    Surface = 0,
+
+    /// <summary>The whole-frame conversion from the decoder's surface into a working buffer.</summary>
+    Import = 1,
+
+    /// <summary>Working-buffer execution: operator runs, geometry and format changes.</summary>
+    Working = 2,
+}
+
 /// <summary>One compiled section: a fused operator run, or one materialising boundary.</summary>
 public sealed record PlanSectionExplanation(PlanSectionKind Kind, int RecipeIndex, int StepCount, bool Fused);
+
+/// <summary>
+/// One stage of the representation timeline, in execution order. <paramref name="RecipeIndex"/> is the first recipe
+/// step the stage covers and <paramref name="StepCount"/> how many; an import covers no step and sits at the boundary
+/// it creates.
+/// <para>
+/// <paramref name="Descriptor"/> is what a surface stage produces, plane layout included; <paramref name="Format"/>
+/// is what an import converts into. <paramref name="Reason"/> is set on an import when a step the surface could not
+/// express ended the surface run, and is null when the run ended because the next step needs pixels by nature.
+/// A working stage carries neither: it only marks where working execution starts and how much of the recipe it
+/// covers, and <see cref="PlanStepExplanation.Format"/> says which format each of its steps runs in.
+/// </para>
+/// </summary>
+public sealed record PlanRepresentationStage(PlanRepresentationStageKind Kind, int RecipeIndex, int StepCount,
+    ImageDescriptor? Descriptor, WorkingFormat? Format, string? Reason);
 
 /// <summary>The execution requirements a step declared, exposed so a caller can see why a backend was chosen.</summary>
 public sealed record PlanStepRequirements(Partitioning Partitioning, PassModel Pass, StateScope State,
@@ -153,12 +187,14 @@ public sealed record PlanStepExplanation(string Name, bool IsGeometry, int Width
 }
 
 /// <summary>
-/// The compiler's account of a plan: the backend it chose, what it refused, how the steps were grouped, per-step
-/// requirements and regions, and the workspace prediction. It compiles without executing and holds no buffers.
+/// The compiler's account of a plan: the backend it chose, what it refused, how the steps were grouped, the
+/// representation timeline, per-step requirements and regions, and the workspace prediction. It compiles without
+/// executing and holds no buffers.
 /// </summary>
 public sealed record PlanExplanation(PlanBackend Backend, PlanRefusals Refusals, PlanOutputGeometry Output,
     PlanWorkspaceReport Workspace, IReadOnlyList<PlanSectionExplanation> Sections,
-    IReadOnlyList<PlanStepExplanation> Steps, IReadOnlyList<string> Notes)
+    IReadOnlyList<PlanStepExplanation> Steps, IReadOnlyList<PlanRepresentationStage> Representation,
+    IReadOnlyList<string> Notes)
 {
     internal static PlanExplanation From(CompiledExecutionPlan compiled) => new(
         compiled.Backend switch
@@ -196,6 +232,7 @@ public sealed record PlanExplanation(PlanBackend Backend, PlanRefusals Refusals,
                     WorkspaceTermKind.ResizeWorkerRows => PlanWorkspaceKind.ResizeWorkerRows,
                     WorkspaceTermKind.GeometryScratch => PlanWorkspaceKind.GeometryScratch,
                     WorkspaceTermKind.SectionTransition => PlanWorkspaceKind.SectionTransition,
+                    WorkspaceTermKind.SurfaceFrame => PlanWorkspaceKind.SurfaceFrame,
                     _ => PlanWorkspaceKind.FormatStep,
                 }, term.Bytes, term.Note))
                 .ToArray(),
@@ -207,6 +244,7 @@ public sealed record PlanExplanation(PlanBackend Backend, PlanRefusals Refusals,
             {
                 CompiledSectionKind.Geometry => PlanSectionKind.Geometry,
                 CompiledSectionKind.Format => PlanSectionKind.Format,
+                CompiledSectionKind.Surface => PlanSectionKind.Surface,
                 _ => PlanSectionKind.OperatorRun,
             }, section.RecipeIndex, section.StepCount, section.Fused))
             .ToArray(),
@@ -218,5 +256,37 @@ public sealed record PlanExplanation(PlanBackend Backend, PlanRefusals Refusals,
                     info.Requirements.State, info.Requirements.Order, info.Requirements.Determinism,
                     info.Requirements.Semantics)))
             .ToArray(),
+        Timeline(compiled),
         compiled.Explanation.ToArray());
+
+    /// <summary>
+    /// The surface run the compiler recorded, rendered as stages. This composes recorded facts — it does not ask the
+    /// capability function again — so the timeline cannot disagree with the plan the executor will run.
+    /// </summary>
+    private static IReadOnlyList<PlanRepresentationStage> Timeline(CompiledExecutionPlan compiled)
+    {
+        var surface = compiled.Surface;
+        var stages = new List<PlanRepresentationStage>(surface.Steps.Count + 2);
+        for (var i = 0; i < surface.Steps.Count; i++)
+        {
+            stages.Add(new PlanRepresentationStage(PlanRepresentationStageKind.Surface, i, 1,
+                surface.Steps[i].Descriptor, null, null));
+        }
+
+        if (surface.ImportTarget is { } target)
+        {
+            stages.Add(new PlanRepresentationStage(PlanRepresentationStageKind.Import, surface.Steps.Count, 0,
+                null, target, surface.ImportReason));
+        }
+
+        // The surface run is always the recipe's prefix, so what is left starts where it stopped.
+        var remaining = compiled.Recipe.Count - surface.Steps.Count;
+        if (remaining > 0)
+        {
+            stages.Add(new PlanRepresentationStage(PlanRepresentationStageKind.Working, surface.Steps.Count,
+                remaining, null, null, null));
+        }
+
+        return stages;
+    }
 }

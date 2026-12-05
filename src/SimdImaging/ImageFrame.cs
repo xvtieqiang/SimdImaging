@@ -79,8 +79,17 @@ public sealed class ImageFrame : IDisposable
     /// <summary>The decoder's layout, or null once the frame has been converted (or was never native).</summary>
     public PixelSurface? Surface => _surface;
 
-    /// <summary>True while the frame still holds the decoder's representation.</summary>
-    public bool IsNative => _surface is not null;
+    /// <summary>
+    /// This frame's representation: <see cref="ImageRepresentation.Native"/> while it holds the decoder's
+    /// surface, <see cref="ImageRepresentation.Working"/> once that surface has been read or when the frame was
+    /// created in memory. The native lease is released at the first read, so a frame is never both.
+    /// <para>
+    /// Representation is a per-frame fact, which is why it lives here and not on <see cref="Image"/>: the image's
+    /// property reports frame 0 because a compiled plan is planned for one frame's descriptor.
+    /// </para>
+    /// </summary>
+    public ImageRepresentation Representation =>
+        _surface is not null ? ImageRepresentation.Native : ImageRepresentation.Working;
 
     /// <summary>How an animation shows this frame; null for a still image.</summary>
     public TimeSpan? Duration { get; }

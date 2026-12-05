@@ -34,7 +34,7 @@
 | 25 | Seam Carving：平局规则确定、横向 == 转置竖向 | D0 | `SeamCarvingTests` |
 | 26 | 内存预算：改动预算不改变任何输出字节 | D0 | `MemoryBudgetTests` |
 | 27 | 内存预估：不得少报执行器实际租借的峰值 | D0 | `MemoryEstimateTests` |
-| 28 | 公开面由快照锁定，只允许新增 | — | `PublicApiTests` |
+| 28 | 公开面由快照锁定：任何差异都在 `docs/public-api.txt` 的 diff 里审查（0.x 允许删除，1.0 之后只增） | — | `PublicApiTests` |
 | 29 | 元数据透传与替换：Exif / XMP / ICC 往返 | — | `MetadataOpsTests` |
 | 30 | 距离变换：平方欧氏距离场与 O(n²) 定义逐位一致，2²⁴ 内为精确整数 | D0 | `DistanceTransformTests` |
 | 31 | 导入边界：描述与解码结果一致，工作缓冲等于 codec 的加宽 | D0 | `ImportContractTests` |
@@ -48,12 +48,15 @@
 | 39 | 图像头属性经 Load / Clone / 算子保持，方向与容器不丢 | D0 | `ImageColourContractTests` |
 | 40 | packed 4:2:2 与等价平面产出逐字节相同的 RGBA（同一份 H.273 矩阵与色度位置） | D0 | `PackedYuvImportTests` |
 | 41 | 核内异常穿过 band 拆分后保持原类型（`InvalidDataException` / `ArgumentException`），不变成 `AggregateException` | D0 | `ExecutionExceptionContractTests` |
-| 42 | 入口按请求保留原生表示（`LoadOptions.Representation = Native`）：解码止于 surface，首次读取像素时才转换，损失记在那一次转换上，计划里出现 `import:` 一步 | D0 | `NativeRepresentationTests` |
-| 43 | 原生几何：对齐子采样网格的裁剪在 surface 上完成、不转 RGBA，与工作路径逐字节相同；不对齐的矩形按名字拒绝 | D0 | `NativeGeometryTests` |
+| 42 | 入口按请求保留原生表示（`LoadOptions.Representation = Native`）：解码止于 surface，首次读取像素时才转换，损失记在那一次转换上，计划的时间线里出现一段 `Import` | D0 | `NativeRepresentationTests` |
+| 43 | 原生几何：对齐子采样网格的裁剪 / 翻转 / 旋转在 surface 上完成、不转 RGBA，与工作路径逐字节相同；计划按产出描述符逐步判定，布局表达不了的步骤结束前导段并退回工作路径，不租任何整帧缓冲 | D0 | `NativeGeometryTests` |
+| 44 | 原生缩放：逐平面用同一份 `WeightTable` 重采样，与直接二维卷积参考逐字节相同，1:1 逐平面字节不变；交错组与 float 平面结束前导段并退回工作路径 | D0 | `NativeGeometryTests` |
+| 45 | 表示时间线：原生源的前导布局无关段成为计划的 `Surface` 段，`Import` 段落在其后；覆盖整条链的计划没有 `Import` 段；混合链的转换只覆盖前导段之后的部分 | D0 | `NativeGeometryTests` |
+| 46 | 帧是表示与执行的主体：`ImageFrame.Representation` 是每帧的事实，`Image.Representation` 读第 0 帧；跑计划的入口（`Pipe` / `Apply` / `Mutate` / `ImageBatch` / `Save`）对多帧显式拒绝而不是截断，identity 管道仍复制整段 | D0 | `FrameScopeTests` |
 
-## 为什么是这 43 条
+## 为什么是这 46 条
 
 它们覆盖四类风险：**跨档一致性**（1、2、10、11）、**资源与所有权**（3、26、27、33）、**边界与拒绝面**
-（20、21、28、32、35、36、37、38、39）、**外部数据接入**（31、34、40、42、43）、**失败可判别**（41）。算法正确性由各自里程碑的测试承担，这里只收"对外承诺且能机械判定"的部分。
+（20、21、28、32、35、36、37、38、39、46）、**外部数据接入**（31、34、40、42、43、44、45）、**失败可判别**（41）。算法正确性由各自里程碑的测试承担，这里只收"对外承诺且能机械判定"的部分。
 
 新增契约时：先加测试，再在上表加一行，`ContractsTests` 的数量断言会提醒你改。

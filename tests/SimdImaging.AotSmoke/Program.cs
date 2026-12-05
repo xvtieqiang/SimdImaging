@@ -237,8 +237,26 @@ using (var native = Image.Load(png, new LoadOptions { Representation = ImageRepr
         using var cropped = nativePlanar.Pipe().Crop(new ImageRect(8, 4, 32, 24)).ToImage();
         if (cropped.Representation != ImageRepresentation.Native || cropped.Surface is null)
             throw new InvalidOperationException("A crop of a native frame converted it.");
-        Console.WriteLine($"crop.native.surface sha={Hash(cropped.Surface.Bytes)}");
+        Console.WriteLine($"crop.native.surface sha={HashPlanes(cropped.Surface)}");
         Console.WriteLine($"crop.native sha={Hash(cropped.WritablePixels)}");
+
+        // The rest of the surface geometry, each hash covering both the plane bytes and the pixels they convert
+        // to: a trimmed group-reversal, luma swap or resampling table shows up as one of them moving.
+        using var flipped = nativePlanar.Pipe().FlipHorizontal().ToImage();
+        if (flipped.Representation != ImageRepresentation.Native || flipped.Surface is null)
+            throw new InvalidOperationException("A flip of a native frame converted it.");
+        Console.WriteLine($"flip.native.surface sha={HashPlanes(flipped.Surface)}");
+        Console.WriteLine($"flip.native sha={Hash(flipped.WritablePixels)}");
+
+        using var rotated = nativePlanar.Pipe().Rotate90().ToImage();
+        Console.WriteLine($"rotate.native.surface sha={HashPlanes(rotated.Surface!)}");
+        Console.WriteLine($"rotate.native sha={Hash(rotated.WritablePixels)}");
+
+        using var scaled = nativePlanar.Pipe().Resize(48, 32, Resampler.Bicubic).ToImage();
+        if (scaled.Width != 48 || scaled.Height != 32 || scaled.Surface is null)
+            throw new InvalidOperationException("A resize of a native frame did not keep its surface.");
+        Console.WriteLine($"resize.native.surface sha={HashPlanes(scaled.Surface)}");
+        Console.WriteLine($"resize.native sha={Hash(scaled.WritablePixels)}");
     }
 
     // And the interleaved variant: same pixels presented as an NV12 pair, proving the component stride in
@@ -780,6 +798,16 @@ using (var baseImage = image.Pipe().Resize(64, 48, Resampler.Nearest).ToImage())
 }
 
 static string Hash(ReadOnlySpan<byte> data) => Convert.ToHexString(SHA256.HashData(data))[..16];
+
+// The planes, not the lease: a pool may hand back a larger block than the surface needs, and the slack past the
+// last plane is not part of the result — hashing it made this probe depend on what the pool had recycled.
+static string HashPlanes(PixelSurface surface)
+{
+    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+    foreach (var plane in surface.Planes)
+        hash.AppendData(plane.Span);
+    return Convert.ToHexString(hash.GetHashAndReset())[..16];
+}
 
 
 // A minimal lut16 profile with an identity A2B0 CLUT, hand-written here so the smoke needs no fixture:

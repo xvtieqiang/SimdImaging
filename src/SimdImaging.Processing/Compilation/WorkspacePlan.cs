@@ -27,6 +27,7 @@ internal enum WorkspaceTermKind : byte
     OperatorScratchPeak = 15,
     CopyBuffer = 16,
     GeometryRowScratch = 17,
+    SurfaceFrame = 18,
 }
 
 internal readonly record struct WorkspaceTerm(WorkspaceTermKind Kind, long Bytes, string Note);
@@ -67,12 +68,22 @@ internal sealed class WorkspacePlan
     internal bool IsLowerBound => UndeclaredSteps > 0;
 }
 
+/// <summary>
+/// The native-surface prefix the compiler planned: the bytes each step produces, the decoder's own footprint, and
+/// whether an import follows. It is what lets the frame estimate charge the surface that is resident before any
+/// working frame exists.
+/// </summary>
+internal readonly record struct SurfacePrefix(IReadOnlyList<long> Lengths, long SourceLength, bool Imports)
+{
+    internal static readonly SurfacePrefix None = new([], 0, false);
+}
+
 /// <summary>Builds a <see cref="WorkspacePlan"/> from the same helpers the executors use.</summary>
 internal static class WorkspacePlanner
 {
     internal static WorkspacePlan Estimate(PipelineRecipe recipe, IReadOnlyList<PlanStep> steps,
         IReadOnlyList<SectionState> states, ExecutionBackend backend, CompileOptions options, int outputWidth,
-        int outputHeight)
+        int outputHeight, SurfacePrefix surface = default)
     {
         var terms = new List<WorkspaceTerm>();
         var unmanaged = new List<UnmanagedTerm>
@@ -89,13 +100,14 @@ internal static class WorkspacePlanner
                 terms, unmanaged),
             ExecutionBackend.Tile => EstimateTile(steps, options, terms, unmanaged),
             ExecutionBackend.Region => EstimateRegion(steps, options, terms, unmanaged),
-            _ => EstimateFrame(recipe, steps, states, options, outputWidth, outputHeight, terms, unmanaged),
+            _ => EstimateFrame(recipe, steps, states, options, outputWidth, outputHeight, terms, unmanaged,
+                surface),
         };
     }
 
     private static WorkspacePlan EstimateFrame(PipelineRecipe recipe, IReadOnlyList<PlanStep> steps,
         IReadOnlyList<SectionState> states, CompileOptions options, int outputWidth, int outputHeight,
-        List<WorkspaceTerm> terms, List<UnmanagedTerm> unmanaged)
+        List<WorkspaceTerm> terms, List<UnmanagedTerm> unmanaged, SurfacePrefix surface)
     {
         // 0 goes through, not DefaultBandRows: the estimator resolves it with the same policy the executor will use
         // (BandRowsFor, then ExecBandRows over the section's own segmentation). Passing 128 made the literal number a
@@ -117,6 +129,12 @@ internal static class WorkspacePlanner
         var framePeak = 0L;
         foreach (var step in recipe.Steps)
         {
+            // A step the plan runs on the native surface never allocates a working frame: its bytes are the
+            // surface prefix's peak, charged below. Counting it here would charge a working pair for a step that
+            // copies planes, and map its geometry onto a frame that already has it applied.
+            if (step is GeometryStep surfaceStep && surfaceStep.Index < surface.Lengths.Count)
+                continue;
+
             if (step is GeometryStep geometry)
             {
                 // Exact when the size is known, an upper bound when it is not (a content-derived crop only
@@ -245,8 +263,10 @@ internal static class WorkspacePlanner
         }
 
         terms.Add(new WorkspaceTerm(WorkspaceTermKind.Source,
-            (long)options.SourceWidth * options.SourceHeight * options.SourceFormat.BytesPerPixel(),
-            "decoded source"));
+            surface.SourceLength > 0
+                ? surface.SourceLength
+                : (long)options.SourceWidth * options.SourceHeight * options.SourceFormat.BytesPerPixel(),
+            surface.SourceLength > 0 ? "decoder surface" : "decoded source"));
         terms.Add(new WorkspaceTerm(WorkspaceTermKind.Destination,
             (long)outputWidth * outputHeight * finalFormat.BytesPerPixel(), "result image"));
         terms.AddRange(formatTerms);
@@ -269,9 +289,36 @@ internal static class WorkspacePlanner
             terms.Add(new WorkspaceTerm(WorkspaceTermKind.FormatScratch, formatScratch,
                 "largest format operator scratch"));
 
+        // The decoder's own surface is resident while the prefix produces the next one, and while the import
+        // converts the last one. It is engine memory — the pool owns it — so it belongs in the bound even though
+        // it is not a WorkingFormat frame.
+        var surfacePeak = 0L;
+        var held = surface.SourceLength;
+        foreach (var produced in surface.Lengths)
+        {
+            surfacePeak = Math.Max(surfacePeak, checked(held + produced));
+            held = produced;
+        }
+
+        if (surface.Imports)
+            surfacePeak = Math.Max(surfacePeak, checked(held + sourceBytes));
+
+        if (surfacePeak > 0)
+        {
+            terms.Add(new WorkspaceTerm(WorkspaceTermKind.SurfaceFrame, surfacePeak,
+                "largest native surface input+output pair before the import"));
+            framePeak = Math.Max(framePeak, surfacePeak);
+        }
+
         if (states.Count == 0)
-            framePeak = checked(sourceBytes
-                + (long)outputWidth * outputHeight * finalFormat.BytesPerPixel());
+        {
+            // An empty plan copies the source into a working frame. A chain that is entirely surface work never
+            // allocates one, so it must not be charged for it — only the surface it ends with.
+            var emptyPeak = surface.Lengths.Count > 0 && !surface.Imports
+                ? held
+                : checked(sourceBytes + (long)outputWidth * outputHeight * finalFormat.BytesPerPixel());
+            framePeak = Math.Max(framePeak, emptyPeak);
+        }
 
         return new WorkspacePlan(terms, unmanaged, undeclared + geometryUndeclared + formatUndeclared,
             framePeak);

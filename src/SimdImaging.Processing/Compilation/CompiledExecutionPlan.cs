@@ -25,6 +25,10 @@ internal enum CompiledSectionKind : byte
 
     /// <summary>One whole-image step that changes the working format; only Frame can run it.</summary>
     Format = 2,
+
+    /// <summary>A run of layout-blind geometry that runs on the source's own surface, before the import. Only the
+    /// frame entry can run it, because it is what supplies the surface.</summary>
+    Surface = 3,
 }
 
 /// <summary>
@@ -97,7 +101,7 @@ internal sealed class CompiledExecutionPlan
         IReadOnlyList<CompiledStepInfo> stepInfo,
         RegionCost regionCost,
         IReadOnlyList<string> explanation,
-        WorkingFormat? importTarget = null)
+        SurfaceRun? surface = null)
     {
         Recipe = recipe;
         Steps = Array.AsReadOnly(steps.ToArray());
@@ -114,7 +118,7 @@ internal sealed class CompiledExecutionPlan
         StepInfo = Array.AsReadOnly(stepInfo.ToArray());
         RegionCost = regionCost;
         Explanation = Array.AsReadOnly(explanation.ToArray());
-        ImportTarget = importTarget;
+        Surface = surface ?? SurfaceRun.None;
 
         // A compiled plan is built once and executed many times. Keep each operator section's nested plan here
         // so the section's ExecutionShapeFor cache (folded steps + segment split) survives across runs. Building
@@ -188,11 +192,11 @@ internal sealed class CompiledExecutionPlan
     /// <summary>One line per decision: step semantics, fusion, backend, refusal.</summary>
     internal IReadOnlyList<string> Explanation { get; }
 
-    /// <summary>The working format the native source converts into before the first section, or null when the
-    /// source is already a working buffer. The caller performs the conversion when it supplies the source
-    /// pixels; the plan exists to say it is needed and what it costs.</summary>
-    internal WorkingFormat? ImportTarget { get; }
-
-    /// <summary>True when the source is a native surface that this plan converts first.</summary>
-    internal bool HasImport => ImportTarget is not null;
+    /// <summary>
+    /// The leading steps that run on the source's surface, in order, the descriptor each produces, and the import
+    /// that follows them. Empty steps when the source is a working buffer or the first step needs pixels. The entry
+    /// applies these before it reads a pixel, so the import — when there is one — converts what is left of the frame
+    /// rather than all of it.
+    /// </summary>
+    internal SurfaceRun Surface { get; }
 }

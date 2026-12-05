@@ -44,6 +44,12 @@ internal static class CompiledPlanExecutor
                             $"The retained source needs {sourceBytes} bytes, leaving no budget for the next frame section.");
                 }
 
+                // A surface section runs in the entry, on the decoder's surface, before the source view exists —
+                // which is exactly why it cannot be part of this loop. Skipping it here is not an approximation:
+                // the view this executor was handed is already its output.
+                if (section.Kind == CompiledSectionKind.Surface)
+                    continue;
+
                 WorkingBuffer next;
                 if (section.Kind == CompiledSectionKind.OperatorRun)
                 {
@@ -221,6 +227,9 @@ internal static class CompiledPlanExecutor
                 if (section.Kind == CompiledSectionKind.Format)
                     throw new InvalidOperationException(
                         "A format-changing section has no row form; the compiler must not choose Stream for it.");
+                if (section.Kind == CompiledSectionKind.Surface)
+                    throw new InvalidOperationException(
+                        "A surface section has no row form; the compiler must not choose Stream for it.");
 
                 if (section.Kind == CompiledSectionKind.OperatorRun)
                 {

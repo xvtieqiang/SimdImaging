@@ -461,7 +461,7 @@ P4 的「更丰富的外部缓冲区操作」这一项，落在一个真实缺�
 | 开关 | `LoadOptions.Representation = Native`（默认 `Working`：字节、报告、分配都不变）；`SurfaceImportOptions.Representation` 同 |
 | 状态 | `Image.Representation` / `Image.Surface`；`Image.Format` 是首次读取会转成的格式，`NativeFormat` 是解码器的布局 |
 | 转换时机 | 首次读 `Pixels`，走 `ImageImporter.ToBuffer(PixelSurface, …)`（与 `FromSurface` 同一条边界），报告记在 `Image.Conversion`，`NativeFormat` 改写为产出的缓冲区 |
-| 计划 | `CompileOptions.ImportTarget`；`PlanExplanation.Notes` 首行 `import: native surface -> …`，转换不再藏在入口 |
+| 计划 | `CompileOptions.SourceSurface`；`PlanExplanation.Representation` 是结构化时间线（`Surface` / `Import` / `Working`），转换不再藏在入口，也不再靠一行文字说明 |
 | 等价 | `NativeRepresentationTests`：8/16-bit PNG 与 JPEG 的 Working / Native 两条路逐字节相同 |
 | AOT | `import.native` / `import.native.plan` 两个哈希进 `run.sh` 的 `REQUIRED` |
 
@@ -470,23 +470,56 @@ P4 的「更丰富的外部缓冲区操作」这一项，落在一个真实缺�
 保留解码器的 0..1023，surface 边界归一化成满量程 16 位——所以 10-bit 源不承诺 Working 与 Native 逐字节相同，
 原因见 `architecture.md` §5。
 
-### P4 第二步：裁剪在 surface 上完成（2026-12-05）
+### P4 第二步：布局无关的几何在 surface 上完成（2026-12-05）
 
-契约从「描述」变成「被算子消费」的第一处。`SurfaceGeometry.Crop` 逐平面搬行，`Image.ReplaceSurface` 把新
-surface 的租约交给图像；整条链都是布局无关步骤时，`ImagePipeline` 不再先转 RGBA。
+契约从「描述」变成「被算子消费」。`SurfaceGeometry` 逐平面搬样本，`Image.ReplaceSurface` 把新 surface 的租约
+交给图像；整条链都是布局无关步骤时，`ImagePipeline` 不再先转 RGBA。
 
 | 项 | 结果 |
 |---|---|
-| 路径 | `Load(Native) → Pipe().Crop(r) → ToImage()` 仍是 `Native`，`Surface.Descriptor` 的平面尺寸按子采样换算 |
-| 等价 | `NativeGeometryTests`：4:2:0 对齐矩形下原生裁剪与工作路径裁剪的 RGBA 逐字节相同；两次裁剪可叠加 |
-| 分配 | 同一条路只租一次（裁剪后的 surface），没有整帧 RGBA 缓冲（`CountingPool` 断言） |
-| 拒绝 | 不对齐子采样网格的矩形、声明了可见区域的 surface，都抛 `NotSupportedException` 并说明原因 |
-| 回退 | 链里混入任何非布局无关步骤，整条链回到原路径：转换一次，计划首行仍是 `import:` |
-| AOT | `crop.native` / `crop.native.surface` 进 `REQUIRED` |
+| 路径 | `Load(Native) → Pipe().Crop/FlipHorizontal/FlipVertical/Rotate90/Rotate180/Resize → ToImage()` 仍是 `Native` |
+| 布局规则 | planar 反转组序；semi-planar 反转色度对顺序、不动对内顺序；packed 4:2:2 反转组序并交换组内两个 luma |
+| 等价 | `NativeGeometryTests`：裁剪 / 翻转 / 旋转在 4:2:0 上与工作路径的 RGBA 逐字节相同；缩放与「同一份 `WeightTable` 上的直接二维卷积」逐字节相同，1:1 逐平面字节不变 |
+| 分配 | 同一条路只租一次（产出的 surface），没有整帧 RGBA 缓冲（`CountingPool` 断言） |
+| 拒绝 | 不对齐子采样网格的矩形、不是整块数的水平翻转、可见区域小于存储、交错组当单通道重采样、float 平面、非方形子采样的四分之一转，都是 `SurfaceCapability.Plan` 给出的理由 |
+| 回退 | 链里混入任何非布局无关步骤，前导段之后的链条回到原路径：转换一次，`Import` 段落在前导段之后 |
+| AOT | `crop.native` / `flip.native` / `rotate.native` / `resize.native` 及各自 `.surface` 进 `REQUIRED` |
 
-下一步同一条缝上的候选：Flip / Rotate 的原生形态（在 semi-planar 与 packed 4:2:2 上各需要一条组内交换规则）、
-原生 Resize（逐平面可分离滤波，chroma 按子采样比例调核宽）。两者都要先有规格，再写 kernel——Crop 能先做，
-正是因为它在三种布局上都是同一个矩形换算。
+### P4 第三步：表示成为计划的一维（2026-12-05）
+
+决定权从入口搬到编译器。`CompileOptions.SourceSurface` 把解码器的描述符交给 `PipelineCompiler`；编译器用
+`SurfaceCapability.Plan` 规划前导的布局无关段，产出 `SurfaceRun` 与 `CompiledSectionKind.Surface`，并把
+`Import` 段放在第一个需要像素的步骤之前。`ImagePipeline` / `Image.Apply` 只执行计划给出的那段
+（`Image.RunSurfacePrefix`），不再自己扫步骤。
+
+| 项 | 结果 |
+|---|---|
+| 混合链 | `Crop → Brightness`：裁剪在 surface 上，转换只覆盖裁剪后的部分（`CountingPool.MaxRent` 小于整帧） |
+| 整条链 | `Crop → Flip`：零转换，时间线里没有 `Import` 段，`PlanExplanation.Representation` 只有两段 `Surface` |
+| 布局表达不了 | `Crop → Resize`（NV12）：前导段结束，链条转换一次，结果与工作路径逐字节相同——不是整条链失败 |
+| 调用方错误 | 越界矩形、非正目标尺寸仍抛 `ArgumentOutOfRangeException`，转换一次不能让不可能的请求变成可能 |
+| 预算 | `WorkspacePlanner` 多一个 `SurfaceFrame` 项：前导段最大的「输入 surface + 产出 surface」，导入时再加「surface + 它转出的帧」；前导段本身不计工作帧对——它只搬平面 |
+| 公开面 | `PlanSectionKind.Surface`、`PlanWorkspaceKind.SurfaceFrame`、`PlanRepresentationStageKind` 与 `PlanRepresentationStage`，以及 `PlanExplanation.Representation`：表示时间线是结构字段，不是 `Notes` 里的文字 |
+| 执行器 | `Surface` 段既没有帧形式也没有行形式：`ExecuteFrame` 跳过它（视图已是它的输出），`CreateStreamChain` 按名字拒绝 |
+| 帧边界 | `Pipe()` 与其他入口一致：多帧显式拒绝并提示 `KeepFrames`，不再悄悄只返回第 0 帧；identity 链仍复制整段 |
+| 批量边界 | `ImageBatch` 也拒绝多帧源；表示与平面几何（含 offset / stride）进「一份计划服务哪些源」的 key；原生源的计划里有 `Import` 段，surface 与它转出的帧都进预算 |
+
+**表示属于帧，不属于图。** `ImageFrame.Representation` 是每帧的事实（`Native` 还是 `Working`），`Image.Representation`
+只是第 0 帧的报告，因为一份计划按一个描述符规划、在一帧的视图上执行。`ImageBatch` 的边界现在也按这个事实检查：
+两个原生源的尺寸和格式相同、平面布局不同（例如行 stride 一个有 padding 一个没有）时拒绝，而不是让第二张表面
+借用第一张的计划长度——那会让预算少报。`SurfaceCapability.Matches` 是这条判断的唯一实现。
+
+**一处行为变化，写清楚**：以前 `Native → Crop(1,0,…)` 抛 `NotSupportedException`；现在它转换一次、照常裁出那张
+图。理由不是「宽松」，而是工作路径对每个算子都是精确的，退回它不会产出错图，只是多一次转换，而这次转换在计划里说
+得出口。拒绝留在真正无解的地方——调用方传了一个不存在的矩形。
+
+**能力查询是同一个函数。** `SurfaceCapability.Plan(descriptor, step)` 返回拒绝理由**和**产出描述符，编译器与执行器
+都调它，检查与执行不各算一套平面尺寸。顺带修掉一处：`Mirror` 之前把**源**描述符交给紧凑字节，带 padding 行 stride
+的源会得到一张描述符与内容不符的表面；现在用计划产出的描述符。
+
+仍未做（有意留下）：semi-planar 与 packed 4:2:2 的翻转/缩放（组是横向构造的，需要按组重采样的规则，而不是
+按样本）、`Rotate90` 在非方形子采样上的形态（4:2:2 转 90° 是 4:4:0，没有解码器产出）、以及 YUV 原生色彩算子
+——改亮度/对比度在 YUV 空间是另一套语义，不是「换个布局」。
 
 ### 表面导入边界的三条拒绝（2026-12-02）
 

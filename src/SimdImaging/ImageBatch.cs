@@ -2,6 +2,7 @@ using System.Collections.ObjectModel;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing;
 using SimdImaging.Processing.Compilation;
+using SimdImaging.Processing.Geometry;
 
 namespace SimdImaging;
 
@@ -17,9 +18,10 @@ namespace SimdImaging;
 /// so it is safe to share across workers.
 /// </para>
 /// <para>
-/// All sources must share one geometry and working format; that is what makes a single compiled plan valid.
-/// A mismatch is refused at the boundary rather than silently recompiling per image. Results keep input order.
-/// One image failing (a budget refusal, cancellation) is reported in its slot; the other images still run.
+/// All sources must share one frame, one geometry, one working format and one representation; that is what
+/// makes a single compiled plan valid. A mismatch is refused at the boundary rather than silently recompiling
+/// per image. Results keep input order. One image failing (a budget refusal, cancellation) is reported in its
+/// slot; the other images still run.
 /// </para>
 /// </remarks>
 public sealed class ImageBatch : ImageOpPipeline<ImageBatch>, IDisposable
@@ -36,6 +38,12 @@ public sealed class ImageBatch : ImageOpPipeline<ImageBatch>, IDisposable
             throw new ArgumentException("A batch needs at least one image.", nameof(sources));
 
         var first = sources[0] ?? throw new ArgumentException("A batch source is null.", nameof(sources));
+        if (first.FrameCount != 1)
+            throw new ArgumentException(
+                $"Source 0 has {first.FrameCount} frames and a batch runs one frame per image; select a frame " +
+                "with KeepFrames first.",
+                nameof(sources));
+
         for (var i = 1; i < sources.Count; i++)
         {
             var other = sources[i] ?? throw new ArgumentException("A batch source is null.", nameof(sources));
@@ -43,6 +51,29 @@ public sealed class ImageBatch : ImageOpPipeline<ImageBatch>, IDisposable
                 throw new ArgumentException(
                     $"Source {i} is {other.Width}x{other.Height} {other.Format}; source 0 is " +
                     $"{first.Width}x{first.Height} {first.Format}. A batch compiles one plan and needs one geometry.",
+                    nameof(sources));
+            if (other.FrameCount != 1)
+                throw new ArgumentException(
+                    $"Source {i} has {other.FrameCount} frames and a batch runs one frame per image; select a " +
+                    "frame with KeepFrames first.",
+                    nameof(sources));
+
+            // The plan records the representation it was compiled for, so a batch cannot mix a native source
+            // with a working one: the plan for one would read the other's pixels through the wrong path.
+            if (other.Representation != first.Representation)
+                throw new ArgumentException(
+                    $"Source {i} is {other.Representation}; source 0 is {first.Representation}. A batch compiles " +
+                    "one plan, and the representation is part of what that plan decides.",
+                    nameof(sources));
+
+            // Two native surfaces can share a geometry and a format and still lay their planes out differently.
+            // The plan's surface lengths were computed from source 0's descriptor, so a different one is a
+            // different plan, not a different image for the same plan.
+            if (first.Representation == ImageRepresentation.Native
+                && !SurfaceCapability.Matches(first.Surface!.Descriptor, other.Surface!.Descriptor))
+                throw new ArgumentException(
+                    $"Source {i}'s native surface has a different plane geometry from source 0's. A batch " +
+                    "compiles one plan from one descriptor; run it through its own pipeline instead.",
                     nameof(sources));
         }
 
@@ -72,7 +103,8 @@ public sealed class ImageBatch : ImageOpPipeline<ImageBatch>, IDisposable
 
     /// <summary>
     /// Compiles the chain once and runs it over every source. The returned results are owned by the caller;
-    /// the input images are untouched. Disposing the batch after this call is harmless — it only prevents reuse.
+    /// the inputs' pixels are untouched — a native source is converted on its first read, as it would be at any
+    /// other entry. Disposing the batch after this call is harmless — it only prevents reuse.
     /// </summary>
     public BatchResult Run(BatchOptions? options = null)
     {
@@ -87,6 +119,10 @@ public sealed class ImageBatch : ImageOpPipeline<ImageBatch>, IDisposable
             SourceWidth = first.Width,
             SourceHeight = first.Height,
             SourceFormat = first.Format,
+            // The plan, not the first read, decides whether the decoder's surface is converted: passing the
+            // descriptor here records the import and charges its bytes, which is the difference between an
+            // honest budget and one short by a whole frame per worker.
+            SourceSurface = first.Representation == ImageRepresentation.Native ? first.Surface!.Descriptor : null,
             Source = SourceCapabilities.Seekable | SourceCapabilities.Replayable | SourceCapabilities.StableContent,
             BandRows = options.BandRows,
             Execute = new ExecuteOptions
@@ -124,9 +160,21 @@ public sealed class ImageBatch : ImageOpPipeline<ImageBatch>, IDisposable
                         return;
                     }
 
+                    // The plan's surface run happens before the executor, on this source's own planes: a surface
+                    // section has no frame form, so the executor skips it and the view it is handed is that run's
+                    // output. Skipping the run here would drop the geometry the plan names.
+                    var working = source.RunSurfacePrefix(compiled, _pool);
+                    if (compiled.Recipe.Count > 0 && compiled.Surface.Steps.Count == compiled.Recipe.Count)
+                    {
+                        results[i] = working;
+                        return;
+                    }
+
                     var buffer = CompiledPlanExecutor.ExecuteFrame(
-                        compiled, source[0].Pixels.View, _pool, compileOptions.Execute);
-                    results[i] = source.ReplaceBuffer(buffer);
+                        compiled, working[0].Pixels.View, _pool, compileOptions.Execute);
+                    results[i] = working.ReplaceBuffer(buffer);
+                    if (!ReferenceEquals(working, source))
+                        working.Dispose();
                 }
                 catch (OperationCanceledException) when (options.CancellationToken.IsCancellationRequested)
                 {

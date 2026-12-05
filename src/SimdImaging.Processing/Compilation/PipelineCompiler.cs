@@ -1,6 +1,7 @@
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Contracts;
 using SimdImaging.Processing.Fusion;
+using SimdImaging.Processing.Geometry;
 
 namespace SimdImaging.Processing.Compilation;
 
@@ -20,8 +21,6 @@ internal static class PipelineCompiler
         ArgumentOutOfRangeException.ThrowIfNegative(options.BandRows);
 
         var explanation = new List<string>();
-        if (options.ImportTarget is { } importTarget)
-            explanation.Add($"import: native surface -> {importTarget}, whole frame, before step 0");
         var steps = new List<PlanStep>();
         var sections = new List<CompiledSection>();
         var states = new List<SectionState>();
@@ -30,7 +29,55 @@ internal static class PipelineCompiler
         var sizeKnown = true;
         var currentFormat = options.SourceFormat;
 
+        // Representation is decided here, not at the entry. The leading run of layout-blind geometry runs on the
+        // decoder's own planes; the first step that needs pixels stops the run, and the import is inserted exactly
+        // there. A step the layout cannot express also stops the run — it is refused as a surface step, not as a
+        // request, so the chain converts once and runs that step in the working buffer.
+        var surfaceSteps = new List<SurfaceStepPlan>();
+        var sourceSurfaceLength = 0L;
+        string? importReason = null;
         var index = 0;
+        if (options.SourceSurface is { } sourceSurface)
+        {
+            sourceSurfaceLength = SurfaceCapability.Length(sourceSurface);
+            var descriptor = sourceSurface;
+            while (index < recipe.Count &&
+                   recipe.Steps[index] is GeometryStep { Descriptor.Surface: { } candidate } geometry)
+            {
+                // A rectangle outside the image or a non-positive target is a caller mistake, and it stays one
+                // here: converting first would not make an impossible request possible.
+                if (candidate.Kind == SurfaceStepKind.Crop)
+                    SurfaceGeometry.RequireCropInside(descriptor, candidate.Rect);
+                else if (candidate.Kind == SurfaceStepKind.Resize)
+                    SurfaceGeometry.RequirePositiveSize(candidate.Width, candidate.Height);
+
+                var plan = SurfaceCapability.Plan(descriptor, candidate);
+                if (!plan.CanExecute)
+                {
+                    // Not a failure of the chain: it ends the surface run and the step runs in the working buffer.
+                    // The reason is recorded with the import, because the timeline is the one account of where the
+                    // representation changes and why.
+                    importReason = plan.Reason;
+                    break;
+                }
+
+                surfaceSteps.Add(new SurfaceStepPlan(candidate, plan.Descriptor, plan.Length));
+                descriptor = plan.Descriptor;
+                width = plan.Descriptor.Width;
+                height = plan.Descriptor.Height;
+                index++;
+            }
+        }
+
+        if (surfaceSteps.Count > 0)
+            sections.Add(new CompiledSection(CompiledSectionKind.Surface, 0, surfaceSteps.Count, 0));
+
+        // The import exists only if a step is left after the surface run. A chain that is entirely layout-blind
+        // never converts, so it has no import to name.
+        WorkingFormat? importTarget = options.SourceSurface is not null && index < recipe.Count
+            ? options.SourceFormat
+            : null;
+
         while (index < recipe.Count)
         {
             // A format-changing step is a boundary of its own: the plan kernel writes into a destination of the
@@ -175,7 +222,14 @@ internal static class PipelineCompiler
 
         explanation.Add(sizeKnown ? $"output: {width}x{height}" : "output: size depends on content");
 
-        var workspace = WorkspacePlanner.Estimate(recipe, steps, states, backend, options, width, height);
+        // The sections run at the size the surface prefix leaves behind, so the estimate is told that size. For a
+        // working source the two are the same and this is the call it always was.
+        var workspaceOptions = surfaceSteps.Count > 0
+            ? options with { SourceWidth = width, SourceHeight = height }
+            : options;
+        var workspace = WorkspacePlanner.Estimate(recipe, steps, states, backend, workspaceOptions, width, height,
+            new SurfacePrefix([.. surfaceSteps.Select(step => step.Length)], sourceSurfaceLength,
+                importTarget is not null));
         if (options.Execute.MaxWorkingBytes > 0 && workspace.IsLowerBound && !options.Execute.AllowUnestimatedScratch)
         {
             throw new InvalidOperationException(
@@ -196,9 +250,10 @@ internal static class PipelineCompiler
         // Pass the option through unchanged: 0 means "the executor sizes the band", any positive value (128
         // included) is the caller's geometry. The workspace above was estimated with the same option, so it resolved
         // the same band rule (policy band, then ExecBandRows over the section's segmentation) the executor will.
+        var surface = new SurfaceRun([.. surfaceSteps], sourceSurfaceLength, importTarget, importReason);
         return new CompiledExecutionPlan(recipe, steps, sections, backend, streamRefusal, regionRefusal,
             tileRefusal, width, height, sizeKnown, options.BandRows, workspace, stepInfo, regionCost, explanation,
-            options.ImportTarget);
+            surface);
     }
 
     /// <summary>
@@ -351,10 +406,10 @@ internal static class PipelineCompiler
         CompileOptions options, out string? blocked)
     {
         blocked = null;
-        if (options.ImportTarget is not null)
+        if (options.SourceSurface is not null)
         {
-            // The rows exist only after the import, and the import reads the whole surface: a row source would
-            // have to materialise the frame before it produced its first row, which is not a stream.
+            // A surface has no row reader: it is decoded whole, and a row source would have to materialise the
+            // frame before it produced its first row, which is not a stream.
             blocked = "the source is a native surface; its import runs whole before the first row";
             return StreamRefusal.None;
         }
