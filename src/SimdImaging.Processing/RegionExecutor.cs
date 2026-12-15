@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Fusion;
+using SimdImaging.Processing.Compilation;
 using SimdImaging.Processing.Internal;
 
 namespace SimdImaging.Processing;
@@ -50,28 +51,7 @@ public readonly record struct RegionResult(RegionRefusal Refusal, int BandCount,
     public string? RefusingStep { get; init; }
 }
 
-/// <summary>
-/// Runs a plan over one rectangle of a <see cref="IRegionSource"/>: the two-dimensional counterpart of the row
-/// pump. A band's window is widened by every step's halo in both directions, filled from the source, and handed to
-/// <c>FusedExecutor.RunWindow</c> exactly as the whole-image path hands it a slice — the inner rectangle is
-/// then copied out. The halo recursion, the clamping and the rectangle arithmetic are therefore the same code in
-/// all three paths, which is why the result is byte-identical rather than similar.
-/// <para>
-/// X halo is carried by the window being <em>wider</em>: every rectangle <c>FusedExecutor.RunWindow</c>
-/// builds spans the window's full width, so a kernel's horizontal support only needs the pixels to be present.
-/// </para>
-/// <para>
-/// The window is handed over as a standalone image (<c>band 0</c>, <c>bandRows = window height</c>,
-/// <c>winTop 0</c>), so every step writes the whole window. Output rows outside the requested rectangle are
-/// computed and discarded: that is the price of reusing the loop unchanged, and it is bounded by the halo, not by
-/// the image.
-/// </para>
-/// <para>
-/// The destination is the caller's: this executor only reserves the windows it rents. Whoever rents the target
-/// reserves it before the rent (<see cref="TargetBuffer"/>) — the region facade for the rectangle it returns, the
-/// tile walk for the tile it hands to a sink. Counting it here as well would charge one tile twice.
-/// </para>
-/// </summary>
+/// <summary>Execute a region in source coordinates. The caller owns its destination and its reservation.</summary>
 internal static class RegionExecutor
 {
     /// <summary>The plan-level conditions, mapped from the single classifier the row pump uses.</summary>
@@ -100,7 +80,7 @@ internal static class RegionExecutor
     }
 
     public static RegionResult Execute(ProcessingPlan plan, IRegionSource source, ImageRect region,
-        PixelView destination, ExecuteOptions? options, IPixelPool? pool)
+        PixelView destination, ExecuteOptions? options, IPixelPool? pool, PhysicalRows? bound = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(source);
@@ -135,112 +115,37 @@ internal static class RegionExecutor
             return new RegionResult(RegionRefusal.None, 1, 1);
         }
 
-        var haloY = 0;
-        for (var i = 0; i < steps.Count; i++)
-            haloY += steps[i].HaloY;
-
-        // The read window is the contract's footprint mapped backwards through the chain, not a second halo sum.
-        // Every footprint the region backend accepts is a constant halo, so this equals the old arithmetic; the
-        // difference is that the footprint is now the only source of truth and a new footprint cannot be forgotten.
-        var maxWindowCols = Math.Min(width, SourceWindow(steps, region, width, height).Width);
-
-        // Bands run one at a time, so the band height has to keep its own row loop parallel — the whole-image band
-        // rule gives 64 rows to a 512-wide region, which falls below the parallel threshold and runs every operator
-        // serially (measured 3–5× slower than 192- and 256-row bands on the same pixels).
-        var bandRows = SequentialBands.For(plan, maxWindowCols, region.Height, source.Format,
-            options.MaxDegreeOfParallelism);
-
-        // The tallest window is not the first band's: at the top of the page one side of its halo is clamped away,
-        // and at the bottom the other side is. The bound is the same one PlanRowSource uses — a band plus the
-        // declared halo on both sides — so every band's window fits and the two sequential-band executors size
-        // their buffers by the same rule. The region backend accepts only identity/constant-halo footprints, so
-        // this equals the footprint-derived window; the width probe below still uses the footprint itself.
-        var probeRows = Math.Min(bandRows, region.Height);
-        var maxWindowRows = Math.Min(height, probeRows + (2 * haloY));
-        var bytesPerPixel = source.Format.BytesPerPixel();
-
-        // The pump's own count, not `steps.Count > 1 ? 4 : 2`: a two-step chain has one intermediate, so the second
-        // ping-pong slot is neither rented nor charged. The estimate and the rents read the same number.
-        var windows = SequentialBands.Windows(steps);
-        var estimate = WorkingSetBudget.Measure(steps, options, maxWindowCols, height, maxWindowCols, maxWindowRows,
-            source.Format, windows, out var undeclared);
-        WorkingSetBudget.Ensure(estimate, undeclared, steps.Count, options, "The region");
-        using var regionLease = options.Workspace?.Reserve(estimate, "region windows");
-
-        var cancellation = options.CancellationToken;
-        cancellation.ThrowIfCancellationRequested();
-
-        // The band loop is sequential (a source is read one window at a time), so the parallelism has to come from
-        // inside the band. Without this scope the plan adapters' unconditional EnterNested would force every
-        // operator onto one thread and the whole region would run serially — correct, and several times slower.
-        using var pump = RowParallel.EnterTopLevel(options.MaxDegreeOfParallelism);
-
-        using var sourceWindow = WorkingBuffer.Rent(maxWindowCols, maxWindowRows, source.Format, pool);
-        using var outputWindow = WorkingBuffer.Rent(maxWindowCols, maxWindowRows, source.Format, pool);
-
-        // A single step writes straight into the output window; only a chain needs the ping-pong pair. Renting them
-        // anyway would make the estimate above a lie by two windows, and a two-step chain needs one of the two.
-        using var scratchA = windows > 2 ? WorkingBuffer.Rent(maxWindowCols, maxWindowRows, source.Format, pool) : null;
-        using var scratchB = windows > 3 ? WorkingBuffer.Rent(maxWindowCols, maxWindowRows, source.Format, pool) : null;
-
-        var bands = 0;
-        for (var bandTop = 0; bandTop < region.Height; bandTop += bandRows)
-        {
-            cancellation.ThrowIfCancellationRequested();
-            var bandHeight = Math.Min(bandRows, region.Height - bandTop);
-
-            var band = new ImageRect(region.X, region.Y + bandTop, region.Width, bandHeight);
-            var window = SourceWindow(steps, band, width, height);
-            var winX = window.X;
-            var winY = window.Y;
-            var winWidth = window.Width;
-            var winHeight = window.Height;
-
-            var sourceView = sourceWindow.View.Slice(new ImageRect(0, 0, winWidth, winHeight));
-            source.ReadRegion(new ImageRect(winX, winY, winWidth, winHeight), sourceView);
-
-            var outputView = outputWindow.View.Slice(new ImageRect(0, 0, winWidth, winHeight));
-            var a = scratchA is null ? default : scratchA.View.Slice(new ImageRect(0, 0, winWidth, winHeight));
-            // A two-step chain never reads `next`: step 0 writes the first scratch, step 1 writes the output.
-            var b = scratchB is null ? a : scratchB.View.Slice(new ImageRect(0, 0, winWidth, winHeight));
-
-            // The window starts at winY and this call owns [bandTop, bandTop+bandHeight) in image rows, so every
-            // step's rectangle shrinks by its remaining halo exactly as it does in the band pump.
-            FusedExecutor.RunWindow(winWidth, height, sourceView, outputView, winY,
-                region.Y + bandTop, region.Y + bandTop + bandHeight, steps, 0, steps.Count, haloY, a, b);
-
-            var sourceX = region.X - winX;
-            var sourceY = (region.Y + bandTop) - winY;
-            var rowBytes = region.Width * bytesPerPixel;
-            for (var y = 0; y < bandHeight; y++)
-                outputView.Row(sourceY + y).Slice(sourceX * bytesPerPixel, rowBytes)
-                    .CopyTo(destination.Row(bandTop + y));
-
-            bands++;
-        }
-
-        return new RegionResult(RegionRefusal.None, bands, Math.Max(1, RowParallel.LastWorkerCount));
+        var rows = bound ?? PhysicalRows.Bind(plan, width, height, source.Format, options, region);
+        var window = rows.SourceWindow;
+        steps = rows.Steps;
+        WorkingSetBudget.Ensure(rows.Bytes, rows.Undeclared, steps.Count, options, "The region");
+        using var lease = options.Workspace?.Reserve(rows.Bytes, "region row chain");
+        options.CancellationToken.ThrowIfCancellationRequested();
+        using var group = rows.Open(new RowChain.RegionInput(source, window.X, window.Width),
+            source.Format, options.CancellationToken, pool);
+        group.CopyTo(destination,0,region.Height);
+        return new RegionResult(RegionRefusal.None,group.Blocks,group.Workers);
     }
 
     /// <summary>
     /// Maps a destination rectangle backwards through every step's declared footprint. The bounding box is enough
     /// for the region backend: it accepts only identity and constant-halo footprints, whose union is a rectangle.
     /// </summary>
-    private static ImageRect SourceWindow(IReadOnlyList<PlanStep> steps, ImageRect destination, int width,
+    internal static ImageRect SourceWindow(IReadOnlyList<PlanStep> steps, ImageRect destination, int width,
         int height)
     {
         var current = destination;
         for (var i = steps.Count - 1; i >= 0; i--)
         {
-            var set = steps[i].Definition.Contract.Footprint
-                .MapSourceRegions(current, width, height)
-                .Normalize()
-                .Clamp(width, height);
-            current = set.BoundingBox;
+            current = SourceWindow(steps[i], current, width, height);
             if (current.Width == 0 || current.Height == 0)
                 return current;
         }
 
         return current;
     }
+
+    internal static ImageRect SourceWindow(PlanStep step, ImageRect target, int width, int height) =>
+        step.Definition.Contract.Footprint.MapSourceRegions(target, width, height).Normalize()
+            .Clamp(width, height).BoundingBox;
 }

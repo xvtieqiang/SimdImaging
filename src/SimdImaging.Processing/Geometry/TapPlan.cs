@@ -39,7 +39,12 @@ internal static class TapPlanBuilder
         // Nearest is point sampling at any scale, so its support must not widen.
         var filterScale = resampler == Resampler.Nearest ? 1.0 : (scale < 1.0 ? 1.0 / scale : 1.0);
         var radius = support * filterScale;
-        var taps = Math.Max(1, (int)Math.Ceiling(2 * radius) + 2);
+        // The reconstruction kernels are zero at their support boundary, so ceil(2r) taps cover every
+        // non-zero sample. Box is the exception: its inclusive boundary has weight one, which can add a
+        // sample when 2r is an integer. Keeping that one extra tap preserves the box's inclusive contract.
+        var taps = resampler == Resampler.Box
+            ? Math.Max(1, (int)Math.Floor(2 * radius) + 1)
+            : Math.Max(1, (int)Math.Ceiling(2 * radius));
         return (scale, filterScale, radius, taps, kernel);
     }
 
@@ -66,8 +71,14 @@ internal static class TapPlanBuilder
             // Degenerate (a tap range that fell entirely outside the kernel): use the nearest pixel.
             buffer.Clear();
             var nearest = Math.Clamp((int)Math.Floor(center), 0, sourceLength - 1) - start;
-            if ((uint)nearest < (uint)buffer.Length)
-                buffer[nearest] = 1.0;
+            if ((uint)nearest >= (uint)buffer.Length)
+            {
+                // A minimal point-sampling window can land wholly beside the selected pixel at a tie.
+                // Move the window with its fallback tap rather than returning an all-zero row.
+                start += nearest;
+                nearest = 0;
+            }
+            buffer[nearest] = 1.0;
             sum = 1.0;
         }
 

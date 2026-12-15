@@ -224,19 +224,9 @@ public sealed partial class Image
                 "Load + Apply instead.");
 
         var execute = options.Execute ?? new ExecuteOptions();
-        var targetBytes = TargetBuffer.Bytes(region.Width, region.Height, source.Format);
-        var regionOptions = execute with
-        {
-            MaxWorkingBytes = execute.MaxWorkingBytes > 0
-                ? execute.MaxWorkingBytes - targetBytes
-                : 0,
-            // The facade reserves the complete compiled peak before renting the target. RegionExecutor must not
-            // reserve its window subset a second time; the shared lease already covers target + windows + scratch.
-            Workspace = null,
-        };
         var layout = source.Layout;
-        using var regionLease = execute.Workspace?.Reserve(compiled.Workspace.BoundedBytes,
-            "complete region working set");
+        // The target is already included in the compiled peak. The row executor borrows this buffer.
+        using var regionLease = compiled.Workspace.Reserve(execute, "complete region working set", out var regionOptions);
         var buffer = WorkingBuffer.Rent(region.Width, region.Height, source.Format, options.Region?.Pool);
         try
         {

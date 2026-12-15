@@ -295,7 +295,9 @@ public readonly struct MediaColorInfo : IEquatable<MediaColorInfo>
         FullRange = fullRange;
         Chroma = chroma;
         FloatSemantics = floatSemantics;
-        Icc = icc;
+        // A colour description is retained by images and may outlive the caller's decode buffer. Copy the bytes at
+        // the boundary; ReadOnlyMemory prevents writes through this value, not writes through the original array.
+        Icc = icc.IsEmpty ? default : new ReadOnlyMemory<byte>(icc.ToArray());
         Hdr = hdr;
     }
 

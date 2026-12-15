@@ -72,8 +72,7 @@ public class PipelineChainTests
         using (var pump = new PlanRowSource(plan, new Rows(image[0].Pixels.View), new ExecuteOptions(), pool))
             Pipeline.Copy(pump, new Sink(32, 24, WorkingFormat.Rgba8), default);
 
-        SequentialBands.Windows(plan.Steps).ShouldBe(4);
-        pool.Rented.ShouldBe(4, "cache, output and the two scratch windows all come from the caller's pool");
+        pool.Rented.ShouldBe(2,"a halo-free owner reuses its bulk input window; the packed workspace and output use the caller pool");
         pool.Returned.ShouldBe(pool.Rented, "and every one of them goes back");
     }
 
@@ -81,7 +80,7 @@ public class PipelineChainTests
     /// A two-step chain has one intermediate, so it rents three windows, not four: the last step writes the output and
     /// the second ping-pong slot is never touched. That spare was a quarter of the predicted peak on the shape a
     /// transcode benchmark actually runs (blur + invert), and the count is what the estimator charges — so the fix is
-    /// one number in <c>SequentialBands.Windows</c>, not a special case here.
+    /// one number in <c>RowChainGroup</c>, not a special case here.
     /// </summary>
     [Fact]
     public void ATwoStepChainRentsOneIntermediateNotTwo()
@@ -94,7 +93,6 @@ public class PipelineChainTests
         using (var pump = new PlanRowSource(plan, new Rows(image[0].Pixels.View), new ExecuteOptions(), pool))
             Pipeline.Copy(pump, sink, default);
 
-        SequentialBands.Windows(plan.Steps).ShouldBe(3);
         pool.Rented.ShouldBe(3, "cache, output, one intermediate");
         pool.Returned.ShouldBe(3);
 

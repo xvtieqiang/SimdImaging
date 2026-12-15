@@ -141,6 +141,82 @@ public class RichardsonLucyTests
         }
     }
 
+    [Theory]
+    [InlineData(WorkingFormat.Rgba8)]
+    [InlineData(WorkingFormat.Rgba16)]
+    [InlineData(WorkingFormat.Rgba32F)]
+    public void ChannelAtATime_MatchesTheSimultaneousChannelReference(WorkingFormat format)
+    {
+        using var image = Noise(19, 13, format);
+        var random = new Random(2302);
+        if (format == WorkingFormat.Rgba32F)
+        {
+            var samples = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(image.WritablePixels);
+            for (var i = 0; i < samples.Length; i++) samples[i] = (float)(random.NextDouble() * 4 - 1);
+        }
+        else
+        {
+            random.NextBytes(image.WritablePixels);
+        }
+
+        const float sigma = 1.2f;
+        const int iterations = 3;
+        using var reference = SimultaneousChannels(image[0].Pixels.View, sigma, iterations);
+        using var actual = RichardsonLucyOps.RichardsonLucy(image[0].Pixels.View, sigma, iterations);
+        actual.View.Span.SequenceEqual(reference.View.Span).ShouldBeTrue();
+    }
+
+    // The pre-existing evaluation order: initialise all three channels, then advance every channel through
+    // each iteration, and encode all channels together. It detects drift in channel extraction or writeback.
+    private static WorkingBuffer SimultaneousChannels(PixelView source, float sigma, int iterations)
+    {
+        var width = source.Width;
+        var height = source.Height;
+        var pixels = width * height;
+        var input = new[] { new float[pixels], new float[pixels], new float[pixels] };
+        var estimate = new[] { new float[pixels], new float[pixels], new float[pixels] };
+        var predicted = new[] { new float[pixels], new float[pixels], new float[pixels] };
+        var correction = new[] { new float[pixels], new float[pixels], new float[pixels] };
+        var row = new float[width * 4];
+        var radius = Math.Max(1, (int)MathF.Ceiling(3f * sigma));
+        var kernel = new float[2 * radius + 1];
+        var sum = 0.0;
+        for (var k = -radius; k <= radius; k++) sum += Math.Exp(-(k * (double)k) / (2.0 * sigma * sigma));
+        for (var k = -radius; k <= radius; k++)
+            kernel[k + radius] = (float)(Math.Exp(-(k * (double)k) / (2.0 * sigma * sigma)) / sum);
+
+        for (var y = 0; y < height; y++)
+        {
+            Pixels.ReadRowRaw(source.Row(y), width, source.Format, row);
+            for (var x = 0; x < width; x++)
+                for (var c = 0; c < 3; c++)
+                    input[c][y * width + x] = estimate[c][y * width + x] = Math.Max(0f, row[x * 4 + c]);
+        }
+        for (var iteration = 0; iteration < iterations; iteration++)
+        {
+            for (var c = 0; c < 3; c++)
+            {
+                PlanarConvolve.Separable(estimate[c], predicted[c], width, height, kernel);
+                for (var i = 0; i < pixels; i++)
+                    predicted[c][i] = (input[c][i] + 1e-6f) / (predicted[c][i] + 1e-6f);
+            }
+            for (var c = 0; c < 3; c++)
+            {
+                PlanarConvolve.Separable(predicted[c], correction[c], width, height, kernel);
+                for (var i = 0; i < pixels; i++) estimate[c][i] *= correction[c][i];
+            }
+        }
+        var result = WorkingBuffer.Rent(width, height, source.Format);
+        for (var y = 0; y < height; y++)
+        {
+            Pixels.ReadRowRaw(source.Row(y), width, source.Format, row);
+            for (var x = 0; x < width; x++)
+                for (var c = 0; c < 3; c++) row[x * 4 + c] = estimate[c][y * width + x];
+            Pixels.WriteRowRaw(row, width, source.Format, result.View.Row(y));
+        }
+        return result;
+    }
+
     [Fact]
     public void PatternIsStableAcrossWorkerCounts()
     {

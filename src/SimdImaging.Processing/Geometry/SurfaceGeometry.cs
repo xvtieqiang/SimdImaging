@@ -1,6 +1,7 @@
-using System.Buffers;
+using System.Buffers.Binary;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Compilation;
+using SimdImaging.Processing.Internal;
 
 namespace SimdImaging.Processing.Geometry;
 
@@ -184,9 +185,6 @@ internal static class SurfaceGeometry
             ResizePlane(source.Bytes, from[i], destination, plan.Descriptor.Planes[i], resampler);
     }
 
-    /// <summary>Row-band float scratch, the same 4 MiB the working resize settled on.</summary>
-    private const long ScratchBudgetBytes = 4L << 20;
-
     private static void ResizePlane(ReadOnlySpan<byte> source, PlaneDescriptor from, Span<byte> destination,
         PlaneDescriptor to, Resampler resampler)
     {
@@ -194,7 +192,7 @@ internal static class SurfaceGeometry
         var weightsY = WeightTable.Build(from.Height, to.Height, resampler);
         var sampleBytes = from.Format.BytesPerComponent;
 
-        if (TryUnitTap(weightsX, out var tapX) && TryUnitTap(weightsY, out var tapY))
+        if (weightsX.TryUnitTap(out var tapX) && weightsY.TryUnitTap(out var tapY))
         {
             for (var y = 0; y < to.Height; y++)
             {
@@ -217,33 +215,23 @@ internal static class SurfaceGeometry
         var startsY = weightsY.Starts;
         var weightsFlatX = weightsX.Weights;
         var weightsFlatY = weightsY.Weights;
-        var bytesPerRow = to.Width * sizeof(float);
-        var maxRows = Math.Max(1, (int)(ScratchBudgetBytes / Math.Max(1, bytesPerRow)));
-        var bandRows = Math.Max(1, maxRows - (tapsY - 1));
-        var scratch = ArrayPool<float>.Shared.Rent(Math.Max(1, maxRows * to.Width));
+        // Source tap windows move forward. Keep exactly their support in a ring, independently of the
+        // scale: treating output rows as source rows made a 2x downscale overrun its band scratch.
+        var ringRows = Math.Min(from.Height, tapsY);
+        var scratch = FloatScratch.Rent(checked(ringRows * to.Width));
+        var filledThrough = -1;
         try
         {
-            for (var firstRow = 0; firstRow < to.Height; firstRow += bandRows)
+            for (var y = 0; y < to.Height; y++)
             {
-                var lastRow = Math.Min(to.Height, firstRow + bandRows);
+                var sourceFirst = Math.Clamp(startsY[y], 0, from.Height - 1);
+                var sourceLast = Math.Clamp(startsY[y] + tapsY - 1, 0, from.Height - 1);
 
-                // The source rows this band reads: the union of every destination row's taps.
-                var sourceFirst = int.MaxValue;
-                var sourceLast = int.MinValue;
-                for (var y = firstRow; y < lastRow; y++)
+                // Horizontal pass, one source row at a time, into the tap ring.
+                for (var sy = Math.Max(filledThrough + 1, sourceFirst); sy <= sourceLast; sy++)
                 {
-                    sourceFirst = Math.Min(sourceFirst, startsY[y]);
-                    sourceLast = Math.Max(sourceLast, startsY[y] + tapsY - 1);
-                }
-
-                sourceFirst = Math.Clamp(sourceFirst, 0, from.Height - 1);
-                sourceLast = Math.Clamp(sourceLast, 0, from.Height - 1);
-
-                // Horizontal pass, one source row at a time, into the band's scratch.
-                for (var y = sourceFirst; y <= sourceLast; y++)
-                {
-                    var row = from.Offset + (long)y * from.RowStride;
-                    var target = scratch.AsSpan((y - sourceFirst) * to.Width, to.Width);
+                    var row = from.Offset + (long)sy * from.RowStride;
+                    var target = scratch.AsSpan((sy % ringRows) * to.Width, to.Width);
                     for (var x = 0; x < to.Width; x++)
                     {
                         float sum = 0f;
@@ -252,80 +240,86 @@ internal static class SurfaceGeometry
                         {
                             var sx = Math.Clamp(startsX[x] + k, 0, from.Width - 1);
                             sum += weightsFlatX[offset + k]
-                                   * ReadSample(source, row + (long)sx * from.PixelStride, sampleBytes);
+                                   * ReadSample(source, row + (long)sx * from.PixelStride, from.Format);
                         }
 
                         target[x] = sum;
                     }
+                    filledThrough = sy;
                 }
 
                 // Vertical pass, then one rounding step per output sample.
-                var maximum = from.Format.ContainerBits == 8 ? 255 : 65535;
-                for (var y = firstRow; y < lastRow; y++)
+                var maximum = from.Format.ValidBits == 16 ? 65535 : (1 << from.Format.ValidBits) - 1;
+                var targetRow = to.Offset + (long)y * to.RowStride;
+                var weightOffset = y * tapsY;
+                for (var x = 0; x < to.Width; x++)
                 {
-                    var targetRow = to.Offset + (long)y * to.RowStride;
-                    var offset = y * tapsY;
-                    for (var x = 0; x < to.Width; x++)
+                    float sum = 0f;
+                    for (var k = 0; k < tapsY; k++)
                     {
-                        float sum = 0f;
-                        for (var k = 0; k < tapsY; k++)
-                        {
-                            var sy = Math.Clamp(startsY[y] + k, 0, from.Height - 1) - sourceFirst;
-                            sum += weightsFlatY[offset + k] * scratch[(sy * to.Width) + x];
-                        }
-
-                        WriteSample(destination, targetRow + (long)x * to.PixelStride, sampleBytes, sum, maximum);
+                        var sy = Math.Clamp(startsY[y] + k, 0, from.Height - 1);
+                        sum += weightsFlatY[weightOffset + k] * scratch[((sy % ringRows) * to.Width) + x];
                     }
+
+                    WriteSample(destination, targetRow + (long)x * to.PixelStride, to.Format, sum, maximum);
                 }
             }
         }
         finally
         {
-            ArrayPool<float>.Shared.Return(scratch);
+            FloatScratch.Return(scratch);
         }
     }
 
-    /// <summary>The tap that carries the whole weight, when the table is a point sample rather than a filter.</summary>
-    private static bool TryUnitTap(WeightTable table, out int tap)
+    /// <summary>Maximum active ring across the planes, which are processed sequentially.</summary>
+    internal static long ScratchBytes(ImageDescriptor source, SurfaceStep step)
     {
-        tap = 0;
-        var found = -1;
-        for (var i = 0; i < table.Starts.Length; i++)
+        if (step.Kind != SurfaceStepKind.Resize)
+            return 0;
+        var plan = SurfaceCapability.Plan(source, step);
+        long peak = 0;
+        for (var i = 0; i < source.Planes.Count; i++)
         {
-            var offset = i * table.Taps;
-            for (var k = 0; k < table.Taps; k++)
-            {
-                var weight = table.Weights[offset + k];
-                if (weight == 1f)
-                {
-                    if (found >= 0)
-                        return false;
-                    found = k;
-                    continue;
-                }
-
-                if (weight != 0f)
-                    return false;
-            }
+            var from = source.Planes[i];
+            var to = plan.Descriptor.Planes[i];
+            var wx = WeightTable.Build(from.Width, to.Width, step.Resampler);
+            var wy = WeightTable.Build(from.Height, to.Height, step.Resampler);
+            if (!wx.TryUnitTap(out _) || !wy.TryUnitTap(out _))
+                peak = Math.Max(peak, checked((long)Math.Min(from.Height, wy.Taps) * to.Width * sizeof(float)));
         }
-
-        tap = Math.Max(0, found);
-        return found >= 0;
+        return peak;
     }
 
-    private static float ReadSample(ReadOnlySpan<byte> bytes, long offset, int sampleBytes) =>
-        sampleBytes == 1 ? bytes[(int)offset] : BitConverter.ToUInt16(bytes.Slice((int)offset, 2));
+    private static float ReadSample(ReadOnlySpan<byte> bytes, long offset, PixelFormatDescriptor format)
+    {
+        var sampleBytes = format.BytesPerComponent;
+        var raw = sampleBytes == 1
+            ? bytes[(int)offset]
+            : format.Endianness == SampleEndianness.BigEndian
+                ? BinaryPrimitives.ReadUInt16BigEndian(bytes.Slice((int)offset, 2))
+                : BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice((int)offset, 2));
+        return format.Alignment == BitAlignment.MostSignificant
+            ? raw >> (format.ContainerBits - format.ValidBits)
+            : raw & ((1 << format.ValidBits) - 1);
+    }
 
-    private static void WriteSample(Span<byte> bytes, long offset, int sampleBytes, float value, int maximum)
+    private static void WriteSample(Span<byte> bytes, long offset, PixelFormatDescriptor format, float value, int maximum)
     {
         var rounded = Math.Clamp((int)(value + 0.5f), 0, maximum);
+        if (format.Alignment == BitAlignment.MostSignificant)
+            rounded <<= format.ContainerBits - format.ValidBits;
+        var sampleBytes = format.BytesPerComponent;
         if (sampleBytes == 1)
         {
             bytes[(int)offset] = (byte)rounded;
         }
+        else if (format.Endianness == SampleEndianness.BigEndian)
+        {
+            BinaryPrimitives.WriteUInt16BigEndian(bytes.Slice((int)offset, 2), (ushort)rounded);
+        }
         else
         {
-            BitConverter.TryWriteBytes(bytes.Slice((int)offset, 2), (ushort)rounded);
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes.Slice((int)offset, 2), (ushort)rounded);
         }
     }
 

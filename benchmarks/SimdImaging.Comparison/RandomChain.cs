@@ -28,8 +28,8 @@ internal static class RandomChain
 
     internal readonly record struct Op(string Name, Func<ImageOp> Ours, OracleStep Theirs);
 
-    /// <summary>A matched pool: every entry means the same thing on both sides and stays same-size, so a
-    /// random chain is the same work on both sides and only the engine differs.</summary>
+    /// <summary>A historical same-size pool. Semantic and numerical differences are reported below; the
+    /// matching operator names do not imply identical work or output on both sides.</summary>
     internal static readonly Op[] Pool =
     [
         new("inv", () => PlanOps.Invert(), ctx => ctx.Invert()),
@@ -149,7 +149,7 @@ internal static class RandomChain
     /// <param name="Label">The chain itself, e.g. <c>inv→sat→gb1</c>. This is the identity used to pair two runs.</param>
     /// <param name="OursMs">Our steady-state time for one call.</param>
     /// <param name="TheirsMs">The oracle's.</param>
-    /// <param name="OursAllocBytes">Our net allocation per call, batch-median, process-wide.</param>
+    /// <param name="OursAllocBytes">Our newly allocated managed bytes per call, batch-median, process-wide.</param>
     /// <param name="TheirsAllocBytes">The oracle's.</param>
     /// <param name="LiveBytes">Our managed heap growth after three runs and a collection.</param>
     internal readonly record struct ChainRecord(
@@ -160,7 +160,7 @@ internal static class RandomChain
     {
         report.Heading(2, $"N 组 · 随机算子链：短 / 中 / 长（{width}×{height}）");
         report.Line($"> 每档 {CasesPerBand} 条链，从同一算子池（10 个，4 个是滤波）按各档种子随机抽取，允许重复；两侧都只产出一张新图。");
-        report.Line("> 时间比 = 对手 ÷ 我方，>1 我方快；分配比 = 对手 ÷ 我方，>1 我方更省。");
+        report.Line("> 时间比 = 对手 ÷ 我方，>1 我方快；分配比 = 对手 ÷ 我方，>1 我方新增托管分配更少。");
         report.Line($"> 采样：{Sampling.Describe()}"
                   + (Sampling.IsFast ? "（缩减档：结论量级可信，小数点后第二位不作承诺）" : "（完整档）。")
                   + "可用环境变量 `SIMDIMAGING_TIME_ROUNDS` / `SIMDIMAGING_SAMPLE_MS` / "
@@ -170,7 +170,7 @@ internal static class RandomChain
         report.Line("> 一致性是**报告**而非门槛：滤波算子在两侧的边缘语义本就不同，长链会放大单步差异。");
         report.Line("> 但放大有已知来源：单算子对拍里 `inv` 逐字节一致、`con`/`sep`/`gry` ≤1 LSB、`sat` 约 34 dB、"
                   + "`bri` 语义不同（≈4 dB：我方是归一化加法，对手是比例语义）。**含 `bri` 的链 PSNR 低是语义差而非融合错误**，"
-                  + "时间与分配不受影响；PSNR 一列只用于提示「这条链的结果不能拿去做像素级比对」。");
+                  + "时间与分配仍是两侧各自语义的实测，不能视为同一输出质量的比较。");
         report.Line();
 
         var data = Fixture.Make(width, height);
@@ -313,15 +313,14 @@ internal static class RandomChain
 
         report.Heading(3, "档位汇总");
         report.Table(
-            ["档位", "条数", "时间几何平均", "分配几何平均", "时间领先", "分配更省", "最差 PSNR", "常驻+中位", "含滤波"],
+            ["档位", "条数", "时间几何平均", "分配几何平均", "时间领先", "托管分配更少", "最差 PSNR", "常驻+中位", "含滤波"],
             summary);
-        report.Line("> 读法：时间几何平均不随步数塌陷 ＝ 融合把每一步的固定开销摊掉了；分配几何平均接近 1 且我方分配不随步数增长 ＝ 长链没有物化中间图。");
-        report.Line("> 分配数值是**每次调用的进程级净分配**：不含 `shp` 的链稳定在 100–220 KiB，说明融合没有物化中间图；"
-                  + "含 `shp` 的链却按每个锐化步多租 ≈1 MiB（最多约 3 MiB），是分配比落到 0.03–0.09 的唯一原因——"
-                  + "那是 `shp` 的 per-worker 浮点 workspace，不是像素缓冲。");
-        report.Line("> **长链时间落后是已知缺口，不是本次新发现**：`docs/known-gaps.md`「随机链对标」记录 48 条随机链在 "
-                  + "1080p/4K/640×360 三个尺寸一致落后（0.91×/0.93×/0.90×），长度 10–16 段 0/19 领先。"
-                  + "本模式把同一个池按 2–4 / 5–9 / 10–20 分档复现了它：分档后可以看到落后只在长档出现，短链基本持平。");
+        report.Line("> **分配不等于内存占用**：这里只测每次调用新增的托管分配（进程级 `GC.GetTotalAllocatedBytes`），"
+                  + "不包含复用池已经持有的容量与非托管分配，也不是峰值工作集。分配更少不能单独证明更省空间或没有物化中间图。");
+        report.Line("> `常驻+` 只表示我方三次调用后强制 GC 的托管堆增量；它没有覆盖全部进程内存，"
+                  + "也没有对手的同口径读数。比较空间需另测两侧峰值，并区分冷启动、稳态与释放后的保留量。");
+        report.Line("> 时间与分配的胜负以本次逐链数据为准；历史胜负、固定 KiB 范围和单个算子的旧分配归因"
+                  + "不能作为当前运行的结论。整体比值还需结合算子语义和 PSNR 阅读。");
         report.Line();
     }
 

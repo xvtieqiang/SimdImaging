@@ -1,5 +1,6 @@
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Internal;
+using SimdImaging.Processing.Compilation;
 
 namespace SimdImaging.Processing;
 
@@ -23,7 +24,7 @@ internal static class TileExecutor
     /// </summary>
     /// <exception cref="InvalidOperationException">The plan contains a step a rectangle cannot run.</exception>
     internal static void Execute(ProcessingPlan plan, IRegionSource source, IRegionSink sink, int tileWidth,
-        int tileHeight, ExecuteOptions? options = null, IPixelPool? pool = null)
+        int tileHeight, ExecuteOptions? options = null, IPixelPool? pool = null, PhysicalRows? bound = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(source);
@@ -52,19 +53,13 @@ internal static class TileExecutor
             throw new InvalidOperationException(
                 $"A tile plan cannot run '{refusingStep}': {refusal}. Refuse it at compile time instead.");
 
-        // MaxWorkingBytes is a per-call ceiling, not a separate allowance for each nested executor.
-        // The tile remains alive while RegionExecutor rents its windows, so pass only the remainder down.
-        var regionOptions = options;
-        if (options.MaxWorkingBytes > 0 && plan.Steps.Count > 0)
-        {
-            var remaining = options.MaxWorkingBytes - tileBytes;
-            if (remaining <= 0)
-                throw new InvalidOperationException(
-                    $"A {tileWidth}x{tileHeight} tile leaves no working-set budget for region windows.");
-            regionOptions = options with { MaxWorkingBytes = remaining };
-        }
-
-        using var targetLease = TargetBuffer.Reserve(options, tileWidth, tileHeight, source.Format, "tile destination");
+        if (bound is null || bound.Target.Width != tileWidth || bound.Target.Height != tileHeight)
+            bound = PhysicalRows.Bind(plan, source.Width, source.Height, source.Format, options,
+                new ImageRect(0, 0, tileWidth, tileHeight), tile: true);
+        var peak = checked(tileBytes + bound.Bytes);
+        WorkingSetBudget.Ensure(peak, bound.Undeclared, bound.Steps.Count, options, "Tile");
+        using var lease = options.Workspace?.Reserve(peak, "tile and row chain");
+        var regionOptions = options with { Workspace = null, MaxWorkingBytes = bound.Bytes };
 
         for (var y = 0; y < sink.Height; y += tileHeight)
         {
@@ -72,8 +67,9 @@ internal static class TileExecutor
             {
                 var region = new ImageRect(x, y, Math.Min(tileWidth, sink.Width - x),
                     Math.Min(tileHeight, sink.Height - y));
+                var rows = bound.ForTile(region, source.Width, source.Height);
                 using var tile = WorkingBuffer.Rent(region.Width, region.Height, source.Format, pool);
-                var result = RegionExecutor.Execute(plan, source, region, tile.View, regionOptions, pool);
+                var result = RegionExecutor.Execute(plan, source, region, tile.View, regionOptions, pool, rows);
                 if (result.Refusal != RegionRefusal.None)
                     throw new InvalidOperationException(
                         $"The tile at ({region.X},{region.Y}) was refused: {result.Refusal} at '{result.RefusingStep}'.");

@@ -1,6 +1,7 @@
 using SimdImaging.Abstractions;
 using SimdImaging.Processing;
 using SimdImaging.Processing.Internal;
+using SimdImaging.Processing.Compilation;
 
 namespace SimdImaging.Tests;
 
@@ -161,13 +162,10 @@ public class RowBandTests
         var plan = new ProcessingPlan()
             .Add(PlanOps.Invert()).Add(PlanOps.Contrast(1.1f)).Add(PlanOps.Grayscale());
 
-        var bandRows = SequentialBands.For(plan, width, height, WorkingFormat.Rgba8, 16, withinOneFrame: true);
-        var windows = SequentialBands.Windows(plan.Steps);
-
-        windows.ShouldBe(4);
-        (windows * bandRows).ShouldBeLessThanOrEqualTo(height,
-            $"{width}x{height}: {windows} buffers of {bandRows} rows hold more than a frame");
-        bandRows.ShouldBeGreaterThanOrEqualTo(8);
+        var rows = PhysicalRows.Bind(plan, width, height, WorkingFormat.Rgba8,
+            new ExecuteOptions { MaxDegreeOfParallelism = 16 });
+        (rows.WindowBytes + rows.OutputBytes).ShouldBeLessThanOrEqualTo((long)width * height * 4);
+        rows.Layout.BlockRows.ShouldBeGreaterThanOrEqualTo(4);
     }
 
     [Fact]
@@ -176,9 +174,12 @@ public class RowBandTests
         var plan = new ProcessingPlan()
             .Add(PlanOps.Invert()).Add(PlanOps.Contrast(1.1f)).Add(PlanOps.Grayscale());
 
-        // 16 workers × 32 rows = 512, which four buffers turn into 2048 rows on a 1080-row image.
-        SequentialBands.For(plan, 1920, 1080, WorkingFormat.Rgba8, 16).ShouldBe(512);
-        SequentialBands.For(plan, 1920, 1080, WorkingFormat.Rgba8, 16, withinOneFrame: true).ShouldBe(270);
+        // The capped 256-row point block amortises setup while four full-width blocks still fit the frame.
+        var normal = PhysicalRows.Bind(plan, 1920, 1080, WorkingFormat.Rgba8,
+            new ExecuteOptions { MaxDegreeOfParallelism = 16 }).Layout.BlockRows;
+        normal.ShouldBe(256);
+        (4L * normal * 1920 * WorkingFormat.Rgba8.BytesPerPixel())
+            .ShouldBeLessThanOrEqualTo((long)1920 * 1080 * WorkingFormat.Rgba8.BytesPerPixel());
     }
 
     /// <summary>
@@ -203,8 +204,9 @@ public class RowBandTests
 
             // 0 means "the machine default" — it must resolve to the same degree the caller can pin explicitly,
             // which is what the executor does when it only sees `MaxDegreeOfParallelism = 0`.
-            var automatic = SequentialBands.For(plan, 1920, 1080, WorkingFormat.Rgba8, degree: 0);
-            var pinned = SequentialBands.For(plan, 1920, 1080, WorkingFormat.Rgba8, degreeOverride);
+            var automatic = PhysicalRows.Bind(plan, 1920, 1080, WorkingFormat.Rgba8, new ExecuteOptions()).Layout;
+            var pinned = PhysicalRows.Bind(plan, 1920, 1080, WorkingFormat.Rgba8,
+                new ExecuteOptions { MaxDegreeOfParallelism = degreeOverride }).Layout;
 
             automatic.ShouldBe(pinned,
                 $"degree 0 must resolve to {RowParallel.ResolveDegree(0)}, the degree the band is sized for");

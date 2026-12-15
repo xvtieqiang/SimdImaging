@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using SimdImaging.Abstractions;
-using SimdImaging.Processing.Fusion;
 
 namespace SimdImaging.Processing.Compilation;
 
@@ -138,7 +137,12 @@ internal static class ExecutionPlanner
                 "The source cannot read random regions, which a tile walk requires.");
         }
 
-        var options = CompileOptionsFor(request, backend);
+        var extra = request.AdditionalBytesFor?.Invoke(backend) ?? 0;
+        var options = CompileOptionsFor(request, backend) with
+        {
+            // Price materialisation against the available engine share before external admission.
+            ScheduleLimit = request.Execute.MaxWorkingBytes > 0 ? Math.Max(1, request.Execute.MaxWorkingBytes - extra) : 0,
+        };
         try
         {
             compiled = PipelineCompiler.Compile(request.Recipe, options);
@@ -163,7 +167,6 @@ internal static class ExecutionPlanner
         }
 
         var workspaceBytes = compiled.Workspace.BoundedBytes;
-        var extra = request.AdditionalBytesFor?.Invoke(backend) ?? 0;
         var bytes = checked(workspaceBytes + extra);
         var lowerBound = compiled.Workspace.IsLowerBound;
         var max = request.Execute.MaxWorkingBytes;
@@ -211,10 +214,6 @@ internal static class ExecutionPlanner
             TileHeight = request.TileHeight,
             ObserveSteps = request.ObserveSteps,
             MaxRegionReadAmplification = request.MaxRegionReadAmplification,
-            // The candidate knows what it will run: a streamed plan links stages at its boundaries, everything else
-            // materialises a frame. Compiling each candidate with its own price is why the planner does not need one
-            // segmentation that is wrong for half of its options.
-            Boundary = backend == ExecutionBackend.Stream ? FusionBoundary.RowPump : FusionBoundary.Frame,
             Execute = execute,
         };
     }

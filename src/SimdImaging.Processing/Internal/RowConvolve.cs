@@ -1,10 +1,12 @@
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 
 namespace SimdImaging.Processing;
 
 /// <summary>
-/// The one-dimensional stencil every separable pass in this library runs: a row of planar floats convolved
+/// The one-dimensional stencil every separable pass in this library runs: a row of planar or packed floats convolved
 /// with a fixed symmetric kernel, horizontally or vertically. Gaussian blur, box blur, Richardson–Lucy and
 /// seam carving all reach it, which is why it lives here rather than inside any of them — the four operators
 /// share a kernel, so they must share its shape or the fastest of them silently becomes the only fast one.
@@ -64,7 +66,7 @@ internal static class RowConvolve
     /// </summary>
     /// <param name="source">Plane holding the input row.</param>
     /// <param name="sourceRow">Index of the input row's first sample.</param>
-    /// <param name="width">Samples per row.</param>
+    /// <param name="width">Pixels per row; each pixel has the specified number of channels.</param>
     /// <param name="destination">
     /// Plane receiving the output row. May be the same array as <paramref name="source"/> as long as the two
     /// row ranges do not overlap; every read for a block happens before that block's store.
@@ -72,21 +74,42 @@ internal static class RowConvolve
     /// <param name="destinationRow">Index of the output row's first sample.</param>
     /// <param name="kernel">Odd-length symmetric taps, ascending.</param>
     /// <param name="radius">Half the kernel length.</param>
+    /// <param name="channels">Samples per pixel: one for planar data, four for packed RGBA.</param>
+    /// <param name="firstPixel">First output column, relative to the supplied input row.</param>
+    /// <param name="pixelCount">Number of output pixels packed at destinationRow. Omit for a full row.</param>
     internal static void Horizontal(float[] source, int sourceRow, int width, float[] destination,
-        int destinationRow, float[] kernel, int radius)
+        int destinationRow, float[] kernel, int radius, int channels = 1, int firstPixel = 0, int? pixelCount = null)
     {
-        ValidateHorizontal(source, sourceRow, width, destination, destinationRow, kernel, radius);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(channels);
+        var count = pixelCount ?? width;
+        ArgumentOutOfRangeException.ThrowIfNegative(firstPixel);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(count);
+        if ((long)firstPixel + count > width) throw new ArgumentOutOfRangeException(nameof(pixelCount));
+        var first = checked(firstPixel * channels);
+        var limit = checked((firstPixel + count) * channels);
+        width = checked(width * channels);
+        var support = checked(radius * channels);
+        ValidateHorizontal(source, sourceRow, width, destination, destinationRow, limit - first, kernel, radius);
+        // Index taps in the original source row. Only the requested output interval occupies the ring.
+        destinationRow -= first;
+        ref var sourceRef = ref MemoryMarshal.GetArrayDataReference(source);
+        ref var destinationRef = ref MemoryMarshal.GetArrayDataReference(destination);
 
         if (Use512)
         {
-            Horizontal512(source, sourceRow, width, destination, destinationRow, kernel, radius);
+            Horizontal512(source, sourceRow, width, destination, destinationRow, kernel, radius, channels, first, limit);
             return;
         }
 
         if (!Use256)
         {
-            for (var x = 0; x < width; x++)
-                destination[destinationRow + x] = Sample(source, sourceRow, width, x, kernel, radius);
+            if (!ForceScalar && Vector128.IsHardwareAccelerated)
+            {
+                Horizontal128(source, sourceRow, width, destination, destinationRow, kernel, radius, channels, first, limit);
+                return;
+            }
+            for (var x = first; x < limit; x++)
+                destination[destinationRow + x] = Sample(source, sourceRow, width, x, kernel, radius, channels);
             return;
         }
 
@@ -94,12 +117,16 @@ internal static class RowConvolve
         // radius >= width (an 11-px image at σ5 gives radius 15), and because FloatScratch may hand back a
         // buffer larger than requested, that overrun either throws or writes into the next plane depending on
         // pool state — the intermittent failure this bound exists to prevent.
-        var x4 = 0;
-        var prefix = Math.Min(radius, width);
+        var x4 = first;
+        var prefix = Math.Min(support, limit);
+        var interiorEnd = Math.Min(width - support, limit);
+        if (channels == 4)
+            for (; x4 < prefix; x4 += 4)
+                PackedEdge(source, sourceRow, width, x4, kernel, radius).StoreUnsafe(ref destination[destinationRow + x4]);
         for (; x4 < prefix; x4++)
-            destination[destinationRow + x4] = Sample(source, sourceRow, width, x4, kernel, radius);
+            destination[destinationRow + x4] = Sample(source, sourceRow, width, x4, kernel, radius, channels);
 
-        for (; x4 + 31 + radius < width; x4 += 32)
+        for (; x4 + 31 < interiorEnd; x4 += 32)
         {
             var a0 = Vector256<float>.Zero;
             var a1 = Vector256<float>.Zero;
@@ -108,28 +135,31 @@ internal static class RowConvolve
             for (var k = -radius; k <= radius; k++)
             {
                 var weight = Vector256.Create(kernel[k + radius]);
-                a0 += Vector256.LoadUnsafe(ref source[sourceRow + x4 + k]) * weight;
-                a1 += Vector256.LoadUnsafe(ref source[sourceRow + x4 + 8 + k]) * weight;
-                a2 += Vector256.LoadUnsafe(ref source[sourceRow + x4 + 16 + k]) * weight;
-                a3 += Vector256.LoadUnsafe(ref source[sourceRow + x4 + 24 + k]) * weight;
+                a0 += Vector256.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + x4 + k * channels)) * weight;
+                a1 += Vector256.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + x4 + 8 + k * channels)) * weight;
+                a2 += Vector256.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + x4 + 16 + k * channels)) * weight;
+                a3 += Vector256.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + x4 + 24 + k * channels)) * weight;
             }
 
-            a0.StoreUnsafe(ref destination[destinationRow + x4]);
-            a1.StoreUnsafe(ref destination[destinationRow + x4 + 8]);
-            a2.StoreUnsafe(ref destination[destinationRow + x4 + 16]);
-            a3.StoreUnsafe(ref destination[destinationRow + x4 + 24]);
+            a0.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4));
+            a1.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4 + 8));
+            a2.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4 + 16));
+            a3.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4 + 24));
         }
 
-        for (; x4 + 7 + radius < width; x4 += 8)
+        for (; x4 + 7 < interiorEnd; x4 += 8)
         {
             var sum = Vector256<float>.Zero;
             for (var k = -radius; k <= radius; k++)
-                sum += Vector256.LoadUnsafe(ref source[sourceRow + x4 + k]) * Vector256.Create(kernel[k + radius]);
-            sum.StoreUnsafe(ref destination[destinationRow + x4]);
+                sum += Vector256.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + x4 + k * channels)) * Vector256.Create(kernel[k + radius]);
+            sum.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4));
         }
 
-        for (; x4 < width; x4++)
-            destination[destinationRow + x4] = Sample(source, sourceRow, width, x4, kernel, radius);
+        if (channels == 4)
+            for (; x4 < limit; x4 += 4)
+                PackedEdge(source, sourceRow, width, x4, kernel, radius).StoreUnsafe(ref destination[destinationRow + x4]);
+        for (; x4 < limit; x4++)
+            destination[destinationRow + x4] = Sample(source, sourceRow, width, x4, kernel, radius, channels);
     }
 
     /// <summary>
@@ -137,14 +167,18 @@ internal static class RowConvolve
     /// bytes match; the interior rule is the same one.
     /// </summary>
     private static void Horizontal512(float[] source, int sourceRow, int width, float[] destination,
-        int destinationRow, float[] kernel, int radius)
+        int destinationRow, float[] kernel, int radius, int channels, int first, int limit)
     {
-        var x4 = 0;
-        var prefix = Math.Min(radius, width);
+        var support = radius * channels;
+        ref var sourceRef = ref MemoryMarshal.GetArrayDataReference(source);
+        ref var destinationRef = ref MemoryMarshal.GetArrayDataReference(destination);
+        var x4 = first;
+        var prefix = Math.Min(support, limit);
+        var interiorEnd = Math.Min(width - support, limit);
         for (; x4 < prefix; x4++)
-            destination[destinationRow + x4] = Sample(source, sourceRow, width, x4, kernel, radius);
+            destination[destinationRow + x4] = Sample(source, sourceRow, width, x4, kernel, radius, channels);
 
-        for (; x4 + 63 + radius < width; x4 += 64)
+        for (; x4 + 63 < interiorEnd; x4 += 64)
         {
             var a0 = Vector512<float>.Zero;
             var a1 = Vector512<float>.Zero;
@@ -153,28 +187,73 @@ internal static class RowConvolve
             for (var k = -radius; k <= radius; k++)
             {
                 var weight = Vector512.Create(kernel[k + radius]);
-                a0 += Vector512.LoadUnsafe(ref source[sourceRow + x4 + k]) * weight;
-                a1 += Vector512.LoadUnsafe(ref source[sourceRow + x4 + 16 + k]) * weight;
-                a2 += Vector512.LoadUnsafe(ref source[sourceRow + x4 + 32 + k]) * weight;
-                a3 += Vector512.LoadUnsafe(ref source[sourceRow + x4 + 48 + k]) * weight;
+                a0 += Vector512.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + x4 + k * channels)) * weight;
+                a1 += Vector512.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + x4 + 16 + k * channels)) * weight;
+                a2 += Vector512.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + x4 + 32 + k * channels)) * weight;
+                a3 += Vector512.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + x4 + 48 + k * channels)) * weight;
             }
 
-            a0.StoreUnsafe(ref destination[destinationRow + x4]);
-            a1.StoreUnsafe(ref destination[destinationRow + x4 + 16]);
-            a2.StoreUnsafe(ref destination[destinationRow + x4 + 32]);
-            a3.StoreUnsafe(ref destination[destinationRow + x4 + 48]);
+            a0.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4));
+            a1.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4 + 16));
+            a2.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4 + 32));
+            a3.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4 + 48));
         }
 
-        for (; x4 + 15 + radius < width; x4 += 16)
+        for (; x4 + 15 < interiorEnd; x4 += 16)
         {
             var sum = Vector512<float>.Zero;
             for (var k = -radius; k <= radius; k++)
-                sum += Vector512.LoadUnsafe(ref source[sourceRow + x4 + k]) * Vector512.Create(kernel[k + radius]);
-            sum.StoreUnsafe(ref destination[destinationRow + x4]);
+                sum += Vector512.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + x4 + k * channels)) * Vector512.Create(kernel[k + radius]);
+            sum.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4));
         }
 
-        for (; x4 < width; x4++)
-            destination[destinationRow + x4] = Sample(source, sourceRow, width, x4, kernel, radius);
+        for (; x4 < limit; x4++)
+            destination[destinationRow + x4] = Sample(source, sourceRow, width, x4, kernel, radius, channels);
+    }
+
+    private static void Horizontal128(float[] source, int sourceRow, int width, float[] destination,
+        int destinationRow, float[] kernel, int radius, int channels, int first, int limit)
+    {
+        var support = radius * channels;
+        ref var sourceRef = ref MemoryMarshal.GetArrayDataReference(source);
+        ref var destinationRef = ref MemoryMarshal.GetArrayDataReference(destination);
+        var x4 = first;
+        var prefix = Math.Min(support, limit);
+        var interiorEnd = Math.Min(width - support, limit);
+        for (; x4 < prefix; x4++)
+            destination[destinationRow + x4] = Sample(source, sourceRow, width, x4, kernel, radius, channels);
+
+        for (; x4 + 15 < interiorEnd; x4 += 16)
+        {
+            var a0 = Vector128<float>.Zero;
+            var a1 = Vector128<float>.Zero;
+            var a2 = Vector128<float>.Zero;
+            var a3 = Vector128<float>.Zero;
+            for (var k = -radius; k <= radius; k++)
+            {
+                var weight = Vector128.Create(kernel[k + radius]);
+                a0 += Vector128.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + x4 + k * channels)) * weight;
+                a1 += Vector128.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + x4 + 4 + k * channels)) * weight;
+                a2 += Vector128.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + x4 + 8 + k * channels)) * weight;
+                a3 += Vector128.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + x4 + 12 + k * channels)) * weight;
+            }
+
+            a0.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4));
+            a1.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4 + 4));
+            a2.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4 + 8));
+            a3.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4 + 12));
+        }
+
+        for (; x4 + 3 < interiorEnd; x4 += 4)
+        {
+            var sum = Vector128<float>.Zero;
+            for (var k = -radius; k <= radius; k++)
+                sum += Vector128.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + x4 + k * channels)) * Vector128.Create(kernel[k + radius]);
+            sum.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4));
+        }
+
+        for (; x4 < limit; x4++)
+            destination[destinationRow + x4] = Sample(source, sourceRow, width, x4, kernel, radius, channels);
     }
 
     /// <summary>
@@ -183,31 +262,31 @@ internal static class RowConvolve
     /// mismatch between a kernel and its radius is a defect in one place with four symptoms.
     /// <para>
     /// The row bounds matter because the vector paths load <c>source[sourceRow + x + k ..]</c> through
-    /// <c>LoadUnsafe</c>: an index one past the end throws on the <c>ref</c>, but a group that starts inside the
-    /// array and runs off its end does not. A scratch buffer larger than requested (which <c>FloatScratch</c>
-    /// hands back) hides the over-read by making it land in the next plane instead.
+    /// <c>LoadUnsafe</c>. Validate the complete row once before forming unchecked vector references; the
+    /// interior loops also reserve the full spatial support for every lane. A scratch buffer larger than
+    /// requested can otherwise hide an over-read by making it land in the next plane.
     /// </para>
     /// </summary>
     private static void ValidateHorizontal(float[] source, int sourceRow, int width, float[] destination,
-        int destinationRow, float[] kernel, int radius)
+        int destinationRow, int written, float[] kernel, int radius)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
         ArgumentOutOfRangeException.ThrowIfNegative(radius);
         if (kernel.Length != 2 * radius + 1)
             throw new ArgumentException(
                 $"A radius of {radius} needs {2 * radius + 1} taps, not {kernel.Length}.", nameof(kernel));
-        if (sourceRow < 0 || sourceRow + width > source.Length)
+        if (sourceRow < 0 || (long)sourceRow + width > source.Length)
             throw new ArgumentOutOfRangeException(nameof(sourceRow),
                 $"Row {sourceRow} of width {width} does not fit a plane of {source.Length} samples.");
-        if (destinationRow < 0 || destinationRow + width > destination.Length)
+        if (destinationRow < 0 || (long)destinationRow + written > destination.Length)
             throw new ArgumentOutOfRangeException(nameof(destinationRow),
-                $"Row {destinationRow} of width {width} does not fit a plane of {destination.Length} samples.");
+                $"Row {destinationRow} of width {written} does not fit a plane of {destination.Length} samples.");
 
         // Documented precondition, not a runtime rule: an overlapping pair still produces a deterministic
         // result, just not the one the caller meant. A block reads before it stores, but the next block reads
         // the previous block's output once the radius exceeds the block width.
         Debug.Assert(!ReferenceEquals(source, destination)
-                     || sourceRow + width <= destinationRow || destinationRow + width <= sourceRow,
+                     || sourceRow + width <= destinationRow || destinationRow + written <= sourceRow,
             "RowConvolve.Horizontal: overlapping source and destination rows make a later block read its own output.");
     }
 
@@ -246,6 +325,8 @@ internal static class RowConvolve
         int destinationRow, float[] kernel)
     {
         ValidateVertical(source, sourceRow, width, destination, destinationRow, kernel);
+        ref var sourceRef = ref MemoryMarshal.GetArrayDataReference(source);
+        ref var destinationRef = ref MemoryMarshal.GetArrayDataReference(destination);
         var taps = kernel.Length;
 
         if (Use512)
@@ -261,24 +342,24 @@ internal static class RowConvolve
                 {
                     var weight = Vector512.Create(kernel[k]);
                     var row = sourceRow + k * width + x16;
-                    a0 += Vector512.LoadUnsafe(ref source[row]) * weight;
-                    a1 += Vector512.LoadUnsafe(ref source[row + 16]) * weight;
-                    a2 += Vector512.LoadUnsafe(ref source[row + 32]) * weight;
-                    a3 += Vector512.LoadUnsafe(ref source[row + 48]) * weight;
+                    a0 += Vector512.LoadUnsafe(ref Unsafe.Add(ref sourceRef, row)) * weight;
+                    a1 += Vector512.LoadUnsafe(ref Unsafe.Add(ref sourceRef, row + 16)) * weight;
+                    a2 += Vector512.LoadUnsafe(ref Unsafe.Add(ref sourceRef, row + 32)) * weight;
+                    a3 += Vector512.LoadUnsafe(ref Unsafe.Add(ref sourceRef, row + 48)) * weight;
                 }
 
-                a0.StoreUnsafe(ref destination[destinationRow + x16]);
-                a1.StoreUnsafe(ref destination[destinationRow + x16 + 16]);
-                a2.StoreUnsafe(ref destination[destinationRow + x16 + 32]);
-                a3.StoreUnsafe(ref destination[destinationRow + x16 + 48]);
+                a0.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x16));
+                a1.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x16 + 16));
+                a2.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x16 + 32));
+                a3.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x16 + 48));
             }
 
             for (; x16 + 15 < width; x16 += 16)
             {
                 var sum = Vector512<float>.Zero;
                 for (var k = 0; k < taps; k++)
-                    sum += Vector512.LoadUnsafe(ref source[sourceRow + k * width + x16]) * Vector512.Create(kernel[k]);
-                sum.StoreUnsafe(ref destination[destinationRow + x16]);
+                    sum += Vector512.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + k * width + x16)) * Vector512.Create(kernel[k]);
+                sum.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x16));
             }
 
             for (; x16 < width; x16++)
@@ -316,24 +397,24 @@ internal static class RowConvolve
             {
                 var weight = Vector256.Create(kernel[k]);
                 var row = sourceRow + k * width + x8;
-                a0 += Vector256.LoadUnsafe(ref source[row]) * weight;
-                a1 += Vector256.LoadUnsafe(ref source[row + 8]) * weight;
-                a2 += Vector256.LoadUnsafe(ref source[row + 16]) * weight;
-                a3 += Vector256.LoadUnsafe(ref source[row + 24]) * weight;
+                a0 += Vector256.LoadUnsafe(ref Unsafe.Add(ref sourceRef, row)) * weight;
+                a1 += Vector256.LoadUnsafe(ref Unsafe.Add(ref sourceRef, row + 8)) * weight;
+                a2 += Vector256.LoadUnsafe(ref Unsafe.Add(ref sourceRef, row + 16)) * weight;
+                a3 += Vector256.LoadUnsafe(ref Unsafe.Add(ref sourceRef, row + 24)) * weight;
             }
 
-            a0.StoreUnsafe(ref destination[destinationRow + x8]);
-            a1.StoreUnsafe(ref destination[destinationRow + x8 + 8]);
-            a2.StoreUnsafe(ref destination[destinationRow + x8 + 16]);
-            a3.StoreUnsafe(ref destination[destinationRow + x8 + 24]);
+            a0.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x8));
+            a1.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x8 + 8));
+            a2.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x8 + 16));
+            a3.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x8 + 24));
         }
 
         for (; x8 + 7 < width; x8 += 8)
         {
             var sum = Vector256<float>.Zero;
             for (var k = 0; k < taps; k++)
-                sum += Vector256.LoadUnsafe(ref source[sourceRow + k * width + x8]) * Vector256.Create(kernel[k]);
-            sum.StoreUnsafe(ref destination[destinationRow + x8]);
+                sum += Vector256.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sourceRow + k * width + x8)) * Vector256.Create(kernel[k]);
+            sum.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x8));
         }
 
         for (; x8 < width; x8++)
@@ -345,12 +426,28 @@ internal static class RowConvolve
         }
     }
 
+    // Clamp one pixel index for all four lanes. Column owners encounter these edges much
+    // more often than a whole row, including strips narrower than the kernel itself.
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector128<float> PackedEdge(float[] source, int row, int width, int x, float[] kernel, int radius)
+    {
+        var sum = Vector128<float>.Zero;
+        for (var k = -radius; k <= radius; k++)
+        {
+            var offset = Math.Clamp(x + k * 4, 0, width - 4);
+            sum += Vector128.LoadUnsafe(ref source[row + offset]) * Vector128.Create(kernel[k + radius]);
+        }
+        return sum;
+    }
+
     /// <summary>One output sample of the scalar twin; taps ascending, indices clamped.</summary>
-    private static float Sample(float[] source, int row, int width, int x, float[] kernel, int radius)
+    private static float Sample(float[] source, int row, int width, int x, float[] kernel, int radius, int channels)
     {
         var sum = 0f;
+        var channel = x % channels;
+        var last = width - channels + channel;
         for (var k = -radius; k <= radius; k++)
-            sum += source[row + Math.Clamp(x + k, 0, width - 1)] * kernel[k + radius];
+            sum += source[row + Math.Clamp(x + k * channels, channel, last)] * kernel[k + radius];
         return sum;
     }
 }

@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
+using System.Runtime.Intrinsics.X86;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Internal;
 
@@ -117,21 +118,21 @@ internal static class PointLut
     {
         var lut = _lutBytes ??= new byte[4 * 256];
 
-        Span<byte> onePixel = stackalloc byte[4];
-        Span<float> oneRow = stackalloc float[4];
-        Span<byte> oneResult = stackalloc byte[4];
-
+        // A per-channel transform accepts an entire ramp. Reuse the table as the interleaved
+        // input until the float row has been read, then transpose the encoded result into it.
+        Span<float> samples = stackalloc float[256 * 4];
+        Span<byte> encoded = stackalloc byte[256 * 4];
+        for (var value = 0; value < 256; value++)
+            lut[4 * value] = lut[4 * value + 1] = lut[4 * value + 2] = lut[4 * value + 3] = (byte)value;
+        Pixels.ReadRowRaw(lut, 256, WorkingFormat.Rgba8, samples);
+        transform(samples, 256);
+        Pixels.WriteRowRaw(samples, 256, WorkingFormat.Rgba8, encoded);
         for (var value = 0; value < 256; value++)
         {
-            onePixel[0] = onePixel[1] = onePixel[2] = onePixel[3] = (byte)value;
-            Pixels.ReadRowRaw(onePixel, 1, WorkingFormat.Rgba8, oneRow);
-            transform(oneRow, 1);
-            Pixels.WriteRowRaw(oneRow, 1, WorkingFormat.Rgba8, oneResult);
-
-            lut[value] = oneResult[0];
-            lut[256 + value] = oneResult[1];
-            lut[512 + value] = oneResult[2];
-            lut[768 + value] = oneResult[3];
+            lut[value] = encoded[4 * value];
+            lut[256 + value] = encoded[4 * value + 1];
+            lut[512 + value] = encoded[4 * value + 2];
+            lut[768 + value] = encoded[4 * value + 3];
         }
 
         var destination = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
@@ -168,8 +169,15 @@ internal static class PointLut
     /// end-to-end parity run hold that to the byte. Storing the nine products coefficient-major is the
     /// shape this replaced: it needed nine dependent scalar loads per pixel and measured 2× slower.</para>
     /// </summary>
-    internal static WorkingBuffer ApplyMatrixRgba8(PixelView source, IPixelPool? pool, ReadOnlySpan<float> m)
+    internal static void ApplyMatrixRgba8Into(PixelView source, ReadOnlySpan<float> m, PixelView destination,
+        int destinationY, int rows, int sourceOffset)
     {
+        if (Avx2.IsSupported && !ForceScalarMatrixPack && source.Width >= 8)
+        {
+            ApplyMatrix256(source, m, destination, destinationY, rows, sourceOffset);
+            return;
+        }
+
         var records = _matrixRecords ??= new float[3 * 256 * 4];
         const float scale = 1f / 255f;
         for (var input = 0; input < 3; input++)
@@ -194,9 +202,7 @@ internal static class PointLut
         // Grayscale builds three identical matrix rows; the record lanes are then identical too, so the
         // general path already produces the same byte three times. That used to be a separate scalar
         // branch — it is now just the vector path, which is why it no longer needs special-casing.
-        var destination = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
-        var view = destination.View;
-        RowParallel.For(source.Width, source.Height, (start, end) =>
+        RowParallel.For(source.Width, rows, (start, end) =>
         {
             var useVector = Vector128.IsHardwareAccelerated && !ForceScalarMatrixPack;
             var scaleVector = Vector128.Create(255f);
@@ -206,8 +212,8 @@ internal static class PointLut
 
             for (var y = start; y < end; y++)
             {
-                var from = source.Row(y);
-                var to = view.Row(y);
+                var from = source.Row(sourceOffset + y);
+                var to = destination.Row(destinationY + y);
                 var length = source.Width * 4;
                 var i = 0;
                 var vectorEnd = useVector ? length - length % 16 : 0;
@@ -244,7 +250,54 @@ internal static class PointLut
             }
         });
 
-        return destination;
+    }
+
+    // One lane per packed pixel. The three channels share the same normalized input and
+    // accumulate R, G, B, offset in scalar order. Alpha bypasses float conversion entirely.
+    private static void ApplyMatrix256(PixelView source, ReadOnlySpan<float> matrix, PixelView destination,
+        int destinationY, int rows, int sourceOffset)
+    {
+        var red = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(matrix));
+        var green = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(matrix), 4);
+        var blue = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(matrix), 8);
+        var monochrome = red == green && green == blue;
+        RowParallel.For(source.Width, rows, (start, end) =>
+        {
+            var scale = Vector256.Create(1f / 255f);
+            var mask = Vector256.Create(255);
+            for (var y = start; y < end; y++)
+            {
+                var from = source.Row(sourceOffset + y);
+                var to = destination.Row(destinationY + y);
+                // These are disjoint views. A short tail can reuse the final complete group.
+                var last = from.Length - Vector256<byte>.Count;
+                for (var at = 0; ; at = Math.Min(last, at + Vector256<byte>.Count))
+                {
+                    var rgba = Vector256.LoadUnsafe(ref from[at]).AsInt32();
+                    var r = Avx.ConvertToVector256Single(rgba & mask) * scale;
+                    var g = Avx.ConvertToVector256Single((rgba >>> 8) & mask) * scale;
+                    var b = Avx.ConvertToVector256Single((rgba >>> 16) & mask) * scale;
+                    var c0 = MatrixChannel(red, r, g, b);
+                    var c1 = monochrome ? c0 : MatrixChannel(green, r, g, b);
+                    var c2 = monochrome ? c0 : MatrixChannel(blue, r, g, b);
+                    var result = c0 | (c1 << 8) | (c2 << 16) | (rgba & Vector256.Create(unchecked((int)0xff000000)));
+                    result.AsByte().StoreUnsafe(ref to[at]);
+                    if (at == last) break;
+                }
+            }
+        });
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<int> MatrixChannel(Vector128<float> coefficients,
+        Vector256<float> r, Vector256<float> g, Vector256<float> b)
+    {
+        var sum = r * Vector256.Create(coefficients.GetElement(0)) + g * Vector256.Create(coefficients.GetElement(1));
+        sum += b * Vector256.Create(coefficients.GetElement(2));
+        sum += Vector256.Create(coefficients.GetElement(3));
+        var scale = Vector256.Create(255f);
+        var scaled = sum * scale + Vector256.Create(0.5f);
+        return Avx.ConvertToVector256Int32WithTruncation(Avx.Min(Avx.Max(scaled, Vector256<float>.Zero), scale));
     }
 
     /// <summary>

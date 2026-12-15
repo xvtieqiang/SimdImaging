@@ -111,10 +111,24 @@ public sealed class ImageOp
     /// A point step defined by a 4×256 byte table. It has no whole-image form: the table path already writes the
     /// destination directly, which is why the single-step fast path would add a rent and nothing else.
     /// </summary>
-    internal static ImageOp PointLut(string name, byte[] table) =>
-        new(OperatorContract.Create(name, OpCategory.Point, WorkingFormatMask.Rgba8,
-                IdentityFootprint.Instance, WorkspaceModel.None, semantics: PixelSemantics.EncodedInteger),
-            new KernelImplementations(ProcessingPlan.BuildLutKernel(table)));
+    internal static ImageOp PointLut(string name, byte[] table) => PointLut(name, new Lazy<byte[]>(table), 0);
+
+    internal static ImageOp PointLut(string name, Lazy<byte[]> table, long preparationBytes)
+    {
+        OpKernel kernel = (source, destination, rect, _) =>
+        {
+            if (source.Format != WorkingFormat.Rgba8)
+                throw new NotSupportedException($"AddPointLut is defined for Rgba8 only; this plan is running on {source.Format}.");
+            PlanSteps.ApplyTable(source, destination, rect.X, rect.X, rect.Width, rect.Y, rect.Y, rect.Height, table.Value);
+        };
+        var scratch = preparationBytes == 0 ? WorkspaceModel.None :
+            WorkspaceModel.Of((_, _, _, _) => preparationBytes, WorkspaceScope.WholeImage);
+        return new(OperatorContract.Create(name, OpCategory.Point, WorkingFormatMask.Rgba8,
+                IdentityFootprint.Instance, scratch, semantics: PixelSemantics.EncodedInteger),
+            new KernelImplementations(kernel, into: PlanSteps.PointTableInto(table, kernel),
+                prepare: format => { if (format == WorkingFormat.Rgba8) _ = table.Value; }, byteTable: table,
+                tablePreparationBytes: preparationBytes));
+    }
 
     /// <summary>
     /// Builds an ad-hoc operator for tests and for the internal <c>Add(name, category, kernel, …)</c> overload.

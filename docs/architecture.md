@@ -6,6 +6,7 @@
 > §11 中带「已完成」与实测数字的行是记录，未标记的行仍是待兑现的设计。
 > **本文档回答「设计是什么」，不是「为什么是这样」**——公式与适用边界的依据在 [`theory-baseline.md`](theory-baseline.md)，
 > 声明是否站得住的逐条核对在 [`engine-positioning-audit.md`](engine-positioning-audit.md)。
+> `RowChain` 工作区的调用路径、预算差异与后续调度提案见[从像素契约到执行调度](engine-scheduling.md)。该分析不更新阶段验收结论。
 > 底层依赖：`Sdcb.SimdCodecs` 2.1.x，**NuGet 包**，版本锁在 `Directory.Packages.props`。仓库不持有、也不构建任何外部源码。
 > 算子清单见 [`operators.md`](operators.md)。
 
@@ -338,10 +339,15 @@ public readonly struct ReadOnlyPixelView   // 同一窗口，ReadOnlyMemory<byte
   `ReadOnlySpan<byte>`），根本不经过 `PixelView`。所以 `ReadOnlyPixelView` 的边界停在测量面。
 - **`WorkingBuffer` 直接实现 `IMemoryOwner<byte>`**，这是零拷贝交给 `RasterImage.Wrap` 的开关。
 - **类型名叫 `WorkingBuffer`，不叫 `PixelBuffer`**：`Sdcb.SimdCodecs.Abstractions` 2.0 自带一个 `PixelBuffer`（codec 侧，native layout，按 `PixelFormat` 而非 `WorkingFormat`），而每个碰像素的文件都同时 `using` 两个命名空间。2026-11-11 从其 2.0.0 包切换时改名，而不是在每个文件写 `using` 别名——别名的代价是每个新文件都要记得加，改名只付一次。
-- 池：目前只有 `ArrayPixelPool`（默认，`ArrayPool<byte>.Shared` 分桶；大于 4 MiB 的请求走 1 MiB 粒度、每档最多保留 2 块）。
+- 池：目前只有 `ArrayPixelPool`（默认，`ArrayPool<byte>.Shared` 分桶；大于 4 MiB 的请求走 1 MiB 粒度、每档最多保留 2 块，
+  全部大块合计默认保留上限为 **256 MiB**，按 bucket 的最近使用顺序淘汰）。`MemoryBudget.Snapshot()` 报告共享池的大块
+  保留量与上限，`SetLimits(pixelPoolRetainedBytes: …)` 可立即调低。上限只约束闲置保留，超过上限的请求照常分配、归还时丢弃。
   `NativePixelPool` 与 `NullPixelPool` 未提供——没有调用方，接口 `IPixelPool` 已足够表达它们。测试里用一个计数池断言租/还各一次。
-- **`Rent` 必须线程安全**（2026-11-28 写进契约）：融合段在 band worker 内部租窗口，16 核上一次执行最多 16 个并发
-  `Rent`。`ArrayPixelPool` 用并发集合正是为此；接口文档此前没有一个字说这件事。
+- **`Rent` 必须线程安全**（2026-11-28 写进契约）：逐步路径与算子 worker 仍可并发租缓冲。融合段自 2026-12-11 起
+  由 `FusedWorkspace` 先集中租 slab，再分给窗口所有者互不重叠的视图；超过并发窗口预算时，多个行线程协作处理一对窗口。池接口的并发契约不变。`ArrayPixelPool` 的大块 bucket、LRU 与总量在同一把锁下更新，并发归还也不越过每档与总量上限。
+- **三类缓存的预算归属明确**：`FloatScratch` 的保留量与配置都属于调用线程；权重表与共享像素池属于进程。
+  `MemoryBudget.SetLimits` 先校验完整请求再修改配置，调低上限立即淘汰；权重表本身大于缓存上限时仍可使用，但不进入缓存。
+  `MaxWorkingBytes` 按描述符要求的平面长度与工作缓冲请求长度核算，池多给的容量、对象头和小块 `ArrayPool` 的闲置量不在该数内。
 - **租到的内容未定义，引擎不依赖它被清零**（2026-11-28）：`ArrayPool.Return` 不清零、`WorkingBuffer.Rent` 默认不清零，
   所以「核必须写满 `destinationRect`」这条约定一旦破了，输出里出现的是**上一张图的字节**——不是异常，是看起来合理的错图，
   长驻进程里还是跨调用数据残留。`PoolContentsTests` 用「每次租用填 0xA5 的池」与「填 0 的池」跑同一条链并比对字节，
@@ -447,13 +453,12 @@ image.Mutate(p => p.Resize(1920, 1080, Resampler.Lanczos3).Grayscale().Contrast(
 **实现状态（2026-11-16）**：上面的写法就是当前实现。`PlanReport` / `PlanObserver` 存在，但**带观察者会强制退化为逐步执行**，所以它用于解释分段原因，不代表实际执行形状；需要观测真实执行时用 `benchmarks` 的 `fusion` 模式（按租用次数判定）。
 - 行带循环已改为**并行**（`RowParallel.ForBands`）。因此**内核会被并发调用**，`OpKernel` 必须线程安全，
   且只能写 `destinationRect` 内的行。这是 2026-11-06 的契约变更。
-- **跨步骤已融合（M10）**：连续可切带步骤（Point / Neighborhood / Separable）按段经 `FusedExecutor`
-  的窗口递归执行，halo 沿链累积，每个 worker 两张 band 窗口 ping-pong，输出与逐步骤执行逐字节相同；
-  `Global` / `Composite` 是段边界，整图执行。`PlanObserver` 存在时强制回退逐步骤（要看到每一步的整幅结果），
-  回退原因进 `PlanReport.FallbackReason`。
-- 点算子链还有一条更强的路径：`AddPointLut` 把连续 4×256 字节表折叠成一张、单遍执行（Rgba8）。
-  这是构造性恒等（逐步执行本来就在字节域量化），不是近似。
-- 观察者路径仍每步一张整图；融合路径每段一张整图 + 每 worker 两张窗口。两者是两条路径，不是同一件事。
+- **跨步骤已融合（M10；当前模型见 §6.2.4）**：连续可切带步骤（Point / Neighborhood / Separable）按段经
+  `FusedExecutor` 进入共同行链。每列 owner 两张大窗口与每步自己的尾行互不重叠，由 `FusedWorkspace` 打包到 slab。
+  `Global` / `Composite` 是段边界；`PlanObserver` 强制逐步执行，以观察每一步的整幅结果，原因进 `PlanReport.FallbackReason`。
+- 连续 `AddPointLut` 在 Rgba8 中折叠成一张 4×256 表、单遍执行；这是逐步字节量化的构造性恒等。
+  普通 Rgba8 表核在调用准备时生成 LUT，分块直接写目标。
+- 观察者路径仍每步一张整图；融合路径每段一张输出帧加全部列 owner 的结构窗口与并发 scratch。各自按真实生命周期计费。
 - **改变尺寸的算子不是 plan step**：`Crop` / `Resize` / `SeamCarving` 都产生不同尺寸的结果，而 `Execute`
   按输入 `width×height` 租缓冲、按 `BandRows` 切带，没有「输出尺寸」这个概念。它们只能在 `Image` 层调用。
   反卷积（`RichardsonLucy`）是同尺寸的邻域算子，**可以**作为 `Neighborhood` 步进计划，但 halo 是 `iterations × PSF 半径` 而不是一个半径：k 次迭代的支撑是 k·r，声明成 r 会在每条 band 边界留 1 LSB 的差（`RunningAsAPlanStep_MatchesTheWholeImageCall` 抓到的就是这个）。
@@ -622,8 +627,11 @@ Save:
 
 ### 6.2.1 什么时候融合
 
+> 本节阈值、RunWindow 调度与跨段快照是 2026-12-12 共同行引擎接入前的历史设计和测量。
+> 现行规则见 §6.2.4 和 §6.3.8。连续局部步骤由物理计划比较单组和分组代价，旧数字不外推为当前表现。
+
 融合省的是**中间图**，花的是一遍里多出来的窗口和按带调度。它不是免费的，所以由计划自己判断，不是一律打开。
-判定在 `ProcessingPlan.ShouldFuse`，`ExecuteOptions.ForceFusion` 可以覆盖（等价性测试用它把两条路径压在
+判定在 `FusionDecision.ShouldFuse`，`ExecuteOptions.ForceFusion` 可以覆盖（等价性测试用它把两条路径压在
 同一批输入上）。
 
 `fusion` 模式实测的「计划 ÷ 逐次」（< 1 表示计划更快），四档尺寸 640×360 / 1920×1080 / 3840×2160 / 7680×4320：
@@ -635,10 +643,40 @@ Save:
 | 模糊 σ=3 + 2 点 | 1.10× | 0.99× | 0.94× | 1.32× | 算术是主成本；8K 慢 32%，但省下 127 MiB |
 
 规则：**没有 halo 的链直接融合**（没有窗口要重算，只省一张整图）；有 halo 的链只在「同一执行段内被融合省下的整图中转、
-按源格式每像素字节计，超过 64 MiB」时融合。两个乘数都曾经写错：字节数固定按 4 算（`Rgba16` 少算一半、`Rgba32F` 少算
+按源格式每像素字节计，超过 60 MiB」时融合（2026-12-11 从 64 MiB 调低；4K Rgba8 的三步 blur→point→point
+累计避免约 63.3 MiB 的整图中转流量，进入单一融合段；下方旧测量仍保留原协议）。两个乘数都曾经写错：字节数固定按 4 算（`Rgba16` 少算一半、`Rgba32F` 少算
 四分之三），中间图数按 `步数 − 1` 算（`Global` 步会把链切开、每段各自融合，只有段内步数才算数）。2026-11-25 起按
 连续可带步骤段（与 `FusionPlanner` 同一规则，但不分配分段表）和 `source.Format.BytesPerPixel()` 计算。
 不融合时按**核数**而非融合窗口切带（`StepwiseBandCount`），否则 360 行的图只切出 3 带、只用 3 个核。
+
+**默认并行窗口总量（2026-12-11）**：`FusedExecutor.Schedule` 同时服务执行与结构窗口估算。对有 halo 且至少
+1024×1024 pixels 的图，窗口请求总预算为 `clamp(frameBytes, 16 MiB, 32 MiB)`；如果一对窗口本身已超过该数，
+仍允许这一对，预算约束并发数量而不拒绝合法窗口。超预算时减少同时持有窗口的所有者，增加同一窗口内的行协作度，
+保持总并行度不超过原来解析出的 degree。每一步的行任务完成后再执行下一步，仍调用原来的 `RunWindow` 与 halo 递推。
+小工作集沿用原来的带并行；无 halo 的默认点链仍使用 cache 带策略。
+几何估算与具体计划现共用 `ProcessingPlan.ResolveBandRows`，再调用 `ExecBandRows`，避免共享预算对带高敏感时，
+固定 128 行估算与运行时像素 / halo 带策略产生低报。窗口请求预算不包括输出、算子 scratch、池额外容量与闲置保留，
+不是 RSS 上限；算子 scratch 继续另计，估算保留保守余量。
+4K 三条代表滤波链的两轮活动峰值、冷峰值和预热驻留均低于 ImageSharp；32 步跨段链与 1080p 仍有空间缺口，
+数字与吞吐验收见 [默认并行窗口复测](measurements.md#默认并行窗口总量修复与复测2026-12-11)。
+
+**融合分段与整图所有权分开（2026-12-12，历史方案，已由 §6.2.4 替代）**。当时 halo 预算决定计算段，段边界本身不再要求另一张整图。
+`CompiledExecutionPlan` 为能够复用结果的连续同尺寸段缓存一份 `FramePlan`，保留原来的 `Sections` 诊断与流式 stage；
+`CompiledPlanExecutor` 把这段所有权交给同一个 `ProcessingPlan`。第一段从调用方的不可变输入生成一张 owned 结果，
+后续满足局部读取契约的多步融合段通过 `FusedExecutor.ExecuteOwned` 更新它。几何、格式变化与不满足条件的步骤继续建立独立输出。
+
+内核依然读写不同的视图：每个所有者持有输入窗口与 scratch 窗口，多个步骤继续交给 `RunWindow`。
+读取窗口后先保留下一带需要的原始重叠行，输入窗口在第一步消费后就可以成为后续步骤的 scratch；
+启动并行任务前保存所有所有者交界处的原始 halo，避免相邻线程读取已更新的整图行。
+保留量是两块窗口、必要的 `2 × Σhalo` 原始重叠行与交界快照，全部通过调用方的 pool 租还。
+`ScheduleOwned` 把窗口、重叠行与交界快照一起计入并发预算；执行与 `MemoryEstimator` 读取同一份调度。
+其并发预算取一张 frame 与 32 MiB 中较小者，单个合法窗口组仍允许超过预算，算子 scratch 继续另计。
+`WorkspacePlanner` 按相同的 frame 所有权估算，避免编译入口仍按两张整图收费。
+
+单步算子保留原有的并行切分；`PlanObserver`、`AllowFusion=false`、整图读取、全局或有状态契约继续使用原有路径。
+`ForceFusion` 会跳过通常的 halo 分段，不能用它证明跨段复用已经覆盖。
+回归测试同时覆盖显式跨段窗口和默认策略实际切出的两段，AOT 哈希清单包含三种格式的默认跨段链。
+[两轮跨段复用复测](measurements.md#跨融合段整图复用复测2026-12-12)确认了活动缓冲的下降，但冷进程 RSS 的改善较小，1080p 短链与无 halo 链仍有缺口；请求内存预算仍然不是进程 RSS 上限。
 
 峰值与总分配量实测（`peakmem` 模式，独立子进程，`ForceFusion=true` vs `AllowFusion=false`，三次取中位）。
 **两个数列说的是两件事**：峰值是进程某一瞬间真正占着的内存（要多大机器），总分配量是这次调用累计向 GC
@@ -659,13 +697,17 @@ Save:
 - **4K：三条都省**（1.17–1.40×）。
 - **8K：省 19–91%**，两个指标同向。
 
-`ShouldFuse` 的 64 MiB 支路仍然成立，但今天的实测把它变成了保守的一侧：真正花钱的是点链在 1080p 以下的融合，
+`ShouldFuse` 的流量门槛仍然成立，但今天的实测把它变成了保守的一侧：真正花钱的是点链在 1080p 以下的融合，
 而那条支路正是**不**融合它们的地方。内存优化之前，1080p 三条链全部更费；现在只剩点链。
 
 ### 6.2.2 带高按像素定，不按行
 
+> 本节融合带高与累计 halo 限制属于旧窗口重跑路径。独立条带会重启水平滤波，连续行链则跨块保留 ring。
+> 两种路径的作用范围和计算公式见[理论基线 §2](theory-baseline.md#2-从算子语义推导调度区间)。
+
 分带的窗口是给 cache 用的，所以它的尺寸该用**像素**表达。`DefaultBandRows = 128` 是 1080p 下的直觉：
-1920 宽是 245 K 像素，7680 宽就是 983 K —— 可分离滤波每个 worker 要三块浮点平面，8K 下每块 **15.7 MiB**。
+1920 宽是 245 K 像素，7680 宽就是 983 K —— 早期可分离滤波每个 worker 要三块浮点平面，8K 下每块 **15.7 MiB**。
+当前滤波已使用下述行环与 512 列条带；这个历史成本解释带策略的起点，不是当前 scratch 公式。
 
 `DefaultBandPixels = 128 × 1920`，带高取**两个上界中更紧的那个**：
 
@@ -737,6 +779,10 @@ bandRows  = min(max(byWorkers, byPixels), byBudget, height);
 
 - `Separable` 的行环：整条带（`bandRows + 2·radius` 行）压成 `2·radius + tileRows` 行的环形缓冲，tile 的竖排
   优化因此保留。8K 单步模糊 446 → **326 MiB（-27%）**，Sharpen 427 → **307 MiB（-28%）**。
+  2026-12-11 又把环的宽度限制为带左右 halo 的 512 列条带，跨列条带复用同一组 float scratch，
+  `SeparablePlanWorkerScratchBytes` 同步按条带宽度申报；tap 累加次序不变。融合窗口则由 `FusedWorkspace`
+  打包到目标上限 64 MiB 的 slab，避免每块 worker 窗口分别承担池容量取整；单个窗口超过上限仍照常分配。
+  两轮冷峰值、预热驻留与吞吐的验收边界见 [实测结果](measurements.md#融合窗口与滤波列条带复测2026-12-11)。
 
 对手对照（`peakmem`，8K，独立子进程，一张图 126.6 MiB）：
 
@@ -769,11 +815,12 @@ bandRows  = min(max(byWorkers, byPixels), byBudget, height);
 | 源是 `Native` + 之后还有需要像素的步骤 | 前导段之后转换一次，再走下面任一条 | 同所选路径 | 一次 RGBA 帧，只覆盖前导段之后的部分 |
 | 链为空 | 直接复制 | 拷贝本身 | 一次全图拷贝 |
 | 单步 + 算子有整图形式（`Kernels.WholeImage`） | 整图直调 | **算子自己**（`RowParallel.For`） | 无计划、无分带、无核派发 |
-| 单步 + 无整图形式 | 计划，逐步 | 带数 | 每带一次核派发 |
-| 多步 + `ForceFusion` | 融合 | 带数 | halo 每带重算 |
+| 单步 + 无整图形式 | 计划，逐步 | 带数或列 owner 数 | 按绑定布局执行 |
+| 编译段内只有一个可分离滤波步骤 | 自动比较行带与列分区 | 按工作集、支撑重算和调度成本选择 | 列布局直接借用输入和目标 |
+| 多步 + `ForceFusion` | 合法局部段走共同行链 | 列 owner 数 | 尾行、至多两块窗口、列边界支撑与算子 scratch |
 | 多步 + `AllowFusion=false` 或存在 observer | 逐步 | 带数 | 每步一张中间帧 |
-| 多步 + 类别边界（Global/几何步骤） | 按边界切段，逐段判定 | 带数 | 段间落帧 |
-| 多步 + `ShouldFuse`（见 6.2.1） | 融合或逐步 | 带数 | 见 6.2.1 |
+| 多步 + 类别边界（Global/几何步骤） | 按语义边界切段 | 各段自己的调度 | 边界可能落帧 |
+| 连续多步 + 可带、无状态、有限支撑 | 比较共同行链与多组执行 | 各组单独绑定行带或列 owner | 见 6.2.4 |
 | `MaxWorkingBytes > 0` 且步骤未声明 scratch | 抛异常 | — | 估计值只是下界，拒绝放行 |
 
 **表示是每帧的，判断却只有一处（编译器）。** `ImageFrame.Representation` 是每帧的事实；`Image.Representation` 报告第 0 帧，因为一份编译好的计划只按一个描述符规划、只跑一帧。多帧源在入口就拒绝 `Native`（逐帧只有 codec 合成的 RGBA），所以今天不存在混合表示的序列；一旦允许，判断就沿 `ImageFrame.Representation` 下沉，表示进入计划重编译的 key——`FrameSequence` 已经按形状重编译，表示是同一个 key 的一部分，`ImageBatch` 现在也把表示和平面几何一起算进「一份计划服务哪些源」的边界。
@@ -782,11 +829,12 @@ bandRows  = min(max(byWorkers, byPixels), byBudget, height);
 
 **表示的代价模型是一张能力表，不是一次搜索。** 规划只问一个问题：当前布局能不能表达下一步。能，就在 surface 上做（零转换）；不能，就在那里转换一次（工作路径对每个算子都精确，退回它不会产错图）。今天没有第二种策略可供比较——「先转再裁」永远比「先裁再转」多转换像素，所以不存在需要全局搜索的权衡；写一个代价模型只会是在和一个不存在的对手比较。将来若出现一个能直接读平面 YUV 的算子，第二个策略才存在，而接口已经固定：`SurfaceCapability.Plan` 是唯一的判定函数，`SurfaceRun` 是唯一的产物，增加策略不改计划模型，也不改 `PlanExplanation` 的形状。
 
-**带数是两条路径共同的并行度来源，因为带内一定是串行的。** 每个计划步骤的适配器都包一层
-`RowParallel.EnterNested()`，算子内部的 `RowParallel.For` 看到嵌套就把 `Degree` 当作 1，整段在带内顺序执行。
-这是有意的：外层已经把机器占满了，内层再开线程只会超订。
+**共同行链按组分区，各级内核不再启动行协作。** 整图每组调度一次，前向和区域源各组每块同步一次。
+旧 `RunWindow` 的「外层 owner + 每步 RowDegree」已删除。owner 数受列宽、累计水平支撑与结构窗口预算共同约束，
+无支撑的整图组可按行分区。owner 数是计划任务数，不能直接充当 CPU 核数。
 
-于是**单带 = 全串行**，代价是 4 倍——实测同一链条 `Emboss → Sobel`：
+以下 `Emboss → Sobel` 数字是采用带内串行调度时的历史测量，说明该调度下单带会丢失并行度，
+不能外推成当前所有单带执行的行为：
 
 | 尺寸 | 默认带高 | 16 带 | 单带 | `Pipe()` 直写 |
 |---|---|---|---|---|
@@ -802,13 +850,65 @@ halo」用的，拿它切逐步路径会切出几带、只用几个核。
 > （同尺寸 brightness：直调 1.69 ms、`Pipe()` 1.79、计划 1.29）。加捷径会让最常见的点算子退 30%。
 > 数字与重跑命令见 `docs/measurements.md`。
 
+### 6.2.4 共同行推进核心（2026-12-12）
+
+整图、前向行源与区域源共用 `RowChainGroup` / `RowChain`。它替代窗口重跑、`FusedInputCache` 与跨段原地覆盖快照；
+旧实现已删除。连续、无状态、有限支撑的步骤构成可融合区间，按成本选一个或多个组。累计 halo 超过 32 不触发固定切分。`Global`、`Composite`、
+整图读取与调用/源顺序状态仍是语义边界。`AllowFusion=false` 与 `PlanObserver` 保留逐步执行，作为独立参考。
+
+普通邻域步骤各保留 `min(height, 2*HaloY)` 输入尾行，可分离滤波步骤保留水平 ring。按列分区的行链复用至多两个批量窗口。下游请求一块输出时，先逆向计算各级
+截至哪一行，再从源到目标顺序推进；每级每块至多调用一次，已经产完的级跳过。首次启动整批预填累计支撑，
+不再递归拆出短 tail 请求。单 owner 内每个中间输出行只产生一次。设块高 B、每级 halo h_i，保守窗口行数为：
+
+
+```text
+bulkRows      = min(height, B + 2*sum_i(h_i))
+windows       = min(2, steps + 1 - borrowFirst - directLast)
+tailRows      = sum_nonseparable(min(height, 2*h_i))
+columnPaddingRows = windows > 0 && any(HaloX > 0) ? 1 : 0
+workspaceRows = windows*bulkRows + tailRows + columnPaddingRows
+```
+
+列切片保留完整末行 stride，额外一行保证紧凑池返回精确长度时最后一个 owner 也能合法切片。
+这是结构窗口，不含输出帧、算子 scratch 与池容量取整。前向/区域源还持有一块
+`min(height, B + 2*sum_i(h_i))` 的源行缓存；`PlanRowSource` 另持有一个 B 行输出块。
+单 owner、零竖直 halo、首级需要输入副本且源行能放进已绑定窗口时复用该窗口，右缘不足一块的 tile 保留原 stride。
+
+`RowChainGroup.Plan` 一次决定列分区、读取列数、块高与窗口/scratch 预算，执行和三种入口的估算共用它。
+整图每个 owner 只调度一次，按行顺序推进；前向与区域源每次发布一块源行后同步一次，各级内部不再开行并行循环。
+横向支撑区在列分区边界仍有重复计算，所以多 owner 不能宣称全图每个像素只算一次。
+
+块高在布局阶段钳到真实图高；高度为 1/2 的源和调用方指定 `BandRows=64` 均不得创建超高输出切片。
+Rgba8 LUT 在调用准备阶段生成，分块内直接写目标，不再因窗口小而走结果缓冲适配器。
+
+worker 的 float scratch 由执行租约持有，不随 ThreadPool 线程迁移而散留。全部已归还租约共享默认 64 MiB 闲置上限，
+由 `MemoryBudget.SetExecutionScratchLimit` 配置，`Snapshot` 报保留量、上限与活动租约数；`Trim` 清理全局闲置租约。
+原有直接算子的 thread-local scratch 仍是每线程 64 MiB、单块 32 MiB；这两项不是同一个预算。
+大像素池另有 256 MiB 闲置预算，小块仍归 ArrayPool。活动块照常提供，超出闲置预算的块在归还时丢弃。
+
+每级列范围按最终 core 与该级及下游的累计 HaloX 规划；上游输出留在同一窗口坐标系中，下游逐级收窄读取和计算范围。
+末级 Point 只处理最终 core 列。相邻 owner 的支撑仍然重叠，不能宣称所有水平输入只滤一次。
+
+Gaussian / Box 的水平 float ring 由各级持有，以原图行号索引；跨块保留已经完成的水平行。
+该状态属于 RowChain，不存入 ImageOp 或共享计划，失败/取消也随执行租约释放。估算把各级 ring 请求相加，
+再加单次临时 scratch 的最大值和共享表。每级 ring 只按有效输出宽度及实际行距计费，输入转换行按完整支撑宽度计费。
+保留 ring 会增加活动 scratch，不能沿用修正前的完整活动量和 RSS 数字。
+
+前向和区域的 Point 自动块高由 2 MiB 行数据、256 行和四分之一图高共同限制。整图独立行的临时窗以 192 KiB 为目标。
+有支撑的连续组还按 `DefaultBandPixels` 限定发布载荷。`MinBandRows` 和需要重算整窗的适配器可抬高下限，连续的可分离 ring 没有独立行带的 `8r` 下限。
+显式 `BandRows` 维持调用方给定的带高，末带按剩余行数裁短。列分区的窗口与全部并发 scratch 共同决定 owner 数，
+布局软目标和工作集硬上限见 §6.3.8。
+
+2026-12-12 的路径及测量见[共同行推进复测](measurements.md#共同行推进正式接入复测2026-12-12)。
+2026-12-15 的分区、存储、跨段交接与 OpenCV 小集见[执行调度分析](engine-scheduling.md)。
+
 ### 6.3 分块
 
 | 阶段 | 能力 |
 |---|---|
 | v1（M1–M3） | 整图执行。`MapSourceRect` 曾只在已删除的 `IImageOp` 上声明、全仓零实现；2026-11-26 起由 `IInputFootprint.MapSourceRegions` 真正提供（identity / halo / whole-source / block-aligned），编译器据此推导区域；`RegionExecutor` 也按 footprint 反推窗口，带泵执行器仍只读 `HaloX/HaloY` |
 | P1（M4） | 行带流式：只对 `Neighborhood` / `Separable` 打开，halo = 核半径；内存从 O(H) 降到 O(band + halo) |
-| P2 · 已交付（M17 + Tile） | **矩形执行**：任意源矩形 → 窗口 → `RunWindow` → 内圈（§6.6）；**tile 走查**按矩形多次调用同一执行器并写 `IRegionSink`（§6.3.2）。源只有 TIFF 段级实现 |
+| P2 · 已交付（M17 + Tile） | **矩形执行**：任意源矩形 → 源窗口 → `RowChain` → 内圈（§6.6）；**tile 走查**按矩形多次调用同一执行器并写 `IRegionSink`（§6.3.2）。源只有 TIFF 段级实现 |
 | P2 · 部分 | `Geometric` 已进入编译段（行局部几何可流式，其余物化）；`Global` 两遍（先统计后处理）未做，仍受 `MaxWorkingBytes` 约束 |
 
 分块的验收不是"能跑"，是**输出与整图执行逐字节相同**。这一条会让不少 op 在 P1 阶段被判定为"不能分块"，那是正确结果，不是失败。
@@ -819,7 +919,7 @@ halo」用的，拿它切逐步路径会切出几带、只用几个核。
 
 - **格式**：任一步的 `Formats` 不覆盖源格式 → `NotSupportedException`，消息带步骤名（`OperatorContract.Formats` 的消费者）。
 - **分段**：算子连续段与几何步各自成 `CompiledSection`；算子段喂给现有 `ProcessingPlan`，几何段喂给现有几何调用。
-- **融合**：与 `ProcessingPlan` 共用 `FusionDecision.ShouldFuse`（同一条规则、同一处代码）。
+- **融合**：与 `ProcessingPlan` 共用 `SchedulePlanner`。语义段内允许折表、单组或多个物理组。
 - **几何契约**：`GeometryDescriptor` 与算子共享同一套要求词表（`PassModel` / `StateScope` / `ExecutionOrder` /
   `Determinism` / `PixelSemantics` / `WorkspaceModel`）；`GeometryStep.CanWrap` 由 `Requirements.Partition` 推出，
   `PerImage` 状态或 `SourceOrder` 会否决 `Wrap`；未声明 workspace 的几何步计入计划下界。
@@ -828,8 +928,7 @@ halo」用的，拿它切逐步路径会切出几带、只用几个核。
   结构字段（§6.3.12），不再在 `Notes` 里写第二份。
 - **Workspace**：`WorkspacePlan` 汇总 `Source` / `Destination` / `Window` / `PerWorker` / `WholeImage` / `Resize*`
   各项，并列出未纳管项（权重表、FloatScratch 常驻、像素池保留、编解码器缓冲）。Frame 项来自 `MemoryEstimator`，
-  Stream 的窗口来自 `SequentialBands`，resize 四项来自 `ResizeWorkspace.Estimate`——`ResizeRowSource` 构造时用的是
-  同一个函数，所以预算拒绝的数字和解释里印的数字不会漂。只报告，不改变任何拒绝行为；`IsLowerBound` 表示有算子
+  Stream 的窗口来自 `PhysicalRows`，缩放使用绑定好的 `ResizeWorkspace`。预算预检、解释和执行使用同一布局。`IsLowerBound` 表示有算子
   未声明 scratch。
 
 `ImagePipeline` 已接入：`_pending` 换成 `PipelineRecipeBuilder`，几何方法只追加步骤，`ToImage()`/barrier 时才
@@ -865,7 +964,7 @@ Tile 的验收是逐字节：`TileExecutionTests` 在 3 种格式、3 组 tile �
 `Image.ProcessTiles(source, sink, plan, …)`（写自定义 Sink），以及 `Image.ProcessTilesTo(...)`（直接编码，见下）。可 tile
 性由契约的 `Requirements.SupportsTiles` 显式声明：Point / 局部 Neighborhood 为 true，Global / Composite / 整图 / 块对齐
 为 false，编译器按声明拒绝。内存侧有 `TileExecution_HoldsWellUnderOneFrame` 钉住「一块 tile + halo」的峰值；
-`ATileWalk_CountsTheTargetTileOnce` 用恰好「一块 tile + 两个窗口」的限额钉住目标 tile 只记一次（由走查预留，
+`ATileWalk_CountsTheTargetTileOnce` 用恰好「一块 tile + 已发布的源块 + 表准备预算」的限额钉住目标 tile 只记一次（由走查预留，
 `RegionExecutor` 不再重复计入）。
 
 公开的文件级区域源是 `Image.OpenRegionSource(path, RegionOptions)`（返回可释放的 `ImageRegionSource`，目前只有
@@ -973,35 +1072,47 @@ Workspace 为每个格式步记一帧 `FormatStep`，并用链中最宽的格式
 已迁移。`AutoOrient` 也已离开 `Geometry` barrier：按当前方向追加一个 GeometryStep，pipeline 包装结果时把
 orientation 复位（§6.3.10）。
 
-### 6.3.8 预算强制：编译执行器自己分配的那几帧
+### 6.3.8 物理执行计划与资源预算
 
-计划段、流窗口和 resize ring 早就各自检查 `MaxWorkingBytes`；编译器自己分配的三类缓冲此前没有：
-格式段的输出帧、几何步的 reshape 目标、tile 执行器的一块 tile。现在它们都在分配前比较字节数，超出就抛出带步骤名和
-上限的 `InvalidOperationException`。
+`PipelineCompiler` 根据源、目标能力及算子契约定出语义边界。`CompiledExecutionPlan.Physical` 保存实际尺寸与格式下的执行布局。
+`CompiledSection` 的逻辑范围供观察器和解释追溯，`PhysicalStepCount` 统计折叠后的实际步骤，`DispatchCount` 统计物理组数。组内的多次发布另计。
+[`SchedulePlanner`](../src/SimdImaging.Processing/Compilation/SchedulePlanner.cs) 在合法段内用有界动态规划比较连续子段。
+[`ScheduleCost`](../src/SimdImaging.Processing/Fusion/ScheduleCost.cs) 按每步有效面积、重复支撑、转交和调度次数打分。
+整图切段计中间帧写回和重读，拉取组直接把所需行写入下一级的源窗口，各组常驻内存相加。区域按真实边界反推每一级矩形。
+并行度、预算和显式融合开关参与绑定。已编译计划单独收紧执行预算时按原布局预检。
+合组评分分开记录工作量与逻辑转交字数。`Explanation` 给出固定候选之间的访存价格区间，端点由候选得分相等处求出。
+`OperatorWork` 将实际访问数、迭代和上界与空间支撑分开。`ScheduleMachine` 在首次绑定时固定机器参数，默认用可移植估计。
+独立探针生成的 `SIMDIMAGING_SCHEDULE_PROFILE` 记录各 worker 数下的计算、复制和启动耗时。公式和适用条件见[理论基线 §2](theory-baseline.md#24-代价比较和参数区间)。
+候选同时保留低分和低活动字节的布局。整图在必须物化的几何边界两侧分别选择，峰值计入借用源图。
+[`StreamPlanner`](../src/SimdImaging.Processing/Compilation/StreamPlanner.cs) 保留到达 Resize 的不同生产块高，以实际借用尺寸绑定 ring、横纵 worker 和 scratch，按所有常驻段的合计选择。
+自动跨 Resize 可在各段间重新分配以原生输出批次为基准的空间。完整参考方案单独保留，最终比较不再抽样。显式 `BandRows` 优先。候选裁剪、资源边界和实测见[调度分析 §10](engine-scheduling.md#10-独立标定与整链选择)。
+`Rgba8` 可逐通道复合显式 LUT 和已声明支持字节表的 Invert、Brightness、Contrast、Gamma、Posterize。
+各步保留字节量化。混通道算子切断复合。预算通过后才构建表，同一份表只计一次。
+整图段使用 `PhysicalRun`，顺序源、区域和瓦片使用 `PhysicalRows`。二者共享 `RowChainGroup.Layout` 的 owner、读区、
+窗口及 scratch 计算。关掉融合或要求观察中间帧时保留原始步骤。`ProcessingPlan` 的直接执行与估算复用同一份绑定。
+有效并行度改变时重绑，内容决定的尺寸在边界后按实际尺寸重绑。执行用的租约与游标不能进入计划缓存。
 
-编译期总门有两条：`WorkspacePlan.IsLowerBound` 为真且调用方没有 `AllowUnestimatedScratch` 时直接拒绝
-（未声明 workspace 不能靠下界通过），然后才比较 `BoundedBytes` 与 `MaxWorkingBytes`。`WorkspacePlan` 现在按
-`CompiledSection` 的输入尺寸/格式逐段估算，并把几何/格式段的「旧帧 + 新帧」记为 `SectionTransition`；流式的多个
-Resize 取各自最大 ring，不再只算第一个。执行期把几何/格式过渡帧、Region 窗口与 Scratch 也 `Reserve` 到同一个
-`WorkspaceManager`，所以 `PeakWorkingBytes` 覆盖这些此前漏掉的缓冲。
+每个局部段单独绑定块高。按列分区的段用 `floor(i×W/P)` 切责任区，按下游所需的支撑反推每级有效列。
+分区选择同时考虑共享输入、结构窗口、全部常驻 ring 和最大的短期 scratch，32 MiB 是选布局的软目标。
+可分离核和字节表支持列偏移，首级可借用输入，末级可直接写自己的目标列。按存活边数租用 0 至 2 个批量窗口。
+顺序源和区域源在所有 owner 消费完本批后才发布新行，真实图像边界和原始坐标保持不变。
 
-目标缓冲区（区域矩形、每块 tile、tile 缓冲重载返回的整帧）统一到「谁租用谁预留，且在租用**之前**」：
-`Image.ProcessRegion`、`Image.ProcessTiles` 的缓冲重载和 `TileExecutor` 都经 `TargetBuffer` 在
-`WorkingBuffer.Rent` 之前预留；`RegionExecutor` 只计它自己租的窗口，不再把目标算进 estimate。此前区域是「先分配
-后预留」（限额不满足时矩形已经分配完才抛），tile 则被走查记一次、又被矩形执行器记一次（限额恰好为「一块 tile +
-窗口」时会按两块 tile 拒绝）。
+`WorkspacePlanner` 读取这些布局，`WorkspacePlan.BoundedBytes` 同时用于预检、共享账户预留和报告。
+`MaxWorkingBytes` 约束单次执行，`WorkspaceManager` 还要容纳其他在途工作。未知的 scratch 使估计成为下界，
+设置上限时须显式接受 `AllowUnestimatedScratch` 才能继续。预留只覆盖活动工作集，池容量取整、闲置租约、
+权重缓存与编解码器的分配另计。调用方可换账户和取消令牌，执行结束或失败后归还本次租约。
 
-这仍然是**逐段预留 + 峰值账户**，不是单一分配器，也没有 spool：各段串行，前一段释放后下一段才开始；调用方仍能
-在运行前替换 `WorkspaceManager`。
+- Frame 按每段输入、目标、结构窗口及同时存活的 scratch 求峰值。后续段仍计原始输入。原生前缀、导入和工作帧
+  在同一条时间线上计算，原生前缀生成新面时，调用方持有的原面在导入之后仍然存活。各项诊断最大值可能出自不同段，不能相加。
+- 固定尺寸 Stretch 的 `ResizeLayout` 根据实际采样路径绑定 `FrameResizeLayout` 或 `ResizeWorkspace`。
+  Frame 按非空 worker 上限计 ring、源行、输出行、tap 暂存。Stream 按实际路径计 ring、输出批次、worker 暂存和输入缓冲。
+  非 Nearest 可同步借用前一 `PlanRowSource` 的输出块，其余外部行源分批读入 staging。Nearest 单独保留一行。
+- Stream 在构造阶段之前一次预留全部拉取阶段，累加可同时存活的窗口和 ring。末级为 `PlanRowSource` 时
+  `Pipeline.Copy` 直接把已就绪的块交给 sink，其他末级按需计入转交缓冲。
+- Region 和 Tile 由租用目标的一方把目标计入一次。`TryExecuteRegion` 借用调用方的目标，只收窗口与 scratch。
+  `Image.ProcessRegion` 预留矩形加行链。缓冲式瓦片入口还要计最终整帧，编码式入口要计编码带。回退 Frame 时整帧源图已在计划内。
 
-**编译期预测与运行时用同一条带高规则**（2026-11-28 修正）：`WorkspacePlanner` 的四个后端此前都把 `DefaultBandRows`
-（128）当作字面带高传给估计器，而估计器的 `auto` 分支只有在拿到 0 时才会解析策略带与 `ExecBandRows`（frame）或
-`SequentialBands`（stream / region / tile）。于是预测用的是「1920 宽时的巧合值」：1080p 实际是 67（策略）/112–120（halo）/16
-（零 halo），窄高图（512×4000）策略带是 250，**比 128 还高，预测不再必然是上界**；流式更直接——`PlanRowSource` 按
-worker 规则取 512 行，报告按 128 行算，窗口项低报 4×（1920 宽、3 步链：报告 5.7 MiB，实际 22.6 MiB）。测试抓不到是因为
-夹具图都短于 128 行，`min(band, height)` 把两个公式压成同一个数。现在四处都原样传 `options.BandRows`（含 0），
-`WorkspacePlanTests.CompileTimePredictionUsesTheBandTheExecutorWillPick` 与
-`StreamingTests.ReportedShape_IsTheShapeThatRuns_OnATallImage`（把预测值当 `WorkspaceManager` 上限跑一遍）钉住这条。
+参见[执行调度分析](engine-scheduling.md)与 [PhysicalPlanTests](../tests/SimdImaging.Tests/PhysicalPlanTests.cs)。
 
 ### 6.3.9 区域推导（P1 缺口补齐）
 
@@ -1186,69 +1297,23 @@ ProcessReport report = ImageTranscode.From(sourcePath).GaussianBlur(1f).Run(dest
 诊断分支此前声明了该字段却从不赋值，于是 `Execute(Diagnostics=true)` 返回 null 而 `TryExecuteTo` 返回有值——
 同一条链、两个入口、两个答案。现在两者都填，且都用同一组 `EstimateForExecution` 参数算预测。
 
-#### 6.5.3 带泵：复用 `RunBand`，不新写内核
+#### 6.5.3 带泵：拉取共同的行推进核心
 
-把 `FusedExecutor.RunBand` 从「对整图 view 做 `Slice(winTop, rows)`」重构成「接收已填好的窗口 view」：
-整图路径传 `source.Slice(...)`，流式路径传从行缓存拷进去的窗口。halo 递归、边界钳制、rect 计算
-一行不改——这正是逐字节等价能成立的原因，也是验收要盯的唯一一件事。
+`PlanRowSource` 包装 `IRowSource`，`ResizeRowSource` 包装上一级源，`Pipeline.Copy` 驱动最外层源写入 sink。
+每个算子 section 对应一个 `PlanRowSource`，每条链用 §6.2.4 的 `RowChainGroup.Plan` 规划并执行。
+段与段及几何阶段同时驻留，所以编译器按阶段相加；段内依次运行的 scratch 按实际并发峰值计，不能叠加不同步骤的峰值。
 
-每带的动作：
-1. 需要 `[top−H, bottom+H)`（`H` = Σ `HaloY`，钳到图像边界）；
-2. 与上一带重叠的 `2H` 行从行缓存滑过来，其余从 `IRowSource` 读；
-3. 跑这一段；
-4. 最后一步产出的 `bandRows` 行是终值，写 `IRowSink`。
+每块先准备 `[top−ΣHaloY, bottom+ΣHaloY)` 的源行，钳到真实图像边界；重叠行从缓存移动，新增行由源继续提供。
+短读在源适配器内补齐，提前结束或非法读数抛 `InvalidDataException`。所有列 owner 共享本次发布的只读源窗口，
+推进共同状态机后写入独立列，最后由拉式驱动写 sink。源读取顺序固定，不需要线程或排队协议。
 
-内存 = 每段的窗口块数 + 每 worker scratch。块数不是常数，而是交替规则的结果（`SequentialBands.Windows`，估计器与
-执行器共用）：单步 2 块（行缓存 + 输出），两步 **3 块**（只多一块中间缓冲——最后一步写输出，第二块 ping-pong 从未被
-写过），三步及以上 4 块。段与段是拉链连接、同时驻留，所以 N 段的账是逐段相加而不是取最大。
-**这套账必须与「不流式」比较**，否则小图上它会比整图更贵：1080p 的 worker 规则给
-512 行带，一段 4 × 512 行 × 1920 × 4 B ≈ 17 MiB，比一张整帧（7.9 MiB）还大。所以行泵的带高有一条比较型上界
-（2026-11-28）：
+每个 owner 的 float scratch 随执行租约保存，跨块可换 ThreadPool 线程；列 owner 运行时禁止再次打开内层行并行。
+一个语义 section 对应一个拉取阶段。阶段内部可以有多个不同分区的组，报告分别列出组的工作量、块高与 owner 数。
+`StreamingTests.ReportedSections_AreTheStagesThatRun` 同时比较独立的逐步整图参考。
 
-```csharp
-band ≤ height / windows − 2 × Σhalo        // 窗口集合不超过一张整帧；windows = 2 / 3 / 4 (SequentialBands.Windows)
-```
-
-这条上界是"和替代方案比"，不是常数，因此任何尺寸/格式自动落位：1080p 从 512 行降到 270 行（`point-3` 冷进程峰值
-31.0 → 21.0 MiB，0.84× 对手），4K（273 行）与 8K（136 行）本来就在上界之下、数值不动。区域与 tile 不带这个上界
-（`withinOneFrame: false`）：它们从不持有整帧，卡在这里只会白丢 worker。实测见 `docs/known-gaps.md`「转码的内存交叉点」。
-
-**流式的形状就是编译后的 section**（2026-11-28 修正）：一条前向源不可能物化中间帧，所以链是**每个算子 section 一个
-`PlanRowSource`**（`CompiledPlanExecutor.CreateStreamChain`），每段的窗口按**自己的** `Σhalo` 算，段与段之间用拉链连接、
-不落帧。`TryExecuteTo` 以前用 `ExecutionPlanner` 规划、却拿原始 `ProcessingPlan` 走「整链一窗」的旧泵，于是报告里的
-`Steps`/`PredictedWorkingBytes` 描述的是另一条路；现在两个入口（plan 级与 `ImageTranscode`）都执行 `decision.Plan`，
-报告、估算、窗口第一次指向同一形状。代价是段边界不能把任何东西重置成整帧：整图路径切成「11 融合 + 9 逐步」的链，
-流式仍然是 10 个连接的窗口。`CanStream` 只回答「能不能流」，不回答「流起来贵不贵」。
-窗口用的池来自调用方（编译路径把 `pool` 透传到 `PlanRowSource`）；`ProcessingPlan.TryExecuteTo` 没有 pool 参数，
-走 `ArrayPixelPool.Shared`。
-
-**段边界的代价属于执行器，不属于链**（2026-11-28）：同一张决策表现在报两个价。整图路径的边界是**物化一帧**（写一次、
-读一次），所以它保留「省下的整帧 > 64 MiB」的流量判据；行泵的边界是**一个 stage**——2 块窗口在整个链的生命期里驻留，
-加一次整帧行拷贝，没有任何东西被物化。同一份 `Gaussian σ1.5 → Invert` 两种报价给出相反结论，实测（`fusionab` 模式，
-逐字节一致）：
-
-| | 决策（2 段） | 强制融合（1 段） |
-|---|---|---|
-| 1080p | 303.3 ms / 36.7 MiB | 298.6 ms / **30.7 MiB** |
-| 4K | 691.0 ms / 55.1 MiB | 692.9 ms / **50.4 MiB** |
-
-所以 `FusionDecision` 的入口多了 `FusionBoundary`：`ExecutionPlanner` 给 Stream 候选传 `RowPump`，其余传 `Frame`；
-`ImageTranscode` 的两处编译点明说自己为泵编译。Σhalo ≤ 32 的预算仍是两条路径共同的拒绝理由，也是泵上**唯一**剩下的
-拒绝理由。代价是 `CompileOptions.Boundary` 成了「为谁编译」的一部分：一个声明为泵、最后落到 Frame 的计划会带上泵的
-分段（字节相同，只是窗口不同）。
-
-**并行度是这条路的暗礁。** 计划路径的并行度来自**带数**：每步适配器包一层 `RowParallel.EnterNested()`，
-带内一律串行（§6.2.3），实测单带慢 4 倍。带泵若顺序出带又照搬 `EnterNested`，就会退化成单线程。因此：
-
-- 第一版（S1，已实现）：带与带之间串行（解码本来就是顺序的），每带内部恢复行并行。注意 `EnterNested` 是烘进
-  `PlanStep.Kernel` 的（`PlanSteps.cs:31/62/119/132/167`），直接调 `Kernel` 仍然是串行——带泵因此用
-  `RowParallel.EnterTopLevel()`（ThreadStatic，scope 内 `EnterNested` 变成 no-op）。没有它第一版会静默退化成
-  单线程，而且**不报错**。
-- 第二版（S2）：**测量后取消**。有序带队列原本是为了恢复带级并行，但 S1 的带内行并行已经拿到了同一件事：
-  实拍 JPEG → PNG 实测流式/整图 = **1.00 / 1.00 / 1.00×**（1280×720，point / blur / 3×3）、
-  **1.08 / 1.09 / 1.06×**（3069×2653）。差距约等于解码没有与计算重叠的那一点；换它要 S 个窗口同时在飞
-  （S = worker 数），用 ~9× 常驻内存买 ≤9% 不成立。留下的是把 `ExecuteOptions.MaxDegreeOfParallelism`
-  接进带泵（`RowParallel.EnterTopLevel(degree)`，已完成）——这才是那个参数该有的行为。
+`PhysicalRows` 在绑定时调用 `SchedulePlanner.Pump` 和 `RowChainGroup.Plan`，估算方和执行方直接读取绑定结果。
+流式/区域的预算只覆盖自己持有的窗口与 scratch，sink、codec 缓冲和最终图像由各自的所有者计费。
+历史带泵的 2/3/4 窗口规则及逐步骤行协作已被共同行链替代；旧实测仅用于说明当时的取舍。
 
 #### 6.5.4 不能流式时，物化并说明原因
 
@@ -1314,34 +1379,23 @@ R ──expand(ΣHaloX, ΣHaloY)──► W ──clamp(图像)──► W'
 
 #### 6.6.2 等价性
 
-记 `h_k`、`Hx=ΣHaloX`、`Hy=ΣHaloY`，窗口 `W = expand(R, Hx, Hy) ∩ image`。归纳：第 k 步写出的像素 q，若到窗口
-每条**非图像边**的距离 ≥ `Σ_{j≤k} h_j`，则值与整图相同。k=0 时源是真像素；k→k+1 时 q 的支撑全落在 P(k) 成立区，
-q 离视图边 ≥ halo 时算子内 clamp 不作用于 q；距离不足的那条边必是图像边（否则窗口会继续外扩），此时 clamp 与
-整图路径一致。最后一步 `ρ=Hy/Hx`，R 内所有点满足。三条支撑事实：`RunWindow` 的 rect 跨满窗口宽；
-`PlanSteps.Neighborhood` 只保留内圈行；声明的 halo 必须等于真实支撑（`AGENTS.md` 已写死）。
+`SourceWindow` 沿 footprint 反向映射得到区域所需的源矩形；当前区域后端只接受 identity 与 constant-halo。
+`RegionInput` 保留原图高度与源坐标，`RowChainGroup` 按目标区域的真实起点推进同一个 `RowChain`，
+源缓存只发布实际所需行。边缘钳制发生在真实图像边界；内部边缘由完整支撑区遮住，不能把区域边界当作图像边界。
 
-竖直方向同理，但注意 `RunWindow` 传的是 `band:0, bandRows:winH, winTop:0`，于是每一步都写满整个窗口（`dstTop=max(0,−remaining)=0`、`dstBottom=min(winH, winH+remaining)=winH`）。代价是 steps≥2 时比带泵多算
-`(步数−1)×窗口`；换来的是「不读池里未初始化的字节」和零改动。实测前先记账（见 `known-gaps.md`）。
+整图、流式、区域长链测试及非均匀 halo 矩阵逐字节比较独立的 `AllowFusion=false` 参考；
+底行、单行、小图与块高超过图高均覆盖。正确的 halo 声明仍是等价性的前提。
 
 #### 6.6.3 内存
 
-```
-windows      = 步数 > 1 ? 4 : 2                       // 源窗 + 输出窗（+ 两步 ping-pong ×2）
-windowBytes  = min(W, R.Width+2Hx) · min(H, bandRows+2Hy) · bpp
-estimate     = windows·windowBytes + perWorkerScratch·workers   // 只算执行器自己租的窗口
-target       = R.Width · R.Height · bpp                         // 租它的人在 Rent 之前预留
-sourcePeak   ≈ 一个段缓冲（复用）
-```
-与图像总尺寸无关：`windowBytes` 只含 R 与 halo。目标矩形不在 `RegionExecutor` 的 estimate 里：`Image.ProcessRegion`
-在 `Rent` 之前经 `TargetBuffer` 预留，tile 走查预留它自己的一块 tile，`ProcessingPlan.TryExecuteRegion` 的
-destination 是调用方的。占用峰值仍是「目标 + 窗口 + scratch」，但每一项只记一次。
-`ExecuteOptions.MaxWorkingBytes` 事前拒绝，规则与带泵同文；`RegionOptions.MaxSegmentBytes` 事前拒绝单段过大的页。实测见 §6.6.5。
+区域与 tile 使用 §6.2.4 的窗口公式，`WorkspacePlanner` 与 `RegionExecutor` 读取同一个 `PhysicalRows` 布局。
+结构项为 owner 窗口、私有尾行与共享源缓存；scratch 是同一次调用的并发峰值，按 `WorkspaceScope` 分开计费。
+目标矩形由租用方经 `TargetBuffer` 在 Rent 前预留，`ProcessingPlan.TryExecuteRegion` 的目标由调用方持有。
+占用峰值为目标 + 窗口 + scratch，每项只计一次；无算子时直接复制，不租窗口。
 
-窗口高度的上界不能由首带探测得到：页面顶部会把上侧 halo 钳掉，首带反而最矮。`RegionExecutor` 改用与
-`PlanRowSource` 相同的公式 `min(bandRows, region.Height) + 2ΣHaloY`（再钳到页高）；区域后端只接受 identity /
-constant-halo footprint，所以它与 footprint 推导等价。`ProcessRegion_AtTheTopAcrossManyBands_MatchesLoadApplyCrop`
-覆盖顶部多 band 的场景（修复前会在 `Slice` 处越界）。`perWorkerScratch` 的乘法也读 `WorkspaceScope`：
-`WholeImage` 只算一份，与 Frame 的 `MemoryEstimator` 同规则。
+窗口尺寸取真实源高与块高的上界，不使用首带在顶部被裁短的观测值。它只随目标区域、局部支撑与工作块增长，
+不会物化整幅源图。`MaxWorkingBytes` 在执行前拒绝；`RegionOptions.MaxSegmentBytes` 约束 codec 的单段。
+`WorkingSet_DoesNotGrowWithTheSource` 用 512² 与 100000² 源的同一 64² 区域检查这一边界。
 
 #### 6.6.4 拒绝表
 
@@ -1875,4 +1929,3 @@ Console.WriteLine($"Tier: Avx512={SimdTier.Avx512} Avx2={SimdTier.Avx2} V128={Si
 （§4.1 的「是否转换由任务要求决定」），但 YUV 原生算子仍然没有需求证据。P6 停在「不做」是决策；
 两者与「暂时没轮到」不是一回事。P3 的结项方式不同：它要的证据本来就是「有真实数据时门禁真的跑」，
 2026-12-05 在本机补齐了这份数据，没有新增任何功能。
-

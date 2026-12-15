@@ -3,7 +3,6 @@ using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing;
 using SimdImaging.Processing.Compilation;
-using SimdImaging.Processing.Fusion;
 using SimdImaging.Processing.Geometry;
 
 namespace SimdImaging;
@@ -255,11 +254,13 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
 
             int width;
             int height;
+            bool readerStreams;
             using (var reader = ImageCodecs.OpenRowReader(rowStream, MediaContractAdapter.ToCodecPixelFormat(working), decode,
                        leaveOpen: true, cancellationToken))
             {
                 width = reader.Width;
                 height = reader.Height;
+                readerStreams = reader.IsStreaming;
             }
 
             // A whole-input load cannot stream before the decoder has settled its size; the compiler would pick
@@ -279,12 +280,26 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
                 // This plan is compiled to be streamed, so its boundaries are stages rather than frames. When the
                 // decoder needs the whole input the sink below is absent and the compiler falls back to Frame; the
                 // segmentation it gets is the pump's, which is byte-identical and only changes window sizes.
-                Boundary = FusionBoundary.RowPump,
                 Sink = wholeInput ? SinkCapabilities.None : SinkCapabilities.RowWritable,
                 Execute = _options.Execute,
             });
 
             var explanation = PlanExplanation.From(compiled);
+            if (explanation.Backend == PlanBackend.Stream && !readerStreams)
+            {
+                // The encoder has not been opened. Report only the known input-side exposure.
+                var footprint = CodecFootprint.Bind(width, height, working, readerStreams);
+                var workspace = explanation.Workspace;
+                explanation = explanation with
+                {
+                    Workspace = workspace with
+                    {
+                        Unmanaged = workspace.Unmanaged.Select(term => term.Name == "codec buffers"
+                            ? term with { Note = footprint.Describe(workspace.PredictedBytes) + ", encoder pending" }
+                            : term).ToArray(),
+                    },
+                };
+            }
             if (twoPass)
                 explanation = explanation with
                 {
@@ -388,6 +403,8 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
                 {
                     PeakWorkingBytes = workspace.PeakBytes,
                     PredictedWorkingBytes = _predictedBytes,
+                    Steps = report.Codec == default ? report.Execution.Steps :
+                        [.. report.Execution.Steps, report.Codec.Describe(_predictedBytes)],
                 },
             };
         }
@@ -625,7 +642,6 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
         SourceFormat = WorkingFormat.Rgba8,
         Source = SourceCapabilitiesFor(),
         Sink = SinkCapabilities.RowWritable,
-        Boundary = FusionBoundary.RowPump,
         Execute = _options.Execute,
     };
 
@@ -753,7 +769,6 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
             Source = SourceCapabilitiesFor(),
             Sink = SinkCapabilities.RowWritable,
             // Compiled for the pump it is about to build: a section boundary here is a stage, not a frame.
-            Boundary = FusionBoundary.RowPump,
             Execute = _options.Execute,
         });
 
@@ -883,7 +898,8 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
                 Execute = _options.Execute,
             });
 
-            _predictedBytes = predicted + compiled.Workspace.BoundedBytes;
+            // The region owner group has been released. Its result is the resize input, already in both peaks.
+            _predictedBytes = Math.Max(predicted, compiled.Workspace.BoundedBytes);
             var buffer = CompiledPlanExecutor.ExecuteFrame(compiled, regionImage[0].Pixels.View,
                 _options.Region?.Pool, _options.Execute);
             var resized = regionImage.ReplaceBuffer(buffer);

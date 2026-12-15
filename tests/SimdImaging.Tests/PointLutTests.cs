@@ -10,6 +10,34 @@ namespace SimdImaging.Tests;
 public class PointLutTests
 {
     [Fact]
+    public void ByteTable_BatchesTheEntireDomainWithoutMixingChannels()
+    {
+        using var input = WorkingBuffer.Rent(256, 1, WorkingFormat.Rgba8);
+        var row = input.View.Row(0);
+        for (var i = 0; i < row.Length; i++) row[i] = (byte)(i / 4 + 43 * (i % 4));
+        var calls = 0;
+        using var result = PointLut.ApplyRgba8(input.View, null, (pixels, width) =>
+        {
+            calls++;
+            for (var x = 0; x < width; x++)
+            {
+                pixels[x * 4] = 1 - pixels[x * 4];
+                pixels[x * 4 + 1] = 0;
+                pixels[x * 4 + 3] = 1;
+            }
+        });
+        var actual = result.View.Row(0);
+        for (var i = 0; i < row.Length; i += 4)
+        {
+            actual[i].ShouldBe((byte)(255 - row[i]));
+            actual[i + 1].ShouldBe((byte)0);
+            actual[i + 2].ShouldBe(row[i + 2]);
+            actual[i + 3].ShouldBe((byte)255);
+        }
+        calls.ShouldBeLessThan(16);
+    }
+
+    [Fact]
     public void Rgba8_LutMatchesScalarTwinExactly()
     {
         var random = new Random(20261106);
@@ -73,12 +101,17 @@ public class PointLutTests
         new(1f, 1f),
     ];
 
-    [Fact]
-    public void MatrixVectorPack_MatchesScalarTwinExactly()
+    [Theory]
+    [InlineData(7)]
+    [InlineData(8)]
+    [InlineData(9)]
+    [InlineData(15)]
+    [InlineData(16)]
+    [InlineData(37)]
+    public void MatrixVectorPack_MatchesScalarTwinExactly(int width)
     {
-        // 37 pixels per row is not a multiple of 4, so the tail of the pack loop is exercised too.
         var random = new Random(90210);
-        const int width = 37, height = 11;
+        const int height = 11;
         var data = new byte[width * height * 4];
         random.NextBytes(data);
 
@@ -90,6 +123,8 @@ public class PointLutTests
         {
             ("Sepia", v => PointOps.Sepia(v)),
             ("HueRotate", v => PointOps.HueRotate(v, 63f)),
+            ("Grayscale", v => PointOps.Grayscale(v, true)),
+            ("Saturation", v => PointOps.Saturation(v, 1.6f)),
             ("ColorMatrix", v => PointOps.ColorMatrix(v,
                 [0.9f, 0.1f, 0f, 0.02f, 0f, 1.1f, -0.1f, 0f, 0.05f, 0f, 0.8f, -0.01f])),
         };

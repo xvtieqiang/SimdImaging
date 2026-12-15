@@ -44,6 +44,14 @@ public static class IccTransformOps
     {
         var from = sourceProfile.IsEmpty ? null : IccProfile.Parse(sourceProfile);
         var to = destinationProfile.IsEmpty ? null : IccProfile.Parse(destinationProfile);
+        return TransformPrepared(source, from, to, pool);
+    }
+
+    /// <summary>Runs immutable, already parsed profiles. Plans use this form so profile tables are built once
+    /// with the operator and reused across frames and batch entries.</summary>
+    internal static WorkingBuffer TransformPrepared(PixelView source, IccProfile? from, IccProfile? to,
+        IPixelPool? pool = null)
+    {
         if (from is null && to is null)
             return Geometry.Transforms.Copy(source, pool);
 

@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Collections.Concurrent;
 
 namespace SimdImaging.Abstractions;
 
@@ -13,8 +12,8 @@ namespace SimdImaging.Abstractions;
 /// <para>
 /// <b><see cref="Rent"/> must be thread-safe.</b> A fused segment rents its band windows from inside the band
 /// workers, so one <c>Execute</c> on a 16-core machine makes up to sixteen concurrent calls; a pool that keeps a
-/// plain list of free blocks corrupts it on the first fused chain. <see cref="ArrayPixelPool"/> uses concurrent
-/// collections for exactly this reason.
+/// plain list of free blocks corrupts it on the first fused chain. <see cref="ArrayPixelPool"/> locks its
+/// retained large-buffer buckets for exactly this reason.
 /// </para>
 /// <para>
 /// Contents are undefined and the engine never assumes otherwise: a kernel that leaves part of its destination
@@ -40,7 +39,8 @@ public interface IPixelPool
 /// shape: a 4K Rgba8 frame is 33 MiB, which lands in the 64 MiB bucket — one live frame costs two. Measured
 /// on a six-step 4K chain, the shared pool held 462 MiB of managed heap where the plan itself needs two
 /// frames (66 MiB). Above 4 MiB the rounding waste exceeds the allocation saving, so those requests are
-/// served from buckets sized to whole mebibytes and capped at <see cref="MaxPerSize"/> retained arrays.
+/// served from buckets sized to whole mebibytes and capped at <see cref="MaxPerSize"/> retained arrays per
+/// size, with a shared byte limit across all sizes (see <see cref="SetRetainedBytesLimit"/>).
 /// </para>
 /// <para>Below the threshold the per-request waste is at most a few hundred KiB and the shared pool's
 /// cross-process reuse is worth more than exact sizing.</para>
@@ -59,7 +59,38 @@ public sealed class ArrayPixelPool : IPixelPool
     private const int GranuleShift = 20; // 1 MiB
 
     private readonly ArrayPool<byte> _pool;
-    private readonly ConcurrentDictionary<int, ConcurrentBag<byte[]>> _exact = new();
+    /// <summary>Total idle large-buffer budget. Two rounded 8K Rgba8 frames fit within it.</summary>
+    public const long DefaultRetainedBytes = 256L << 20;
+
+    private readonly object _gate = new();
+    private readonly Dictionary<int, Bucket> _exact = new();
+    private readonly LinkedList<int> _lru = new();
+    private long _retainedBytes;
+    private long _retainedBytesLimit = DefaultRetainedBytes;
+
+    private sealed class Bucket(LinkedListNode<int> node)
+    {
+        internal readonly LinkedListNode<int> Node = node;
+        internal readonly Stack<byte[]> Buffers = new();
+    }
+
+    /// <summary>Idle large-buffer bytes retained across all size buckets. Small buffers belong to ArrayPool.</summary>
+    public long RetainedBytes { get { lock (_gate) return _retainedBytes; } }
+
+    /// <summary>Maximum idle large-buffer bytes, independent of the sizes callers request.</summary>
+    public long RetainedBytesLimit { get { lock (_gate) return _retainedBytesLimit; } }
+
+    /// <summary>Changes the large-buffer retention budget and evicts oldest buckets until it fits. Live buffers
+    /// remain valid; a buffer larger than the limit is served normally and dropped on return.</summary>
+    public void SetRetainedBytesLimit(long bytes)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(bytes);
+        lock (_gate)
+        {
+            _retainedBytesLimit = bytes;
+            EvictToFit(0);
+        }
+    }
 
     /// <summary>Creates a pool over <paramref name="pool"/>, or <see cref="ArrayPool{T}.Shared"/> when null.</summary>
     public ArrayPixelPool(ArrayPool<byte>? pool = null) => _pool = pool ?? ArrayPool<byte>.Shared;
@@ -68,27 +99,83 @@ public sealed class ArrayPixelPool : IPixelPool
     public IMemoryOwner<byte> Rent(int length)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(length);
+        if (length > Array.MaxLength)
+            throw new ArgumentOutOfRangeException(nameof(length), "The buffer exceeds the maximum array length.");
 
         if (length <= ExactThreshold)
             return new Owner(_pool, _pool.Rent(length));
 
-        var granules = (length + (1 << GranuleShift) - 1) >> GranuleShift;
-        var bag = _exact.GetOrAdd(granules, static _ => new ConcurrentBag<byte[]>());
-        return bag.TryTake(out var reused)
-            ? new ExactOwner(bag, reused)
-            : new ExactOwner(bag, new byte[granules << GranuleShift]);
+        var capacity = (int)Math.Min(Array.MaxLength,
+            ((long)length + (1 << GranuleShift) - 1) >> GranuleShift << GranuleShift);
+        byte[]? reused = null;
+        lock (_gate)
+        {
+            if (_exact.TryGetValue(capacity, out var bucket))
+            {
+                reused = bucket.Buffers.Pop();
+                _retainedBytes -= reused.Length;
+                _lru.Remove(bucket.Node);
+                if (bucket.Buffers.Count == 0)
+                    _exact.Remove(capacity);
+                else
+                    _lru.AddFirst(bucket.Node);
+            }
+        }
+        return new ExactOwner(this, reused ?? GC.AllocateUninitializedArray<byte>(capacity));
     }
 
     /// <summary>Drops every retained large buffer; the next rent allocates again.</summary>
     public void Trim()
     {
-        foreach (var bag in _exact.Values)
-            while (bag.TryTake(out _)) { }
+        lock (_gate)
+        {
+            _exact.Clear();
+            _lru.Clear();
+            _retainedBytes = 0;
+        }
+    }
+
+    private void ReturnExact(byte[] array)
+    {
+        lock (_gate)
+        {
+            if (array.Length > _retainedBytesLimit)
+                return;
+            if (_exact.TryGetValue(array.Length, out var existing) && existing.Buffers.Count >= MaxPerSize)
+                return;
+            EvictToFit(array.Length);
+            if (!_exact.TryGetValue(array.Length, out var bucket))
+            {
+                bucket = new Bucket(_lru.AddFirst(array.Length));
+                _exact.Add(array.Length, bucket);
+            }
+            else
+            {
+                _lru.Remove(bucket.Node);
+                _lru.AddFirst(bucket.Node);
+            }
+            bucket.Buffers.Push(array);
+            _retainedBytes += array.Length;
+        }
+    }
+
+    private void EvictToFit(long incoming)
+    {
+        while (_retainedBytes > _retainedBytesLimit - incoming && _lru.Last is { } node)
+        {
+            var bucket = _exact[node.Value];
+            _retainedBytes -= bucket.Buffers.Pop().Length;
+            if (bucket.Buffers.Count == 0)
+            {
+                _exact.Remove(node.Value);
+                _lru.Remove(node);
+            }
+        }
     }
 
     private sealed class Owner : IMemoryOwner<byte>
     {
-        private ArrayPool<byte>? _pool;
+        private readonly ArrayPool<byte> _pool;
         private byte[]? _array;
 
         public Owner(ArrayPool<byte> pool, byte[] array)
@@ -103,21 +190,20 @@ public sealed class ArrayPixelPool : IPixelPool
 
         public void Dispose()
         {
-            var pool = Interlocked.Exchange(ref _pool, null);
             var array = Interlocked.Exchange(ref _array, null);
-            if (pool is not null && array is not null)
-                pool.Return(array);
+            if (array is not null)
+                _pool.Return(array);
         }
     }
 
     private sealed class ExactOwner : IMemoryOwner<byte>
     {
-        private ConcurrentBag<byte[]>? _bag;
+        private readonly ArrayPixelPool _pool;
         private byte[]? _array;
 
-        public ExactOwner(ConcurrentBag<byte[]> bag, byte[] array)
+        public ExactOwner(ArrayPixelPool pool, byte[] array)
         {
-            _bag = bag;
+            _pool = pool;
             _array = array;
         }
 
@@ -127,13 +213,9 @@ public sealed class ArrayPixelPool : IPixelPool
 
         public void Dispose()
         {
-            var bag = Interlocked.Exchange(ref _bag, null);
             var array = Interlocked.Exchange(ref _array, null);
-
-            // Count is approximate under concurrency, so a burst can briefly retain one extra array. That is
-            // the safe direction: over-retaining by one is bounded, under-retaining would need a lock.
-            if (bag is not null && array is not null && bag.Count < MaxPerSize)
-                bag.Add(array);
+            if (array is not null)
+                _pool.ReturnExact(array);
         }
     }
 }

@@ -180,6 +180,9 @@ public readonly record struct PixelSemantics(PixelDomain Domain, AlphaPolicy Alp
     internal static PixelSemantics EncodedFloat { get; } = new(
         PixelDomain.Encoded, AlphaPolicy.Preserve, Precision.SingleRoundFloat);
 
+    /// <summary>Filtering in premultiplied float, followed by straight-alpha output.</summary>
+    internal static PixelSemantics EncodedPremultiplied { get; } = EncodedFloat with { Alpha = AlphaPolicy.Premultiplied };
+
     /// <summary>Encoded samples, alpha preserved, exact integer arithmetic (byte tables).</summary>
     internal static PixelSemantics EncodedInteger { get; } = new(
         PixelDomain.Encoded, AlphaPolicy.Preserve, Precision.IntegerExact);

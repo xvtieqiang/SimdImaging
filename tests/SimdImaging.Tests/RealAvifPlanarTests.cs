@@ -126,12 +126,13 @@ public class RealAvifPlanarTests
 
             var bpp = target.BytesPerPixel();
             var scale = target == WorkingFormat.Rgba8 ? 255.0 : 65535.0;
+            var maxCodeDifference = target == WorkingFormat.Rgba8 ? 1 : 257;
             var samples = 0;
-            for (var y = 0; y < ours.Height; y += Math.Max(1, ours.Height / 24))
+            for (var y = 0; y < ours.Height; y++)
             {
                 var ourRow = ours.View.Row(y);
                 var theirRow = reference[0].Pixels.View.Row(y);
-                for (var x = 0; x < ours.Width; x += Math.Max(1, ours.Width / 32))
+                for (var x = 0; x < ours.Width; x++)
                 {
                     var offset = x * bpp;
                     for (var c = 0; c < 3; c++)
@@ -142,9 +143,13 @@ public class RealAvifPlanarTests
                         var b = reference.Format == WorkingFormat.Rgba8
                             ? theirRow[offset + c]
                             : BitConverter.ToUInt16(theirRow[(offset + c * 2)..]);
-                        var diff = Math.Abs(a / scale - b / scale) * 255.0;
-                        diff.ShouldBeLessThanOrEqualTo(1.0,
-                            $"{name} at ({x},{y}) channel {c}: planar and RGBA paths disagree by {diff:F2}/255");
+                        var codeDifference = Math.Abs((long)a - b);
+                        if (codeDifference > maxCodeDifference)
+                        {
+                            var diff = codeDifference * 255.0 / scale;
+                            diff.ShouldBeLessThanOrEqualTo(1.0,
+                                $"{name} at ({x},{y}) channel {c}: planar and RGBA paths disagree by {diff:F2}/255");
+                        }
                     }
 
                     samples++;

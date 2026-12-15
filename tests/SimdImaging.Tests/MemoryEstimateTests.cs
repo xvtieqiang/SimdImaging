@@ -11,6 +11,7 @@ namespace SimdImaging.Tests;
 /// executor rents its buffers, so it sees the plan-owned working set exactly, with no sampling and no GC
 /// guesswork.
 /// </summary>
+[Collection(MemoryBudgetCollection.Name)]
 public class MemoryEstimateTests : IDisposable
 {
     public MemoryEstimateTests() => MemoryBudget.ResetForTests();
@@ -44,6 +45,24 @@ public class MemoryEstimateTests : IDisposable
     }
 
     [Theory]
+    [InlineData(3840, 2160)]
+    [InlineData(1920, 1080)]
+    [InlineData(200, 2400)]
+    public void AutomaticBandGeometryEstimate_MatchesTheConcretePlan(int width, int height)
+    {
+        using var source = Image.Create(width, height, WorkingFormat.Rgba8);
+        var plan = new ProcessingPlan();
+        for (var i = 0; i < 4; i++)
+            plan.Add(PlanOps.GaussianBlur(1)).Add(PlanOps.Invert());
+        var options = new ExecuteOptions { MaxDegreeOfParallelism = 16 };
+
+        var concrete = MemoryEstimator.Estimate(source[0].Pixels.View, plan, options);
+        var geometry = MemoryEstimator.Estimate(width, height, WorkingFormat.Rgba8, plan.Steps, options);
+        geometry.ShouldBe(concrete,
+            "the compiler and executor must choose the same automatic band before scheduling shared windows");
+    }
+
+    [Theory]
     [InlineData(4, 2048)]
     [InlineData(300, 2400)]
     public void ResizeEstimate_IncludesVerticalTapScratch(int tapsY, long expectedTapScratch)
@@ -58,7 +77,8 @@ public class MemoryEstimateTests : IDisposable
         var ringRows = Math.Min(64, tapsY + 2);
         var rowScratch = (64L * 4 + stride + stride * ringRows) * sizeof(float);
 
-        var estimate = Resample.EstimateWorkingBytes(source.View, width, height, tapsY, nearest: false, degree);
+        var estimate = new ResizeLayout(64, 64, source.Format, width, height, Resampler.Bicubic,
+            8, tapsY, false, 0, 0).Frame(degree).PeakBytes;
 
         estimate.ShouldBe(input + output + rowScratch + expectedTapScratch);
     }
@@ -71,18 +91,17 @@ public class MemoryEstimateTests : IDisposable
             sourceHeight: 1024,
             destWidth: 8,
             destHeight: 1024,
-            tapsY: 300,
+            tapsX: 1, tapsY: 300,
             nearest: false,
             format: WorkingFormat.Rgba8,
             options: new ExecuteOptions { MaxDegreeOfParallelism = 1024 });
 
-        var pullWorkers = RowParallel.ResolveWorkers(8, ResizeWorkspace.MaxChunkRows, 1024);
-        // Emit parallelises one batch of OutputBatchRows rows, and below the 64 K pixel gate it runs on one
-        // thread: 8x64 = 512 pixels. The estimate charges one worker row, not sixty-four. The row scratch is the
-        // larger of the two passes, so it is still the pull figure.
-        var emitWorkers = 1;
-        workspace.Workers.ShouldBe(Math.Max(pullWorkers, emitWorkers));
-        var tapWorkers = emitWorkers;
+        // The vertical batch performs 8 * 64 * 300 visits. The former 16-tap credit cap
+        // hid that work. Only the emit team needs tap arrays, and it has eight row grains.
+        workspace.PullDegree.ShouldBe(1);
+        workspace.EmitDegree.ShouldBe(ResizeWorkspace.OutputBatchRows / 8);
+        workspace.Workers.ShouldBe(workspace.EmitDegree);
+        var tapWorkers = workspace.EmitDegree;
         workspace.WorkerTapBytes.ShouldBe((long)tapWorkers * 300 * (sizeof(int) + sizeof(float)));
     }
     [Fact]
@@ -93,7 +112,7 @@ public class MemoryEstimateTests : IDisposable
             sourceHeight: 1024,
             destWidth: 512,
             destHeight: 1,
-            tapsY: 300,
+            tapsX: 1, tapsY: 300,
             nearest: false,
             format: WorkingFormat.Rgba8,
             options: new ExecuteOptions { MaxDegreeOfParallelism = 1024 });
@@ -226,7 +245,7 @@ public class MemoryEstimateTests : IDisposable
     }
 
     [Fact]
-    public void DehazeWorkspace_IncludesItsReturnedFrame()
+    public void DehazeWorkspace_ExcludesItsAdoptedOutputAndCoversActiveScratch()
     {
         const int width = 96;
         const int height = 64;
@@ -244,7 +263,7 @@ public class MemoryEstimateTests : IDisposable
 
             using var result = DehazeOps.Dehaze(source.View, patchRadius: 2, refineRadius: 0, pool: pool);
 
-            declared.ShouldBeGreaterThanOrEqualTo(pool.PeakBytes + FloatScratch.PeakLiveBytes,
+            declared.ShouldBeGreaterThanOrEqualTo(FloatScratch.PeakLiveBytes,
                 $"declared {declared}, destination {pool.PeakBytes}, active scratch {FloatScratch.PeakLiveBytes}");
         }
         finally
@@ -358,7 +377,7 @@ public class MemoryEstimateTests : IDisposable
         const int width = 80;
         const int rows = 24;
         var resultBytes = (long)width * rows * WorkingFormat.Rgba32F.BytesPerPixel();
-        var declared = PlanOps.Grayscale().Scratch!(width, rows, rows, WorkingFormat.Rgba32F);
+        var declared = PlanOps.Threshold(0.5f).Scratch!(width, rows, rows, WorkingFormat.Rgba32F);
 
         declared.ShouldBeGreaterThanOrEqualTo(resultBytes + (width * 4L * sizeof(float)));
     }
@@ -375,13 +394,13 @@ public class MemoryEstimateTests : IDisposable
     }
 
     [Fact]
-    public void GlobalWorkspace_IncludesTheResultBufferReturnedToItsAdapter()
+    public void GlobalWorkspace_ExcludesTheOutputBufferTransferredToTheExecutor()
     {
         const int width = 80;
         const int height = 40;
         var declared = PlanOps.Vignette().Scratch!(width, height, height, WorkingFormat.Rgba16);
 
-        declared.ShouldBe((long)width * height * WorkingFormat.Rgba16.BytesPerPixel());
+        declared.ShouldBe(0L);
     }
 
     [Fact]
@@ -487,7 +506,7 @@ public class MemoryEstimateTests : IDisposable
         estimate.PeakBytes.ShouldBe((2 * fullBytes) + fullBytes);
     }
     [Fact]
-    public void PixelViewEstimatorUsesTheSameFusionThresholdAsExecution()
+    public void PixelViewEstimatorUsesTheSameRowChainAsExecution()
     {
         using var source = WorkingBuffer.Rent(640, 360, WorkingFormat.Rgba8);
         var plan = new ProcessingPlan { BandRows = 64 }
@@ -498,8 +517,12 @@ public class MemoryEstimateTests : IDisposable
         var stepwiseEstimate = MemoryEstimator.Estimate(source.Width, source.Height, source.Format, plan.Steps,
             new ExecuteOptions { AllowFusion = false, MaxDegreeOfParallelism = 1 }, plan.BandRows);
 
-        publicEstimate.PlanScratchBytes.ShouldBe(stepwiseEstimate.PlanScratchBytes);
-        publicEstimate.PeakBytes.ShouldBe(stepwiseEstimate.PeakBytes);
+        // The fused estimate includes both rings and the worker windows.
+        using var actual = plan.ExecuteWithOptions(source.View,
+            new ExecuteOptions { MaxDegreeOfParallelism = 1, Diagnostics = true }, out var report);
+        report!.SegmentCount.ShouldBe(1);
+        report.Execution!.PredictedWorkingBytes.ShouldBe(publicEstimate.PeakBytes);
+        publicEstimate.PeakBytes.ShouldBeLessThan(stepwiseEstimate.PeakBytes);
     }
     [Fact]
     public void PixelViewEstimatorUsesTheActualDynamicBandHeight()
@@ -511,22 +534,16 @@ public class MemoryEstimateTests : IDisposable
             using var source = WorkingBuffer.Rent(1280, 4096, WorkingFormat.Rgba8);
             var plan = new ProcessingPlan()
                 .Add(PlanOps.Invert())
-                .Add(PlanOps.Contrast(1.1f));
-            // The policy band here is 192 rows; the executor then shrinks it for a halo-free chain, because the
-            // band loop is pure streaming and what matters is that both buffers stay in cache. The public
-            // estimator must report the band the executor actually uses.
+                .Add(PlanOps.Grayscale());
+            // The policy band is 192 rows. Independent frame rows use the smaller cache budget.
             var policyBandRows = plan.BandRowsFor(source.Width, source.Height);
             policyBandRows.ShouldBe(192);
-            var segments = FusionDecision.PlanSegments(plan.Steps, source.Width, source.Height,
-                source.Format.BytesPerPixel(), allowFusion: true, forceFusion: false);
-            var actualBandRows = FusionDecision.ExecBandRows(plan.Steps, segments, source.Width, source.Height,
-                source.Format.BytesPerPixel(), policyBandRows);
+            var actualBandRows = plan.Bind(source.Width, source.Height, source.Format,
+                new ExecuteOptions { MaxDegreeOfParallelism = 1 }).Segments[0].Layout.BlockRows;
 
-            // The cache budget decides this height, so assert the budget rather than a literal: at 1280 wide
-            // Rgba8 the 192 KiB target is 38 rows, and pinning that number here is what let the old 8..16 clamp
-            // keep a fifth of the budget it was given without any test noticing.
-            actualBandRows.ShouldBe(FusionDecision.PointBandBytes / (source.Width * source.Format.BytesPerPixel()),
-                "a halo-free fused segment spends its whole cache budget on band height");
+            actualBandRows.ShouldBe(38);
+            ((long)actualBandRows * source.Width * source.Format.BytesPerPixel())
+                .ShouldBeLessThanOrEqualTo(FusionDecision.PointBandBytes);
 
             var publicEstimate = MemoryEstimator.Estimate(source.View, plan, new ExecuteOptions { MaxDegreeOfParallelism = 1 });
             var geometryEstimate = MemoryEstimator.Estimate(source.Width, source.Height, source.Format, plan.Steps,
@@ -573,9 +590,7 @@ public class MemoryEstimateTests : IDisposable
 
         // The default fusion window is not the non-fused worker band height. With degree four the default
         // stepwise policy creates four worker-sized bands; the adapter sees that band plus its two-sided halo.
-        var bandRows = ProcessingPlan.DefaultBandRows;
-        var stepwiseRows = ProcessingPlan.ResolveStepwiseRows(1080, bandRows, 4,
-            useDefaultPolicy: true);
+        const int stepwiseRows = 1080 / 4;
         var rows = Math.Min(1080, stepwiseRows + (2 * 4));
         estimate.PerWorkerBytes.ShouldBe(RichardsonLucyOps.ScratchBytes(1920, rows, WorkingFormat.Rgba8));
 
@@ -663,10 +678,8 @@ public class MemoryEstimateTests : IDisposable
     [Fact]
     public void Estimate_ReportsBandWindowsWhenTheHaloIsTallerThanTheBand()
     {
-        // Four ±8-row steps on an 8-row band stack into a 72-row window: nine bands tall, so the executor holds
-        // more than one image, which is exactly what the working-set ceiling exists to catch. Rgba32F is used
-        // because each avoided frame is 33 MB: three intermediates clear the 64 MiB traffic rule while Σhalo = 32
-        // stays inside the halo budget — fusion is still the path this test is about.
+        // This is an allocation invariant for one fused group, independent of whether the
+        // automatic cost model would repartition these four generic neighbourhood adapters.
         var plan = new ProcessingPlan { BandRows = 8 };
         for (var i = 0; i < 4; i++)
         {
@@ -675,13 +688,13 @@ public class MemoryEstimateTests : IDisposable
         }
 
         var fused = MemoryEstimator.Estimate(1920, 1080, WorkingFormat.Rgba32F, plan.Steps,
-            new ExecuteOptions { MaxDegreeOfParallelism = 16 });
+            new ExecuteOptions { MaxDegreeOfParallelism = 16, ForceFusion = true }, plan.BandRows);
         var unfused = MemoryEstimator.Estimate(1920, 1080, WorkingFormat.Rgba32F, plan.Steps,
             new ExecuteOptions { AllowFusion = false, MaxDegreeOfParallelism = 16 });
 
         fused.PlanScratchBytes.ShouldBeGreaterThan(0);
-        fused.PlanScratchBytes.ShouldBeGreaterThan(unfused.PlanScratchBytes);
-        fused.PeakBytes.ShouldBeGreaterThan(unfused.PeakBytes);
+        fused.PlanScratchBytes.ShouldBeLessThanOrEqualTo(32L << 20);
+        fused.PlanScratchBytes.ShouldBeLessThan(unfused.PlanScratchBytes);
     }
 
     /// <summary>
@@ -720,7 +733,7 @@ public class MemoryEstimateTests : IDisposable
     }
 
     [Fact]
-    public void FusedWorkspaceCountsDownstreamHaloInEarlierOperatorAdapterWindows()
+    public void RowChainScratchUsesEachOperatorsOwnSupport()
     {
         const int width = 64;
         const int height = 256;
@@ -732,22 +745,18 @@ public class MemoryEstimateTests : IDisposable
         var plan = new ProcessingPlan { BandRows = bandRows }.Add(first).Add(second).Add(third);
         var estimate = MemoryEstimator.Estimate(width, height, WorkingFormat.Rgba8, plan.Steps,
             new ExecuteOptions { MaxDegreeOfParallelism = 1 }, bandRows);
-        var firstWindowRows = bandRows + (2 * halo * 3);
-        var secondWindowRows = bandRows + (2 * halo * 2);
-        var thirdWindowRows = bandRows + (2 * halo);
-        var expectedPerWorker = Math.Max(
-            first.Scratch!(width, height, firstWindowRows, WorkingFormat.Rgba8),
-            Math.Max(second.Scratch!(width, height, secondWindowRows, WorkingFormat.Rgba8),
-                third.Scratch!(width, height, thirdWindowRows, WorkingFormat.Rgba8)));
-
+        // All three persistent rings overlap, while the conversion row and tap indices are serial.
+        const long ring = (2 * halo + 1) * width * 4L * sizeof(float);
+        const long temporary = width * 4L * sizeof(float) + (2 * halo + 1) * (sizeof(int) + sizeof(float));
+        const long expectedPerWorker = 3 * ring + temporary;
+        estimate.OperatorScratchPeakBytes.ShouldBe(expectedPerWorker);
         estimate.PerWorkerBytes.ShouldBe(expectedPerWorker);
     }
     [Fact]
     public void Estimate_LocksTheFusedArithmeticForATwoPointPlan()
     {
         // Stepwise execution keeps the prior full-frame result alive while the next destination is being written.
-        // Fusion instead keeps bounded windows: one per worker for a halo-free chain (the band ping-pongs between
-        // that window and the output), two once halo rectangles appear. Both lifetimes must be represented.
+        // A row owner borrows input and output, and rents one full-width scratch band.
         var plan = new ProcessingPlan { BandRows = 64 }
             .Add("a", OpCategory.Point, PlanSteps.Point(v => PointOps.Invert(v)))
             .Add("b", OpCategory.Point, PlanSteps.Point(v => PointOps.Contrast(v, 1.2f)));
@@ -806,11 +815,10 @@ public class MemoryEstimateTests : IDisposable
     }
 
     [Fact]
-    public void Estimate_WorkerCountFollowsTheBandRule()
+    public void Estimate_WorkerCountFollowsIndependentRowBands()
     {
-        // Two band rules again, now distinguishable by value alone: 0 means "the executor sizes it" (a
-        // halo-free chain gets a cache-sized 12-row band at 1920 wide Rgba16, so the degree caps the workers),
-        // and any positive value — 128 included — is the caller's geometry, 9 bands for 1080 rows.
+        // Only three complete or partial 128-row blocks fit in 300 rows. The automatic
+        // band instead divides the frame into enough cache-sized blocks for all workers.
         var plan = new ProcessingPlan()
             .Add(PlanOps.Invert()).Add(PlanOps.Invert()).Add(PlanOps.Invert());
         MemoryEstimator.Estimate(1920, 1080, WorkingFormat.Rgba16, plan.Steps,
@@ -825,17 +833,17 @@ public class MemoryEstimateTests : IDisposable
             new ExecuteOptions { MaxDegreeOfParallelism = 2 })
             .Workers.ShouldBe(2);
 
-        // The same distinction end to end, through a plan rather than a bare step list: 0 is automatic (cache
-        // band, degree-capped workers) and 128 is a literal 9-band geometry. This is the pin that an explicit
-        // value survives the compile boundary instead of being folded back into "default".
+        // The same explicit block produces nine disjoint ranges at 1080p.
         using var source = WorkingBuffer.Rent(1920, 1080, WorkingFormat.Rgba16);
         var automatic = new ProcessingPlan().Add(PlanOps.Invert()).Add(PlanOps.Invert()).Add(PlanOps.Invert());
         var pinned = new ProcessingPlan { BandRows = 128 }.Add(PlanOps.Invert()).Add(PlanOps.Invert())
             .Add(PlanOps.Invert());
         MemoryEstimator.Estimate(source.View, automatic, new ExecuteOptions { MaxDegreeOfParallelism = 32 })
             .Workers.ShouldBe(32);
-        MemoryEstimator.Estimate(source.View, pinned, new ExecuteOptions { MaxDegreeOfParallelism = 32 })
-            .Workers.ShouldBe(9);
+        var options = new ExecuteOptions { MaxDegreeOfParallelism = 32 };
+        MemoryEstimator.Estimate(source.View, pinned, options).Workers.ShouldBe(9);
+        using var result = pinned.ExecuteWithOptions(source.View, options);
+        RowParallel.LastWorkerCount.ShouldBe(9);
     }
 
     [Fact]

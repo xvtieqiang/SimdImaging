@@ -136,18 +136,38 @@ public sealed partial class Image
 
         // The plan decides how much of the chain runs on the surface. Running that part first means the import
         // converts only what the remaining steps read, and a plan that is entirely surface work never converts.
-        var working = RunSurfacePrefix(compiled, pool);
+        return ExecuteCompiledImage(compiled, options, pool, observe);
+    }
+
+    internal Image ExecuteCompiledImage(CompiledExecutionPlan compiled, ExecuteOptions options, IPixelPool? pool,
+        PlanObserver? observe = null, ImageOrientation? orientation = null)
+    {
+        // Reading Pixels can import a native frame. Reserve the complete timeline before that first rent.
+        var inner = options;
+        using var lease = compiled.Surface.SourceLength > 0
+            ? compiled.Workspace.Reserve(options, "native frame and import", out inner) : null;
+        var working = RunSurfacePrefix(compiled, pool, options.CancellationToken);
 
         // A non-empty chain the surface covers entirely is the result. An empty recipe is not: it is a copy, and
         // returning the receiver would make the caller's dispose release the caller's own buffer.
         if (compiled.Recipe.Count > 0 && compiled.Surface.Steps.Count == compiled.Recipe.Count)
             return working;
 
-        var buffer = CompiledPlanExecutor.ExecuteFrame(compiled, working[0].Pixels.View, pool, options, observe);
-        var result = working.ReplaceBuffer(buffer);
-        if (!ReferenceEquals(working, this))
-            working.Dispose();
-        return result;
+        try
+        {
+            var buffer = CompiledPlanExecutor.ExecuteFrame(compiled, working[0].Pixels.View, pool, inner, observe);
+            try
+            {
+                return orientation is { } value
+                    ? working.ReplaceBuffer(buffer, working.CodecMetadata, value)
+                    : working.ReplaceBuffer(buffer);
+            }
+            catch { buffer.Dispose(); throw; }
+        }
+        finally
+        {
+            if (!ReferenceEquals(working, this)) working.Dispose();
+        }
     }
 
     /// <summary>

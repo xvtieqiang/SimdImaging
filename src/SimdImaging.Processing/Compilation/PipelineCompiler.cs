@@ -2,6 +2,7 @@ using SimdImaging.Abstractions;
 using SimdImaging.Processing.Contracts;
 using SimdImaging.Processing.Fusion;
 using SimdImaging.Processing.Geometry;
+using SimdImaging.Processing.Internal;
 
 namespace SimdImaging.Processing.Compilation;
 
@@ -61,7 +62,8 @@ internal static class PipelineCompiler
                     break;
                 }
 
-                surfaceSteps.Add(new SurfaceStepPlan(candidate, plan.Descriptor, plan.Length));
+                surfaceSteps.Add(new SurfaceStepPlan(candidate, plan.Descriptor, plan.Length,
+                    SurfaceGeometry.ScratchBytes(descriptor, candidate)));
                 descriptor = plan.Descriptor;
                 width = plan.Descriptor.Width;
                 height = plan.Descriptor.Height;
@@ -110,28 +112,24 @@ internal static class PipelineCompiler
                     ValidateFormat(op, currentFormat);
                     steps.Add(new PlanStep(op.Operator, op.Lut, op.Second));
                     explanation.Add($"step {index} {op.Name}: {op.Operator.Category}, " +
-                        $"{op.Operator.Contract.Footprint.Describe}, {op.Operator.Contract.Requirements.Partition}");
+                        $"{op.Operator.Contract.Footprint.Describe}, {op.Operator.Contract.Requirements.Partition}, " +
+                        $"{op.Operator.Contract.Work.Kind} {op.Operator.Contract.Work.Visits:G6} visits" +
+                        (op.Operator.Contract.Work.UpperBound ? " (upper bound)" : ""));
                     index++;
                 }
 
                 var count = steps.Count - first;
-                var runSegments = FusionDecision.PlanSegments(steps, first, count, width, height,
-                    currentFormat.BytesPerPixel(), options.Execute.AllowFusion && !options.ObserveSteps,
-                    options.Execute.ForceFusion, options.Boundary);
+                // Discover semantic boundaries first. The selected backend prices the physical cuts
+                // after table folding and after the exact source and target rectangles are known.
+                var runSegments = FusionPlanner.Segment(steps, first, count,
+                    options.Execute.AllowFusion && !options.ObserveSteps);
                 foreach (var (segmentFirst, segmentCount) in runSegments)
                 {
-                    var fused = segmentCount > 1;
                     var segmentRecipeFirst = recipeFirst + (segmentFirst - first);
-                    explanation.Add(fused
-                        ? $"steps {segmentFirst}-{segmentFirst + segmentCount - 1}: fused ({FusionReason(steps, segmentFirst, segmentCount, options)})"
-                        : $"step {segmentFirst}: stepwise ({FusionReason(steps, segmentFirst, segmentCount, options)})");
                     sections.Add(new CompiledSection(CompiledSectionKind.OperatorRun, segmentFirst, segmentCount,
-                        segmentRecipeFirst) { Fused = fused });
+                        segmentRecipeFirst));
                     states.Add(new SectionState(CompiledSectionKind.OperatorRun, segmentFirst, segmentCount,
-                        segmentRecipeFirst, runWidth, runHeight, runWidth, runHeight, runFormat, currentFormat)
-                    {
-                        Fused = fused,
-                    });
+                        segmentRecipeFirst, runWidth, runHeight, runWidth, runHeight, runFormat, currentFormat));
                 }
 
                 continue;
@@ -145,8 +143,10 @@ internal static class PipelineCompiler
             explanation.Add($"step {index} {geometry.Name}: {geometry.Geometry.Describe}, " +
                 (geometry.CanWrap ? "row-wrappable" : "materialises"));
             sections.Add(new CompiledSection(CompiledSectionKind.Geometry, -1, 0, index));
+            ResizeLayout? sampling = geometry is { Kind: GeometryKind.Resize, Resampler: { } sampler }
+                ? ResizeLayout.Bind(geometryWidth, geometryHeight, geometryFormat, width, height, sampler) : null;
             states.Add(new SectionState(CompiledSectionKind.Geometry, -1, 0, index, geometryWidth, geometryHeight,
-                width, height, geometryFormat, currentFormat));
+                width, height, geometryFormat, currentFormat, sampling));
             index++;
         }
 
@@ -225,34 +225,76 @@ internal static class PipelineCompiler
         // The sections run at the size the surface prefix leaves behind, so the estimate is told that size. For a
         // working source the two are the same and this is the call it always was.
         var workspaceOptions = surfaceSteps.Count > 0
-            ? options with { SourceWidth = width, SourceHeight = height }
+            ? options with { SourceWidth = surfaceSteps[^1].Descriptor.Width, SourceHeight = surfaceSteps[^1].Descriptor.Height }
             : options;
-        var workspace = WorkspacePlanner.Estimate(recipe, steps, states, backend, workspaceOptions, width, height,
-            new SurfacePrefix([.. surfaceSteps.Select(step => step.Length)], sourceSurfaceLength,
-                importTarget is not null));
-        if (options.Execute.MaxWorkingBytes > 0 && workspace.IsLowerBound && !options.Execute.AllowUnestimatedScratch)
+        var physical = new PhysicalPlan(recipe, steps, states, backend, workspaceOptions, width, height);
+        var rates = ScheduleMachine.Current;
+        var team = rates.Team(physical.Degree);
+        explanation.Add($"schedule {(rates.Calibrated ? "calibrated" : "portable")}, {physical.Degree} workers, " +
+            $"relative tap time {team.Tap:G5}, copy time {team.Word:G5}, launch {team.Launch:G5}, word {rates.WordCost:G5}");
+        if (physical.StreamTarget > 0) explanation.Add($"resident stream target {physical.StreamTarget} bytes before sink transfer");
+        var workspace = WorkspacePlanner.Estimate(physical, backend, width, height,
+            new SurfacePrefix(surfaceSteps, sourceSurfaceLength, importTarget is not null));
+        for (var i = 0; i < physical.Sections.Count; i++)
         {
-            throw new InvalidOperationException(
-                $"The plan sets a {options.Execute.MaxWorkingBytes}-byte ceiling but {workspace.UndeclaredSteps} of " +
-                "its steps declare no workspace, so the estimate is a lower bound and cannot enforce that ceiling. " +
-                "Declare the step's workspace, raise the ceiling, drop it, or set " +
-                "ExecuteOptions.AllowUnestimatedScratch to accept the lower bound.");
+            var section = physical.Sections[i];
+            var state = section.State;
+            if (state.Kind == CompiledSectionKind.OperatorRun)
+            {
+                var slot = i + (surfaceSteps.Count > 0 ? 1 : 0);
+                var count = section.Run?.Steps.Count ?? section.Rows!.Steps.Count;
+                var dispatches = section.Run is { } frame ? frame.Segments.Length : section.Rows!.Segments.Count;
+                sections[slot] = sections[slot] with { PhysicalStepCount = count, DispatchCount = dispatches };
+                var reason = FusionReason(steps, state.FirstStep, state.StepCount, options);
+                explanation.Add(dispatches > 1 ? $"steps {state.RecipeIndex}-{state.RecipeIndex + state.StepCount - 1}: costed into {dispatches} groups"
+                    : state.StepCount == 1 ? $"step {state.RecipeIndex}: stepwise ({reason})"
+                    : $"steps {state.RecipeIndex}-{state.RecipeIndex + state.StepCount - 1}: " +
+                        (count == 1 ? "folded into a single lookup" : $"fused ({reason})"));
+            }
+            if (section.Run is { } run)
+            {
+                explanation.Add($"section {section.State.RecipeIndex}: {run.Steps.Count} physical steps, {run.BandCount} bands, {run.Estimate.Workers} owners");
+                foreach (var segment in run.Segments) Explain(segment);
+            }
+            if (section.Rows is { } rows)
+                foreach (var segment in rows.Segments) Explain(segment);
+            if ((section.Sampling ?? section.FrameResize?.Sampling) is { Nearest: false } filter)
+                explanation.Add($"sampling: {filter.TapsX}x{filter.TapsY} taps, horizontal visits per row " +
+                    $"{filter.Horizontal.Uniform:F0} uniform, {filter.Horizontal.Indexed:F0} indexed, {filter.Horizontal.Single:F0} single, " +
+                    $"vertical {filter.Vertical.Contiguous:F0} contiguous, {filter.Vertical.Single:F0} single");
+            if (section.StreamResize is { } stream)
+                explanation.Add($"resize: {stream.ChunkRows} input rows, {stream.RingRows} ring rows, {stream.StagingBytes} staging bytes, " +
+                    $"{stream.PullDegree} pull / {stream.EmitDegree} emit workers, {stream.ReadyRows} ready rows" +
+                    (stream.IsNearest ? "" : $", {stream.Pulls} pulls / {stream.Emits} emits, score {stream.Price.Score:F0}"));
+            if (section.FrameResize is { } resize)
+                explanation.Add($"resize: {resize.BandCount} bands, {resize.Workers} workers, {resize.ScratchBytes} scratch bytes");
         }
-
-        if (options.Execute.MaxWorkingBytes > 0 && workspace.BoundedBytes > options.Execute.MaxWorkingBytes)
+        if (physical.Region is { } regionRows)
         {
-            throw new InvalidOperationException(
-                $"The plan's estimated peak is {workspace.BoundedBytes} bytes, above " +
-                $"ExecuteOptions.MaxWorkingBytes = {options.Execute.MaxWorkingBytes}. Lower the band height, split " +
-                "the chain, or raise the limit.");
+            // A fused regional recipe has one local run. With fusion disabled each section is already a singleton.
+            if (sections.Count == 1) sections[0] = sections[0] with
+            {
+                PhysicalStepCount = regionRows.Steps.Count, DispatchCount = regionRows.Segments.Count,
+            };
+            foreach (var segment in regionRows.Segments) Explain(segment);
+            explanation.Add($"region window: {regionRows.SourceWindow}, {regionRows.Steps.Count} physical steps, {regionRows.Layout.Owners} owners");
         }
+        void Explain(PhysicalSegment segment)
+        {
+            var cost = segment.Cost;
+            var axis = segment.Whole ? "whole" : segment.Layout.Owners == 0 || segment.Layout.ByRows ? "rows" : "columns";
+            var prices = segment.PrefixPrices;
+            var interval = prices.Alternatives == 0 ? "" :
+                $", prefix word price [{prices.Lower:G5}, {prices.Upper?.ToString("G5") ?? "unbounded"}] vs {prices.Alternatives} cuts";
+            explanation.Add($"group {segment.First}+{segment.Count}: {axis}, {segment.Workers} owners, {segment.Rows} rows, " +
+                $"{cost.Dispatches} dispatches, {cost.Useful:F0} useful + {cost.Repeated:F0} repeated tap units, " +
+                $"{cost.Kernels.Contiguous:F0} contiguous visits, {cost.TransferBytes:F0} transfer bytes, score {cost.Score:F0} at word price {SchedulePrice.WordCost}{interval}");
+        }
+        workspace.Ensure(recipe, options.Execute);
 
-        // Pass the option through unchanged: 0 means "the executor sizes the band", any positive value (128
-        // included) is the caller's geometry. The workspace above was estimated with the same option, so it resolved
-        // the same band rule (policy band, then ExecBandRows over the section's segmentation) the executor will.
         var surface = new SurfaceRun([.. surfaceSteps], sourceSurfaceLength, importTarget, importReason);
         return new CompiledExecutionPlan(recipe, steps, sections, backend, streamRefusal, regionRefusal,
-            tileRefusal, width, height, sizeKnown, options.BandRows, workspace, stepInfo, regionCost, explanation,
+            tileRefusal, width, height, sizeKnown, options.BandRows, physical, workspace, stepInfo, regionCost, explanation,
             surface);
     }
 
@@ -308,7 +350,7 @@ internal static class PipelineCompiler
                             ports.Add(new PortRegion(p, rect));
                     }
 
-                    infos.Add(new CompiledStepInfo(j, step.Name, false, state.OutputWidth, state.OutputHeight,
+                    infos.Add(new CompiledStepInfo(state.RecipeIndex + j - state.FirstStep, step.Name, false, state.OutputWidth, state.OutputHeight,
                         state.OutputFormat, ports, set.Area, outputArea,
                         StepRequirements.Of(step.Definition.Contract)));
                     region = set;
@@ -328,7 +370,10 @@ internal static class PipelineCompiler
                     ports.Add(new PortRegion(0, rect));
                 infos.Add(new CompiledStepInfo(state.RecipeIndex, geometry.Name, true, state.OutputWidth,
                     state.OutputHeight, state.OutputFormat, ports, set.Area, outputArea,
-                    geometry.Descriptor.StepRequirements));
+                    state.Sampling is { } layout ? geometry.Descriptor.StepRequirements with
+                    {
+                        Semantics = layout.Nearest ? PixelSemantics.EncodedInteger : PixelSemantics.EncodedPremultiplied,
+                    } : geometry.Descriptor.StepRequirements));
                 region = set;
             }
             else

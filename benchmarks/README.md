@@ -8,6 +8,9 @@ dotnet run -c Release --project benchmarks/SimdImaging.Comparison -- <模式> [�
 dotnet run -c Release --project benchmarks/SimdImaging.Benchmarks -- [轮次]
 ```
 
+日常定位引擎开销用 [OpenCV 小集 `--engine-small`](SimdImaging.OpenCv/README.md)。两个尺寸覆盖单算子、点链、滤波链和跨 Resize 链，
+三条链都测前向流式，同尺寸链另测中心区域以及同一配方的自动、逐步与强制融合执行。正式 Resize 矩阵、旧新二进制配对与阶段归因保留独立口径。
+
 ## 口径
 
 | 规矩 | 原因 |
@@ -47,7 +50,7 @@ dotnet run -c Release --project benchmarks/SimdImaging.Benchmarks -- [轮次]
 | `fusion` | 融合是否发生（按池租用次数判定） |
 | `batch` | 批量场景（多张图连续处理） |
 | `icc` | ICC 变换的自洽验证（恒等 / 往返 / 中性轴） |
-| `chainab <宽x高>` | 同一条点链的三条路径（融合 / 不融合 / 直调） |
+| `chainab <宽x高>` | 同一条点链的五条路径（手工适配融合 / 逐步、PlanOps、Pipe、PointOps 直调）；先核对输出 SHA-256，再交错测吞吐中位与单次最小延迟 |
 | `cores <宽x高>` | 各算子的有效核数（`gates.sh --cores` 用） |
 | `video` | 真实解码视频的帧流水：每个片段的 ms/帧、帧/秒、工作区峰值（`SIMDIMAGING_VIDEO_CORPUS`，默认 `tests/Fixtures/.cache/video`；每轮至少 150 ms 连续工作） |
 | `boundary <宽x高>` | 打包表面边界的吞吐：`Image.FromSurface` 导入 / `Image.CopyTo` 导出，7 种 `表面格式 → 工作格式`，与同尺寸 `memcpy` 并排（每轮至少 150 ms 连续工作） |

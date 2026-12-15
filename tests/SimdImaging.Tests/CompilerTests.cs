@@ -211,8 +211,8 @@ public sealed class CompilerTests
         var small = PipelineCompiler.Compile(chain, Streamable(1920, 1080));
         var huge = PipelineCompiler.Compile(chain, Streamable(7680, 4320));
 
-        small.Sections[0].Fused.ShouldBeFalse("16.6 MB of intermediates is below the 64 MiB line");
-        huge.Sections[0].Fused.ShouldBeTrue("265 MB of intermediates is above it");
+        small.Sections[0].Fused.ShouldBeTrue("local tails remove the accumulated-halo traffic threshold");
+        huge.Sections[0].Fused.ShouldBeTrue("the source size changes the workspace, not local-chain eligibility");
     }
 
     [Fact]

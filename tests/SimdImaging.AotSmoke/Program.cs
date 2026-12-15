@@ -1,4 +1,4 @@
-﻿using System.Buffers.Binary;
+using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
@@ -16,6 +16,105 @@ using Sdcb.SimdCodecs.Tiff;
 // run meaningless.
 Console.WriteLine($"tier avx512={Vector512.IsHardwareAccelerated} avx2={Vector256.IsHardwareAccelerated} v128={Vector128.IsHardwareAccelerated} runtime={RuntimeInformation.FrameworkDescription}");
 Console.WriteLine($"dynamic-code-supported={RuntimeFeature.IsDynamicCodeSupported}");
+
+// A real multi-worker halo chain: small smoke fixtures cannot enter the shared-window schedule.
+using (var sharedSource = Image.Create(3840, 1080, WorkingFormat.Rgba8))
+{
+    var bytes = sharedSource.WritablePixels;
+    for (var i = 0; i < bytes.Length; i++) bytes[i] = (byte)((i * 29 + i / 97) & 255);
+    var sharedPlan = new ProcessingPlan { BandRows = 48 };
+    for (var i = 0; i < 4; i++)
+        sharedPlan.Add(PlanOps.BoxBlur(2)).Add(PlanOps.Invert()).Add(PlanOps.Grayscale());
+    using var sharedResult = sharedSource.ApplyWithOptions(sharedPlan,
+        new ExecuteOptions { ForceFusion = true, MaxDegreeOfParallelism = 16 });
+    using var sharedReference = sharedSource.ApplyWithOptions(sharedPlan,
+        new ExecuteOptions { AllowFusion = false, MaxDegreeOfParallelism = 1 });
+    if (!sharedResult.WritablePixels.SequenceEqual(sharedReference.WritablePixels))
+        throw new InvalidOperationException("Shared worker windows changed the stepwise output.");
+    Console.WriteLine($"fusion.shared-windows sha={Hash(sharedResult.WritablePixels)}");
+}
+
+// Stage-owned rings survive many short blocks, including widths larger than a direct-call strip.
+foreach (var format in new[] { WorkingFormat.Rgba8, WorkingFormat.Rgba16, WorkingFormat.Rgba32F })
+{
+    using var cachedSource = Image.Create(577, 73, format);
+    var cacheBytes = cachedSource.WritablePixels;
+    for (var i = 0; i < cacheBytes.Length; i++) cacheBytes[i] = (byte)((i * 29 + i / 97) & 255);
+    if (format == WorkingFormat.Rgba32F)
+    {
+        var samples = MemoryMarshal.Cast<byte, float>(cacheBytes);
+        for (var i = 0; i < samples.Length; i++) samples[i] = ((i * 37 + i / 71) & 255) / 255f;
+    }
+    using (var gradient = cachedSource.Pipe().Brightness(0.13f).ToImage())
+    {
+        var cachedPlan = new ProcessingPlan { BandRows = 7 };
+        for (var i = 0; i < 3; i++)
+            cachedPlan.Add(PlanOps.GaussianBlur(1)).Add(PlanOps.BoxBlur(2)).Add(PlanOps.Invert());
+        using var cachedResult = gradient.ApplyWithOptions(cachedPlan,
+            new ExecuteOptions { MaxDegreeOfParallelism = 1 });
+        using var cachedReference = gradient.ApplyWithOptions(cachedPlan,
+            new ExecuteOptions { AllowFusion = false, MaxDegreeOfParallelism = 1 });
+        if (!cachedResult.WritablePixels.SequenceEqual(cachedReference.WritablePixels))
+            throw new InvalidOperationException("Stage-owned separable rings changed the reference bytes.");
+        Console.WriteLine($"fusion.stage-cache.{format} sha={Hash(cachedResult.WritablePixels)}");
+    }
+}
+
+// A caller-specified block can exceed the entire source. Every working format must retain the real edge.
+foreach (var format in new[] { WorkingFormat.Rgba8, WorkingFormat.Rgba16, WorkingFormat.Rgba32F })
+{
+    using var tiny = Image.Create(8, 2, format);
+    tiny.Fill(new RgbaColor(37, 83, 159, 211));
+    var tinyPlan = new ProcessingPlan { BandRows = 64 };
+    for (var i = 0; i < 3; i++) tinyPlan.Add(PlanOps.GaussianBlur(1)).Add(PlanOps.Invert());
+    using var actual = tiny.ApplyWithOptions(tinyPlan,
+        new ExecuteOptions { ForceFusion = true, MaxDegreeOfParallelism = 4 });
+    using var expected = tiny.ApplyWithOptions(tinyPlan,
+        new ExecuteOptions { AllowFusion = false, MaxDegreeOfParallelism = 1 });
+    if (!actual.WritablePixels.SequenceEqual(expected.WritablePixels))
+        throw new InvalidOperationException("A block taller than the source changed its boundary pixels.");
+    Console.WriteLine($"fusion.short.{format} sha={Hash(actual.WritablePixels)}");
+}
+
+// Crossing the halo budget must reuse the owned frame without changing boundary pixels.
+foreach (var format in new[] { WorkingFormat.Rgba8, WorkingFormat.Rgba16, WorkingFormat.Rgba32F })
+{
+    using var reuseSource = Image.Create(1024, 1024, format);
+    if (format == WorkingFormat.Rgba32F)
+    {
+        var values = MemoryMarshal.Cast<byte, float>(reuseSource.WritablePixels);
+        for (var i = 0; i < values.Length; i++) values[i] = (i % 257) / 256f;
+    }
+    else
+        for (var i = 0; i < reuseSource.WritablePixels.Length; i++)
+            reuseSource.WritablePixels[i] = (byte)((i * 37 + i / 19) & 255);
+    var reusePlan = new ProcessingPlan { BandRows = 64 };
+    for (var i = 0; i < 20; i++)
+        reusePlan.Add(PlanOps.BoxBlur(3)).Add(PlanOps.Grayscale());
+    using var reused = reuseSource.ApplyWithOptions(reusePlan,
+        new ExecuteOptions { MaxDegreeOfParallelism = 7 });
+    using var reference = reuseSource.ApplyWithOptions(reusePlan,
+        new ExecuteOptions { AllowFusion = false, MaxDegreeOfParallelism = 1 });
+    if (!reused.WritablePixels.SequenceEqual(reference.WritablePixels))
+        throw new InvalidOperationException("Owned frame reuse changed the stepwise output.");
+    Console.WriteLine($"fusion.owned.{format} sha={Hash(reused.WritablePixels)}");
+}
+
+// A small owned point segment needs collaborators even though it carries no halo.
+using (var zeroSource = Image.Create(193, 127, WorkingFormat.Rgba8))
+{
+    for (var i = 0; i < zeroSource.WritablePixels.Length; i++)
+        zeroSource.WritablePixels[i] = (byte)((i * 11 + i / 17) & 255);
+    var zeroPlan = new ProcessingPlan { BandRows = 33 }.Add(PlanOps.Equalize())
+        .Add(PlanOps.Brightness(0.1f)).Add(PlanOps.Grayscale()).Add(PlanOps.Invert());
+    using var actual = zeroSource.ApplyWithOptions(zeroPlan,
+        new ExecuteOptions { MaxDegreeOfParallelism = 16 });
+    using var expected = zeroSource.ApplyWithOptions(zeroPlan,
+        new ExecuteOptions { AllowFusion = false, MaxDegreeOfParallelism = 1 });
+    if (!actual.WritablePixels.SequenceEqual(expected.WritablePixels))
+        throw new InvalidOperationException("Owned zero-halo collaborators changed the output.");
+    Console.WriteLine($"fusion.owned.zero sha={Hash(actual.WritablePixels)}");
+}
 
 const int Width = 64;
 const int Height = 48;
@@ -378,6 +477,44 @@ using (var resizeSink = new MemoryStream())
     Console.WriteLine($"resize.stream sha={Hash(resizeSink.ToArray())}");
 }
 
+// Mixed/hidden RGB, odd dimensions and successive resizes must agree with streaming under every tier.
+using (var planarInput = Image.Create(65, 49, WorkingFormat.Rgba8))
+{
+    var planarPixels = planarInput.WritablePixels;
+    for (var i = 0; i < planarPixels.Length; i++) planarPixels[i] = (byte)((i * 71 + 29) & 255);
+    for (var i = 3; i < planarPixels.Length; i += 4) planarPixels[i] = (byte)((i / 4 * 37) & 255);
+    var planarPng = Image.Encode(planarInput, ContainerFormat.Png);
+    foreach (var sampler in new[] { Resampler.Bilinear, Resampler.Bicubic })
+    {
+        foreach (var shape in new[] { (Width: 32, Height: 24, Name: "half"),
+                     (Width: 43, Height: 31, Name: "shrink"), (Width: 129, Height: 97, Name: "up") })
+        {
+            using var resized = planarInput.Pipe().Resize(shape.Width, shape.Height, sampler).ToImage();
+            Console.WriteLine($"resize.planar.{sampler}.{shape.Name} sha={Hash(resized.WritablePixels)}");
+            using var inputRows = new MemoryStream(planarPng);
+            using var outputRows = new MemoryStream();
+            ImageTranscode.From(inputRows).Resize(shape.Width, shape.Height, sampler).Run(outputRows, ContainerFormat.Png);
+            using var streamed = Image.Load(outputRows.ToArray());
+            if (!streamed.WritablePixels.SequenceEqual(resized.WritablePixels))
+                throw new InvalidOperationException("The mixed-alpha streaming output changed bytes.");
+            Console.WriteLine($"resize.planar.{sampler}.{shape.Name}.stream sha={Hash(streamed.WritablePixels)}");
+        }
+
+        var second = sampler == Resampler.Bilinear ? Resampler.Bicubic : Resampler.Bilinear;
+        using var chain = planarInput.Pipe().Invert().Resize(43, 31, sampler).Contrast(1.1f)
+            .Resize(87, 65, second).Invert().ToImage();
+        Console.WriteLine($"resize.planar.{sampler}.chain sha={Hash(chain.WritablePixels)}");
+        using var chainInput = new MemoryStream(planarPng);
+        using var chainOutput = new MemoryStream();
+        var chainReport = ImageTranscode.From(chainInput).Invert().Resize(43, 31, sampler).Contrast(1.1f)
+            .Resize(87, 65, second).Invert().Run(chainOutput, ContainerFormat.Png);
+        using var chainStreamed = Image.Load(chainOutput.ToArray());
+        if (chainReport.Mode != ProcessMode.Streamed || !chainStreamed.WritablePixels.SequenceEqual(chain.WritablePixels))
+            throw new InvalidOperationException("The mixed-alpha resize chain changed bytes or stopped streaming.");
+        Console.WriteLine($"resize.planar.{sampler}.chain.stream sha={Hash(chainStreamed.WritablePixels)}");
+    }
+}
+
 // A same-size plan followed by the resize, still one pass.
 using (var planResizeSource = new MemoryStream(png))
 using (var planResizeSink = new MemoryStream())
@@ -418,6 +555,19 @@ using (var planResizeImage = image.Apply(planResize))
     if (!planResizeImage.WritablePixels.SequenceEqual(planResizeExpected.WritablePixels))
         throw new InvalidOperationException("A plan ending in a resize differs from the steps then resize.");
     Console.WriteLine($"plan.resize sha={Hash(planResizeImage.WritablePixels)}");
+}
+
+// The same bound row chain and terminal resampler must survive trimming together.
+var physicalPlan = new ProcessingPlan { BandRows = 7 };
+physicalPlan.Add(PlanOps.GaussianBlur(1f)).Add(PlanOps.BoxBlur(2)).Resize(31, 23, Resampler.Bicubic);
+using (var direct = physicalPlan.ExecuteWithOptions(image[0].Pixels.View,
+    new ExecuteOptions { MaxDegreeOfParallelism = 3 }, out _))
+using (var compiledImage = image.ApplyWithOptions(physicalPlan,
+    new ExecuteOptions { AllowFusion = false, MaxDegreeOfParallelism = 1 }))
+{
+    if (!direct.View.Span.SequenceEqual(compiledImage.WritablePixels))
+        throw new InvalidOperationException("The bound frame chain differs from serial execution.");
+    Console.WriteLine($"plan.physical.resize sha={Hash(direct.View.Span)}");
 }
 
 // The file builder, under ILC: same chain, same bytes as the plan path.
@@ -471,6 +621,59 @@ using (var decoded = Image.Load(png16))
 // under ILC as under the JIT, or "AOT output == JIT output" only covers the codec boundary.
 using (var cropped = image.Pipe().Crop(new ImageRect(8, 6, 32, 24)).ToImage())
     Console.WriteLine($"crop sha={Hash(cropped.WritablePixels)}");
+
+// Cover both branches of the Rgba8 row conversion and the shared horizontal row kernel.
+using (var resized = image.Pipe().Resize(23, 17, Resampler.Bilinear).ToImage())
+    Console.WriteLine($"resize.bilinear sha={Hash(resized.WritablePixels)}");
+// Cross column-strip boundaries and worker slab boundaries under both AOT tiers.
+foreach (var format in new[] { WorkingFormat.Rgba8, WorkingFormat.Rgba16, WorkingFormat.Rgba32F })
+{
+    using var stripInput = Image.Create(1025, 29, format);
+    var data = stripInput.WritablePixels;
+    if (format == WorkingFormat.Rgba32F)
+    {
+        var values = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(data);
+        for (var i = 0; i < values.Length; i++)
+            values[i] = i % 4 == 3 ? (i % 12 == 3 ? 0f : 0.75f) : (i % 137 - 17) / 31f;
+    }
+    else
+        for (var i = 0; i < data.Length; i++) data[i] = (byte)((i * 37 + 11) & 255);
+    using var box = stripInput.Pipe().BoxBlur(5).ToImage();
+    Console.WriteLine($"blur.columns.box.{format} sha={Hash(box.WritablePixels)}");
+    using var gaussian = stripInput.Pipe().GaussianBlur(3f).ToImage();
+    Console.WriteLine($"blur.columns.gaussian.{format} sha={Hash(gaussian.WritablePixels)}");
+    using var compact = stripInput.Pipe().Invert().Brightness(0.125f).Contrast(1.25f).Gamma(1.1f).Posterize(11)
+        .GaussianBlur(3f).BoxBlur(3).Resize(stripInput.Width / 2, 23, Resampler.Bicubic).ToImage();
+    Console.WriteLine($"plan.compact.{format} sha={Hash(compact.WritablePixels)}");
+    var costed = new ProcessingPlan().Add(PlanOps.GaussianBlur(4)).Add(PlanOps.BoxBlur(18))
+        .Add(PlanOps.GaussianBlur(3)).Add(PlanOps.BoxBlur(12));
+    using var partitioned = stripInput.ApplyWithOptions(costed, new ExecuteOptions { MaxDegreeOfParallelism = 5 });
+    Console.WriteLine($"plan.costed.{format} sha={Hash(partitioned.WritablePixels)}");
+    // A true 2:1 ratio exercises the shared interior phase as well as clamped endpoints.
+    using var half = stripInput.Pipe().Crop(new ImageRect(0, 0, 1024, 28)).Resize(512, 14, Resampler.Bicubic).ToImage();
+    Console.WriteLine($"resize.phase.{format} sha={Hash(half.WritablePixels)}");
+    using var polyphase = stripInput.Pipe().Crop(new ImageRect(0, 0, 1023, 27)).Resize(511, 13, Resampler.Bicubic).ToImage();
+    Console.WriteLine($"resize.polyphase.{format} sha={Hash(polyphase.WritablePixels)}");
+    var chain = new ProcessingPlan { BandRows = 7 }.Add(PlanOps.GaussianBlur(3f))
+        .Add(PlanOps.Invert()).Add(PlanOps.Grayscale())
+        .Add(PlanOps.Saturation(1.2f)).Add(PlanOps.Sepia(0.7f));
+    using var fused = stripInput.ApplyWithOptions(chain,
+        new ExecuteOptions { ForceFusion = true, MaxDegreeOfParallelism = 4 });
+    Console.WriteLine($"plan.slabs.{format} sha={Hash(fused.WritablePixels)}");
+}
+
+using (var blurred = image.Pipe().GaussianBlur(1.3f).ToImage())
+    Console.WriteLine($"blur.gaussian sha={Hash(blurred.WritablePixels)}");
+using (var blurred = image.Pipe().BoxBlur(3).ToImage())
+    Console.WriteLine($"blur.box sha={Hash(blurred.WritablePixels)}");
+using (var opaque = Image.Create(37, 23, WorkingFormat.Rgba8))
+{
+    image.WritablePixels[..opaque.WritablePixels.Length].CopyTo(opaque.WritablePixels);
+    for (var offset = 3; offset < opaque.WritablePixels.Length; offset += 4)
+        opaque.WritablePixels[offset] = 255;
+    using var resized = opaque.Pipe().Resize(19, 11, Resampler.Bicubic).ToImage();
+    Console.WriteLine($"resize.opaque.bicubic sha={Hash(resized.WritablePixels)}");
+}
 
 using (var resized = image.Pipe().Resize(31, 19, Resampler.Bicubic).ToImage())
     Console.WriteLine($"resize.bicubic sha={Hash(resized.WritablePixels)}");
@@ -606,6 +809,26 @@ using (var nlm = image.Pipe().NonLocalMeans(2, 1, 0.15f).ToImage())
 using (var llf = image.Pipe().LocalLaplacian(levels: 3, samples: 8, alpha: 0.3f).ToImage())
     Console.WriteLine($"ll sha={Hash(llf.WritablePixels)}");
 
+// Odd pyramid widths exercise vector interiors, scalar clamping and the final partial vector under ILC.
+using (var pyramidOdd = Image.Create(65, 33, WorkingFormat.Rgba8))
+{
+    for (var i = 0; i < pyramidOdd.WritablePixels.Length; i++)
+        pyramidOdd.WritablePixels[i] = (byte)((i * 97 + i / 3 * 11) & 255);
+    using var local = pyramidOdd.Pipe().LocalLaplacian(levels: 3, samples: 8).ToImage();
+    Console.WriteLine($"ll.pyramid.odd sha={Hash(local.WritablePixels)}");
+    using var inverted = pyramidOdd.Pipe().Invert().ToImage();
+    using var fusionOdd = ExposureFusionOps.Fuse([pyramidOdd[0].Pixels.View, inverted[0].Pixels.View], levels: 3);
+    Console.WriteLine($"fusion.pyramid.odd sha={Hash(((System.Buffers.IMemoryOwner<byte>)fusionOdd).Memory.Span)}");
+}
+using (var pyramidHdr = Image.Create(65, 33, WorkingFormat.Rgba32F))
+{
+    var values = MemoryMarshal.Cast<byte, float>(pyramidHdr.WritablePixels);
+    for (var i = 0; i < values.Length; i++)
+        values[i] = (i & 3) == 3 ? (i % 17) / 16f : ((i * 37 % 101) - 30) / 17f;
+    using var localHdr = pyramidHdr.Pipe().LocalLaplacian(levels: 3, samples: 8).ToImage();
+    Console.WriteLine($"ll.pyramid.hdr sha={Hash(localHdr.WritablePixels)}");
+}
+
 // Morphology with a large window (van Herk, not the 3x3 specialisation) and the Laplacian's signed kernel.
 using (var morph = image.Pipe().Morph(3, Morphology.Erode).ToImage())
     Console.WriteLine($"morph sha={Hash(morph.WritablePixels)}");
@@ -653,6 +876,54 @@ using (var rl = image.Pipe().RichardsonLucy(1.2f, 3).ToImage())
 using (var rlm = image.Pipe().RichardsonLucyMotion(7, 30f, 2).ToImage())
     Console.WriteLine($"rl.motion sha={Hash(rlm.WritablePixels)}");
 
+using (var sharpened = image.Pipe().Sharpen(0.6f, 1f).ToImage())
+    Console.WriteLine($"sharpen sha={Hash(sharpened.WritablePixels)}");
+
+// Channel-at-a-time deconvolution writes each working format directly; an 8-bit hash alone cannot cover
+// the ushort and float writers or their preservation of alpha.
+foreach (var format in new[] { WorkingFormat.Rgba16, WorkingFormat.Rgba32F })
+{
+    using var input = Image.Create(37, 23, format);
+    if (format == WorkingFormat.Rgba16)
+    {
+        var samples = MemoryMarshal.Cast<byte, ushort>(input.WritablePixels);
+        for (var i = 0; i < samples.Length; i++) samples[i] = (ushort)(i * 7919 + 3);
+    }
+    else
+    {
+        var samples = MemoryMarshal.Cast<byte, float>(input.WritablePixels);
+        for (var i = 0; i < samples.Length; i++) samples[i] = (i * 7919 % 4000) / 1000f - 1f;
+    }
+    using var restored = input.Pipe().RichardsonLucy(1.2f, 3).ToImage();
+    Console.WriteLine($"rl.{(format == WorkingFormat.Rgba16 ? "u16" : "f32")} sha={Hash(restored.WritablePixels)}");
+    using var motion = input.Pipe().RichardsonLucyMotion(15, 25f, 3).ToImage();
+    Console.WriteLine($"rl.motion.{(format == WorkingFormat.Rgba16 ? "u16" : "f32")} sha={Hash(motion.WritablePixels)}");
+    using var box = input.Pipe().BoxBlur(5).ToImage();
+    Console.WriteLine($"blur.box.{(format == WorkingFormat.Rgba16 ? "u16" : "f32")} sha={Hash(box.WritablePixels)}");
+    using var gaussian = input.Pipe().GaussianBlur(3f).ToImage();
+    Console.WriteLine($"blur.gaussian.{(format == WorkingFormat.Rgba16 ? "u16" : "f32")} sha={Hash(gaussian.WritablePixels)}");
+}
+
+// Whole-image kernels return their output to the executor rather than copying into a second frame.
+// Two steps force the compiled path, so these hashes exercise that ownership handoff as well as arithmetic.
+foreach (var (name, op) in new (string, ImageOp)[]
+{
+    ("global.glow", PlanOps.Glow(sigma: 2f)),
+    ("global.normalize", PlanOps.Normalize()),
+    ("global.vignette", PlanOps.Vignette()),
+    ("global.clahe", PlanOps.Clahe()),
+    ("global.noise", PlanOps.Noise()),
+    ("global.tonemap", PlanOps.ToneMap()),
+    ("global.dither", PlanOps.Dither(4)),
+    ("global.reducecolors", PlanOps.ReduceColors(8)),
+    ("global.chroma", PlanOps.ChromaResample(SimdImaging.Processing.ChromaSubsampling.Yuv420)),
+    ("global.threshold", PlanOps.AdaptiveThreshold()),
+})
+{
+    using var result = image.Apply(new ProcessingPlan().Add(PlanOps.Invert()).Add(op));
+    Console.WriteLine($"{name} sha={Hash(result.WritablePixels)}");
+}
+
 using (var seam = image.Pipe().RemoveSeams(SeamAxis.Vertical, 2).ToImage())
     Console.WriteLine($"seam sha={Hash(seam.WritablePixels)}");
 
@@ -664,6 +935,9 @@ using (var floatImage = Image.Create(37, 23, WorkingFormat.Rgba32F))
     var samples = MemoryMarshal.Cast<byte, float>(floatImage.WritablePixels);
     for (var i = 0; i < samples.Length; i++)
         samples[i] = (i * 7919 % 1000) / 1000f;
+
+    using var resized = floatImage.Pipe().Resize(19, 11, Resampler.Bicubic).ToImage();
+    Console.WriteLine($"resize.f32 sha={Hash(resized.WritablePixels)}");
 
     using var turned = floatImage.Pipe().Rotate90().ToImage();
     Console.WriteLine($"rotate90.f32 sha={Hash(turned.WritablePixels)}");

@@ -9,8 +9,8 @@ public readonly struct MediaMetadata : IEquatable<MediaMetadata>
     /// <summary>Creates a metadata carrier.</summary>
     public MediaMetadata(ReadOnlyMemory<byte> exif = default, ReadOnlyMemory<byte> xmp = default)
     {
-        Exif = exif;
-        Xmp = xmp;
+        Exif = exif.IsEmpty ? default : new ReadOnlyMemory<byte>(exif.ToArray());
+        Xmp = xmp.IsEmpty ? default : new ReadOnlyMemory<byte>(xmp.ToArray());
     }
 
     /// <summary>An EXIF block, exactly as the source carried it.</summary>

@@ -12,7 +12,7 @@ namespace SimdImaging.Tests;
 /// Exception-injection coverage for buffer ownership in <see cref="ProcessingPlan.Execute"/>. A counting
 /// <see cref="IPixelPool"/> is the observable evidence: every rent must be paired with exactly one owner
 /// disposal, on both the normal and every throwing path. Since M10 the fused path rents one full-size
-/// output plus two band windows per worker, so the counts are asserted against that model
+/// output plus slabs containing the worker windows, so the counts are asserted against that model
 /// (<see cref="CountingPool.FullRentCount"/> = image-sized, <see cref="CountingPool.WindowRentCount"/> =
 /// band-sized) rather than a magic total.
 /// </summary>
@@ -64,9 +64,9 @@ public class ProcessingPlanLeakTests
         {
             // Six rows / two-row bands = three bands, capped at two workers: the fused pair rents one
             // full output plus ONE window per worker — a halo-free segment ping-pongs between the output and
-            // that window — and the global step then rents its own output.
+            // that window. Both windows share one slab; the global step then rents its own output.
             pool.FullRentCount.ShouldBe(2);
-            pool.WindowRentCount.ShouldBe(2);
+            pool.WindowRentCount.ShouldBe(1);
             pool.DisposeCount.ShouldBe(pool.RentCount - 1); // only the returned frame is still alive
         }
 
@@ -245,9 +245,9 @@ public class ProcessingPlanLeakTests
 
         Throws(() => plan.ExecuteWithOptions(source.View, options, pool)).ShouldBeTrue();
 
-        // One fused output plus one window pair; the segment's output must be released on the throw.
+        // One fused output plus one slab containing the window pair; both are released on the throw.
         pool.FullRentCount.ShouldBe(1);
-        pool.WindowRentCount.ShouldBe(2);
+        pool.WindowRentCount.ShouldBe(1);
         pool.DisposeCount.ShouldBe(pool.RentCount);
         pool.DuplicateDisposeCount.ShouldBe(0);
         pool.AllOwnersDisposedExactlyOnce().ShouldBeTrue();
@@ -307,8 +307,14 @@ public class ProcessingPlanLeakTests
             plan.ExecuteWithOptions(source.View,
                 new ExecuteOptions { MaxWorkingBytes = 500, MaxDegreeOfParallelism = 1 }, pool));
 
-        // The empty-plan copy is allowed (192 bytes); the resize estimate is refused before its output is rented.
-        pool.RentCount.ShouldBe(1);
+        // The resize consumes the borrowed input directly. Admission precedes every pixel rent.
+        pool.RentCount.ShouldBe(0);
+        pool.DisposeCount.ShouldBe(0);
+        using (var result = plan.Execute(source.View, pool))
+        {
+            result.Width.ShouldBe(4);
+            pool.RentCount.ShouldBe(1);
+        }
         pool.DisposeCount.ShouldBe(1);
         pool.DuplicateDisposeCount.ShouldBe(0);
     }

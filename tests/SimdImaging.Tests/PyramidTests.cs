@@ -10,6 +10,50 @@ namespace SimdImaging.Tests;
 public class PyramidTests
 {
     [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 3)]
+    [InlineData(3, 7)]
+    [InlineData(18, 7)]
+    [InlineData(19, 7)]
+    [InlineData(20, 7)]
+    [InlineData(31, 9)]
+    [InlineData(32, 9)]
+    [InlineData(33, 9)]
+    [InlineData(34, 9)]
+    [InlineData(35, 9)]
+    [InlineData(63, 17)]
+    [InlineData(129, 19)]
+    [InlineData(257, 3)]
+    [InlineData(17, 9)]
+    [InlineData(64, 48)]
+    [InlineData(65, 33)]
+    public void VectorStages_MatchTheFrozenScalarBytes(int width, int height)
+    {
+        var random = new Random(2301);
+        var source = new float[width * height];
+        for (var i = 0; i < source.Length; i++) source[i] = (float)(random.NextDouble() * 12 - 4);
+        var dw = Pyramid.DownsampledLength(width);
+        var dh = Pyramid.DownsampledLength(height);
+        var scalarDown = new float[dw * dh];
+        var scalarUp = new float[width * height];
+        var down = new float[dw * dh];
+        var up = new float[width * height];
+        try
+        {
+            Pyramid.ForceScalar = true;
+            Pyramid.Downsample(source, width, height, scalarDown, dw, dh, new float[dw * height]);
+            Pyramid.Upsample(scalarDown, dw, dh, scalarUp, width, height, new float[width * dh]);
+        }
+        finally { Pyramid.ForceScalar = false; }
+        Pyramid.Downsample(source, width, height, down, dw, dh, new float[dw * height]);
+        Pyramid.Upsample(down, dw, dh, up, width, height, new float[width * dh]);
+        System.Runtime.InteropServices.MemoryMarshal.AsBytes(down.AsSpan()).SequenceEqual(
+            System.Runtime.InteropServices.MemoryMarshal.AsBytes(scalarDown.AsSpan())).ShouldBeTrue();
+        System.Runtime.InteropServices.MemoryMarshal.AsBytes(up.AsSpan()).SequenceEqual(
+            System.Runtime.InteropServices.MemoryMarshal.AsBytes(scalarUp.AsSpan())).ShouldBeTrue();
+    }
+
+    [Theory]
     [InlineData(16, 16)]
     [InlineData(17, 9)]
     [InlineData(5, 3)]

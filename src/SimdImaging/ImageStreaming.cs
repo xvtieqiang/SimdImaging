@@ -82,11 +82,29 @@ public readonly record struct ProcessReport(ExecutionReport Execution, StreamRef
         _ => ProcessMode.Materialized,
     };
 
+    internal CodecFootprint Codec { get; init; }
+
     public long PeakWorkingBytes => Execution.PeakWorkingBytes;
     public long PredictedWorkingBytes => Execution.PredictedWorkingBytes;
 
     /// <summary>Every layer streamed: the plan, the decoder and the encoder.</summary>
     public bool FullyStreamed => Mode == ProcessMode.Streamed && ReaderIsStreaming && EncoderIsStreaming;
+}
+
+/// <summary>One decoded-raster equivalent per buffered codec endpoint. This is an exposure
+/// estimate, not a reservation: native planes, metadata and actual codec lifetimes are unknown.</summary>
+internal readonly record struct CodecFootprint(long Decode, long Encode)
+{
+    internal static CodecFootprint Bind(int width, int height, WorkingFormat format, bool readerStreams,
+        int outputWidth = 0, int outputHeight = 0, bool encoderStreams = true)
+    {
+        var bpp = format.BytesPerPixel();
+        return new(readerStreams ? 0 : checked((long)width * height * bpp),
+            encoderStreams ? 0 : checked((long)outputWidth * outputHeight * bpp));
+    }
+
+    internal string Describe(long engine) => FormattableString.Invariant(
+        $"codec buffers: decode {Decode} B, encode {Encode} B in buffered raster equivalents, engine plus equivalents {checked(engine + Decode + Encode)} B (native allocations unknown, outside engine budget)");
 }
 
 public sealed partial class Image
@@ -203,6 +221,8 @@ public sealed partial class Image
             var sink = new CodecRowSink(frame, cancellationToken);
             var writtenRows = Pipeline.Copy(chained, sink, cancellationToken, transfer);
 
+            var codec = CodecFootprint.Bind(reader.Width, reader.Height, working, reader.IsStreaming,
+                outputWidth, outputHeight, session.IsStreaming);
             var execution = new ExecutionReport
             {
                 SelectedMode = ExecutionMode.Streaming,
@@ -214,7 +234,7 @@ public sealed partial class Image
             var report = new ProcessReport(execution, StreamRefusal.None, reader.IsStreaming,
                 session.IsStreaming, outputWidth, outputHeight, writtenRows, metadata is not null);
             session.Commit(cancellationToken);
-            return report;
+            return report with { Codec = codec };
         }
         finally
         {

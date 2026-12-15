@@ -535,7 +535,10 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
             only.Operator.Kernels.WholeImage is { } direct &&
             input.Representation == ImageRepresentation.Working)
         {
-            var directResult = input.ReplaceBuffer(direct(input[0].Pixels.View));
+            var directBuffer = only.Operator.Kernels.OwnedResult is { } owned
+                ? owned(input[0].Pixels.View, _pool)
+                : direct(input[0].Pixels.View);
+            var directResult = input.ReplaceBuffer(directBuffer);
             if (!ReferenceEquals(input, _source))
                 input.Dispose();
 
@@ -557,26 +560,8 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
 
         var compiled = PipelineCompiler.Compile(recipe, options);
 
-        // The plan says how much of the chain runs on the surface; running that part before the first pixel is read
-        // is what makes the import convert only the part of the frame the remaining steps need. A chain the plan
-        // covers entirely never converts at all, and returns the surface image.
-        var working = input.RunSurfacePrefix(compiled, _pool);
-        if (!ReferenceEquals(input, _source) && !ReferenceEquals(input, working))
-            input.Dispose();
-
-        if (compiled.Surface.Steps.Count == recipe.Count)
-        {
-            _current = working;
-            return working;
-        }
-
-        // Reading the pixels runs the plan's import when it has one: a native frame converts here, once, and
-        // reports what it cost. The view is what every section below expects either way.
-        var buffer = CompiledPlanExecutor.ExecuteFrame(compiled, working[0].Pixels.View, _pool);
-        var result = working.ReplaceBuffer(buffer, working.CodecMetadata, _orientation);
-        if (!ReferenceEquals(working, _source))
-            working.Dispose();
-
+        var result = input.ExecuteCompiledImage(compiled, options.Execute, _pool, orientation: _orientation);
+        if (!ReferenceEquals(input, _source) && !ReferenceEquals(input, result)) input.Dispose();
         _current = result;
         return result;
     }

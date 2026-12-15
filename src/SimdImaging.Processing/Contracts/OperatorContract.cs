@@ -32,7 +32,8 @@ internal sealed class OperatorContract
         ExecutionRequirements requirements,
         PassModel pass,
         WorkspaceModel workspace,
-        PixelSemantics semantics)
+        PixelSemantics semantics,
+        OperatorWork work)
     {
         Name = name;
         Category = category;
@@ -47,6 +48,7 @@ internal sealed class OperatorContract
         Pass = pass;
         Workspace = workspace;
         Semantics = semantics;
+        Work = work;
     }
 
     internal string Name { get; }
@@ -78,6 +80,8 @@ internal sealed class OperatorContract
 
     internal PixelSemantics Semantics { get; }
 
+    internal OperatorWork Work { get; }
+
     /// <summary>Builds a contract and rejects the combinations that cannot be true.</summary>
     /// <exception cref="ArgumentException">A field is empty or a combination is contradictory.</exception>
     internal static OperatorContract Create(
@@ -95,7 +99,8 @@ internal sealed class OperatorContract
         OutputPort? output = null,
         GeometryRule? geometry = null,
         int? haloX = null,
-        int? haloY = null)
+        int? haloY = null,
+        OperatorWork? work = null)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
         ArgumentNullException.ThrowIfNull(footprint);
@@ -173,6 +178,7 @@ internal sealed class OperatorContract
             resolvedRequirements,
             pass,
             workspace,
-            semantics ?? PixelSemantics.EncodedFloat);
+            semantics ?? PixelSemantics.EncodedFloat,
+            work ?? OperatorWork.For(category, pass, resolvedHaloX, resolvedHaloY));
     }
 }

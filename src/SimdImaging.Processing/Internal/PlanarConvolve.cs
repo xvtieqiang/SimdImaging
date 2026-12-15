@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics;
 using SimdImaging.Processing.Internal;
 
@@ -21,6 +23,9 @@ internal static class PlanarConvolve
 {
     /// <summary>Rows per band when the caller does not pin one.</summary>
     private const int DefaultBandRows = 64;
+
+    private const int SparseTapBatch = 64;
+    internal const int SparseWorkerScratchBytes = SparseTapBatch * sizeof(int);
 
     /// <summary>Whether the 512-bit stencil path will run; see <see cref="RowConvolve.Use512"/>.</summary>
     internal static bool Use512 => RowConvolve.Use512;
@@ -94,6 +99,11 @@ internal static class PlanarConvolve
 
         RowParallel.ForBands(bandCount, (start, end) =>
         {
+            // Fixed stack storage: resolve row clamping once per tap and row, outside the pixel loop.
+            // Longer kernels are processed in batches while each sample keeps the original tap order.
+            Span<int> offsets = stackalloc int[SparseTapBatch];
+            ref var sourceRef = ref MemoryMarshal.GetArrayDataReference(source);
+            ref var destinationRef = ref MemoryMarshal.GetArrayDataReference(destination);
             for (var b = start; b < end; b++)
             {
                 var top = b * bandRows;
@@ -101,44 +111,157 @@ internal static class PlanarConvolve
                 for (var y = top; y < bottom; y++)
                 {
                     var output = y * width;
-                    Array.Clear(destination, output, width);
-
-                    foreach (var tap in taps)
+                    if (taps.Length == 0)
                     {
-                        var row = Math.Clamp(y + tap.Dy, 0, height - 1) * width;
-                        var weight = tap.Weight;
-                        var column = 0;
-                        for (; column < leftEdge; column++)
-                            destination[output + column] +=
-                                source[row + Math.Clamp(column + tap.Dx, 0, width - 1)] * weight;
+                        Array.Clear(destination, output, width);
+                        continue;
+                    }
 
+                    for (var first = 0; first < taps.Length; first += SparseTapBatch)
+                    {
+                        var count = Math.Min(SparseTapBatch, taps.Length - first);
+                        for (var k = 0; k < count; k++)
+                        {
+                            var tap = taps[first + k];
+                            offsets[k] = Math.Clamp(y + tap.Dy, 0, height - 1) * width + tap.Dx;
+                        }
+                        var firstBatch = first == 0;
+                        for (var x = 0; x < leftEdge; x++)
+                            destination[output + x] = SampleSparse(source, width, x, taps, first, count, offsets,
+                                firstBatch ? 0f : destination[output + x]);
+                        for (var x = rightEdge; x < width; x++)
+                            destination[output + x] = SampleSparse(source, width, x, taps, first, count, offsets,
+                                firstBatch ? 0f : destination[output + x]);
+                        var column = leftEdge;
                         if (Use512)
                         {
-                            var vector = Vector512.Create(weight);
+                            for (; column + 63 < rightEdge; column += 64)
+                            {
+                                var a0 = firstBatch ? Vector512<float>.Zero
+                                    : Vector512.LoadUnsafe(ref Unsafe.Add(ref destinationRef, output + column));
+                                var a1 = firstBatch ? Vector512<float>.Zero
+                                    : Vector512.LoadUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 16));
+                                var a2 = firstBatch ? Vector512<float>.Zero
+                                    : Vector512.LoadUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 32));
+                                var a3 = firstBatch ? Vector512<float>.Zero
+                                    : Vector512.LoadUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 48));
+                                for (var k = 0; k < count; k++)
+                                {
+                                    var weight = Vector512.Create(taps[first + k].Weight);
+                                    var sample = offsets[k] + column;
+                                    a0 += Vector512.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sample)) * weight;
+                                    a1 += Vector512.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sample + 16)) * weight;
+                                    a2 += Vector512.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sample + 32)) * weight;
+                                    a3 += Vector512.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sample + 48)) * weight;
+                                }
+                                a0.StoreUnsafe(ref Unsafe.Add(ref destinationRef, output + column));
+                                a1.StoreUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 16));
+                                a2.StoreUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 32));
+                                a3.StoreUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 48));
+                            }
                             for (; column + 15 < rightEdge; column += 16)
                             {
-                                var partial = Vector512.LoadUnsafe(ref destination[output + column]);
-                                var sample = Vector512.LoadUnsafe(ref source[row + column + tap.Dx]);
-                                (partial + sample * vector).StoreUnsafe(ref destination[output + column]);
+                                var sum = firstBatch ? Vector512<float>.Zero
+                                    : Vector512.LoadUnsafe(ref Unsafe.Add(ref destinationRef, output + column));
+                                for (var k = 0; k < count; k++)
+                                    sum += Vector512.LoadUnsafe(ref Unsafe.Add(ref sourceRef, offsets[k] + column))
+                                        * Vector512.Create(taps[first + k].Weight);
+                                sum.StoreUnsafe(ref Unsafe.Add(ref destinationRef, output + column));
                             }
                         }
                         else if (RowConvolve.Use256)
                         {
-                            var vector = Vector256.Create(weight);
+                            for (; column + 31 < rightEdge; column += 32)
+                            {
+                                var a0 = firstBatch ? Vector256<float>.Zero
+                                    : Vector256.LoadUnsafe(ref Unsafe.Add(ref destinationRef, output + column));
+                                var a1 = firstBatch ? Vector256<float>.Zero
+                                    : Vector256.LoadUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 8));
+                                var a2 = firstBatch ? Vector256<float>.Zero
+                                    : Vector256.LoadUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 16));
+                                var a3 = firstBatch ? Vector256<float>.Zero
+                                    : Vector256.LoadUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 24));
+                                for (var k = 0; k < count; k++)
+                                {
+                                    var weight = Vector256.Create(taps[first + k].Weight);
+                                    var sample = offsets[k] + column;
+                                    a0 += Vector256.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sample)) * weight;
+                                    a1 += Vector256.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sample + 8)) * weight;
+                                    a2 += Vector256.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sample + 16)) * weight;
+                                    a3 += Vector256.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sample + 24)) * weight;
+                                }
+                                a0.StoreUnsafe(ref Unsafe.Add(ref destinationRef, output + column));
+                                a1.StoreUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 8));
+                                a2.StoreUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 16));
+                                a3.StoreUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 24));
+                            }
                             for (; column + 7 < rightEdge; column += 8)
                             {
-                                var partial = Vector256.LoadUnsafe(ref destination[output + column]);
-                                var sample = Vector256.LoadUnsafe(ref source[row + column + tap.Dx]);
-                                (partial + sample * vector).StoreUnsafe(ref destination[output + column]);
+                                var sum = firstBatch ? Vector256<float>.Zero
+                                    : Vector256.LoadUnsafe(ref Unsafe.Add(ref destinationRef, output + column));
+                                for (var k = 0; k < count; k++)
+                                    sum += Vector256.LoadUnsafe(ref Unsafe.Add(ref sourceRef, offsets[k] + column))
+                                        * Vector256.Create(taps[first + k].Weight);
+                                sum.StoreUnsafe(ref Unsafe.Add(ref destinationRef, output + column));
                             }
                         }
-
-                        for (; column < width; column++)
-                            destination[output + column] +=
-                                source[row + Math.Clamp(column + tap.Dx, 0, width - 1)] * weight;
+                        else if (!RowConvolve.ForceScalar && Vector128.IsHardwareAccelerated)
+                        {
+                            for (; column + 15 < rightEdge; column += 16)
+                            {
+                                var a0 = firstBatch ? Vector128<float>.Zero
+                                    : Vector128.LoadUnsafe(ref Unsafe.Add(ref destinationRef, output + column));
+                                var a1 = firstBatch ? Vector128<float>.Zero
+                                    : Vector128.LoadUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 4));
+                                var a2 = firstBatch ? Vector128<float>.Zero
+                                    : Vector128.LoadUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 8));
+                                var a3 = firstBatch ? Vector128<float>.Zero
+                                    : Vector128.LoadUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 12));
+                                for (var k = 0; k < count; k++)
+                                {
+                                    var weight = Vector128.Create(taps[first + k].Weight);
+                                    var sample = offsets[k] + column;
+                                    a0 += Vector128.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sample)) * weight;
+                                    a1 += Vector128.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sample + 4)) * weight;
+                                    a2 += Vector128.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sample + 8)) * weight;
+                                    a3 += Vector128.LoadUnsafe(ref Unsafe.Add(ref sourceRef, sample + 12)) * weight;
+                                }
+                                a0.StoreUnsafe(ref Unsafe.Add(ref destinationRef, output + column));
+                                a1.StoreUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 4));
+                                a2.StoreUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 8));
+                                a3.StoreUnsafe(ref Unsafe.Add(ref destinationRef, output + column + 12));
+                            }
+                            for (; column + 3 < rightEdge; column += 4)
+                            {
+                                var sum = firstBatch ? Vector128<float>.Zero
+                                    : Vector128.LoadUnsafe(ref Unsafe.Add(ref destinationRef, output + column));
+                                for (var k = 0; k < count; k++)
+                                    sum += Vector128.LoadUnsafe(ref Unsafe.Add(ref sourceRef, offsets[k] + column))
+                                        * Vector128.Create(taps[first + k].Weight);
+                                sum.StoreUnsafe(ref Unsafe.Add(ref destinationRef, output + column));
+                            }
+                        }
+                        for (; column < rightEdge; column++)
+                        {
+                            var sum = firstBatch ? 0f : destination[output + column];
+                            for (var k = 0; k < count; k++)
+                                sum += source[offsets[k] + column] * taps[first + k].Weight;
+                            destination[output + column] = sum;
+                        }
                     }
                 }
             }
         });
+    }
+
+    private static float SampleSparse(float[] source, int width, int x, SparseTap[] taps,
+        int first, int count, ReadOnlySpan<int> offsets, float sum)
+    {
+        for (var k = 0; k < count; k++)
+        {
+            var tap = taps[first + k];
+            sum += source[offsets[k] - tap.Dx + Math.Clamp(x + tap.Dx, 0, width - 1)] * tap.Weight;
+        }
+        return sum;
     }
 }

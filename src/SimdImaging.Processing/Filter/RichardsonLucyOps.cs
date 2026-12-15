@@ -1,3 +1,6 @@
+using System.Runtime.InteropServices;
+using System.Runtime.CompilerServices;
+using System.Runtime.Intrinsics;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Internal;
 
@@ -24,7 +27,7 @@ public static class RichardsonLucyOps
     /// damping the update: 1e-6 is a quarter of one 8-bit code.</summary>
     private const float Epsilon = 1e-6f;
 
-    /// <summary>Hard ceiling on the four float planes; 8K Rgba32F would otherwise ask for 1.6 GiB silently.</summary>
+    /// <summary>Hard ceiling on the active channel's four float planes.</summary>
     private const long MaxScratchBytes = 2L * 1024 * 1024 * 1024;
 
     /// <summary>
@@ -75,11 +78,11 @@ public static class RichardsonLucyOps
         return Run(source, iterations, null, MotionKernel(length, angleDegrees), pool);
     }
 
-    /// <summary>The PSF radius: how far one convolution reaches from an output sample.</summary>
     /// <summary>
-    /// Bytes one call allocates: four float planes per channel (twelve planes) plus the row buffer. Declare
+    /// Bytes one call allocates: four float planes for the active channel, the row buffer and bounded sparse
+    /// worker offsets. Declare
     /// it on a plan step (<c>Add(..., scratch: RichardsonLucyOps.ScratchBytes)</c>) or
-    /// <c>MemoryEstimator</c> will report a working set that is short by forty-eight bytes a pixel.
+    /// <c>MemoryEstimator</c> will report a working set that is short by sixteen bytes a pixel.
     /// </summary>
     /// <param name="width">Band width the operator will see.</param>
     /// <param name="height">Band height the operator will see.</param>
@@ -87,7 +90,8 @@ public static class RichardsonLucyOps
     public static long ScratchBytes(int width, int height, WorkingFormat format)
     {
         var pixels = (long)width * height;
-        return 12 * pixels * sizeof(float) + 4L * width * sizeof(float);
+        return 4 * pixels * sizeof(float) + 4L * width * sizeof(float)
+            + (long)RowParallel.Degree * PlanarConvolve.SparseWorkerScratchBytes;
     }
 
     internal static int RadiusOf(float sigma) => Math.Max(1, (int)MathF.Ceiling(3f * sigma));
@@ -176,85 +180,173 @@ public static class RichardsonLucyOps
     {
         var width = source.Width;
         var height = source.Height;
-        var pixels = width * height;
-        // Four planes per channel (input, estimate, prediction, correction).
-        var planes = 12L * pixels * sizeof(float);
+        var pixels = checked(width * height);
+        // Four float planes for one active channel; RGB channels are independent and processed in sequence.
+        var planes = 4L * pixels * sizeof(float);
         if (planes > MaxScratchBytes)
             throw new InvalidOperationException(
                 $"Richardson-Lucy needs {planes / (1024.0 * 1024.0):F0} MiB of float planes for " +
                 $"{width}x{height}, over the {MaxScratchBytes / (1024 * 1024)} MiB cap. Downscale first.");
 
-        var input = new[] { new float[pixels], new float[pixels], new float[pixels] };
-        var estimate = new[] { new float[pixels], new float[pixels], new float[pixels] };
-        var predicted = new[] { new float[pixels], new float[pixels], new float[pixels] };
-        var correction = new[] { new float[pixels], new float[pixels], new float[pixels] };
-
-        var row = new float[width * 4];
-        for (var y = 0; y < height; y++)
-        {
-            Pixels.ReadRowRaw(source.Row(y), width, source.Format, row);
-            var offset = y * width;
-            for (var x = 0; x < width; x++)
-            {
-                // RL assumes non-negative radiance. 8- and 16-bit input cannot violate that; a float image can.
-                var r = Math.Max(0f, row[x * 4]);
-                var g = Math.Max(0f, row[x * 4 + 1]);
-                var b = Math.Max(0f, row[x * 4 + 2]);
-                input[0][offset + x] = r;
-                input[1][offset + x] = g;
-                input[2][offset + x] = b;
-                estimate[0][offset + x] = r;
-                estimate[1][offset + x] = g;
-                estimate[2][offset + x] = b;
-            }
-        }
-
-        for (var iteration = 0; iteration < iterations; iteration++)
-        {
-            for (var c = 0; c < 3; c++)
-            {
-                Convolve(estimate[c], predicted[c], width, height, separable, sparse);
-
-                var observation = input[c];
-                var ratio = predicted[c];
-                for (var i = 0; i < pixels; i++)
-                    ratio[i] = (observation[i] + Epsilon) / (ratio[i] + Epsilon);
-            }
-
-            for (var c = 0; c < 3; c++)
-            {
-                Convolve(predicted[c], correction[c], width, height, separable, sparse);
-                var plane = estimate[c];
-                var scale = correction[c];
-                for (var i = 0; i < pixels; i++)
-                    plane[i] *= scale[i];
-            }
-        }
-
-        var destination = WorkingBuffer.Rent(width, height, source.Format, pool);
+        float[]? input = null;
+        float[]? estimate = null;
+        float[]? predicted = null;
+        float[]? correction = null;
+        float[]? row = null;
+        WorkingBuffer? destination = null;
         try
         {
-            for (var y = 0; y < height; y++)
+            input = FloatScratch.Rent(pixels);
+            estimate = FloatScratch.Rent(pixels);
+            predicted = FloatScratch.Rent(pixels);
+            correction = FloatScratch.Rent(pixels);
+            row = FloatScratch.Rent(checked(width * 4));
+
+            for (var c = 0; c < 3; c++)
             {
-                Pixels.ReadRowRaw(source.Row(y), width, source.Format, row);
-                var offset = y * width;
-                for (var x = 0; x < width; x++)
+                for (var y = 0; y < height; y++)
                 {
-                    row[x * 4] = estimate[0][offset + x];
-                    row[x * 4 + 1] = estimate[1][offset + x];
-                    row[x * 4 + 2] = estimate[2][offset + x];
+                    Pixels.ReadRowRaw(source.Row(y), width, source.Format, row);
+                    var offset = y * width;
+                    for (var x = 0; x < width; x++)
+                    {
+                        // RL assumes non-negative radiance. Integer input cannot violate that; float input can.
+                        var value = Math.Max(0f, row[x * 4 + c]);
+                        input[offset + x] = value;
+                        estimate[offset + x] = value;
+                    }
                 }
 
-                Pixels.WriteRowRaw(row, width, source.Format, destination.View.Row(y));
+                for (var iteration = 0; iteration < iterations; iteration++)
+                {
+                    Convolve(estimate, predicted, width, height, separable, sparse);
+                    UpdateRatio(input, predicted, pixels);
+
+                    Convolve(predicted, correction, width, height, separable, sparse);
+                    ApplyCorrection(estimate, correction, pixels);
+                }
+
+                if (destination is null)
+                    destination = Geometry.Transforms.Copy(source, pool);
+
+                for (var y = 0; y < height; y++)
+                {
+                    var offset = y * width;
+                    var destinationRow = destination.View.Row(y);
+                    switch (source.Format)
+                    {
+                        case WorkingFormat.Rgba8:
+                            for (var x = 0; x < width; x++)
+                                destinationRow[x * 4 + c] = Pixels.ToByte(estimate[offset + x]);
+                            break;
+                        case WorkingFormat.Rgba16:
+                        {
+                            var samples = MemoryMarshal.Cast<byte, ushort>(destinationRow);
+                            for (var x = 0; x < width; x++)
+                                samples[x * 4 + c] = Pixels.ToUInt16(estimate[offset + x]);
+                            break;
+                        }
+                        default:
+                        {
+                            var samples = MemoryMarshal.Cast<byte, float>(destinationRow);
+                            for (var x = 0; x < width; x++)
+                                samples[x * 4 + c] = estimate[offset + x];
+                            break;
+                        }
+                    }
+                }
             }
+
+            return destination ?? Geometry.Transforms.Copy(source, pool);
         }
         catch
         {
-            destination.Dispose();
+            destination?.Dispose();
             throw;
         }
+        finally
+        {
+            if (input is not null) FloatScratch.Return(input);
+            if (estimate is not null) FloatScratch.Return(estimate);
+            if (predicted is not null) FloatScratch.Return(predicted);
+            if (correction is not null) FloatScratch.Return(correction);
+            if (row is not null) FloatScratch.Return(row);
+        }
+    }
 
-        return destination;
+    private static void UpdateRatio(float[] input, float[] predicted, int count)
+    {
+        ref var a = ref MemoryMarshal.GetArrayDataReference(input);
+        ref var b = ref MemoryMarshal.GetArrayDataReference(predicted);
+        var i = 0;
+        if (RowConvolve.Use512)
+        {
+            var epsilon = Vector512.Create(Epsilon);
+            for (; i + 15 < count; i += 16)
+            {
+                var left = Vector512.LoadUnsafe(ref Unsafe.Add(ref a, i));
+                var right = Vector512.LoadUnsafe(ref Unsafe.Add(ref b, i));
+                ((left + epsilon) / (right + epsilon)).StoreUnsafe(ref Unsafe.Add(ref b, i));
+            }
+        }
+        else if (!RowConvolve.ForceScalar && Vector256.IsHardwareAccelerated)
+        {
+            var epsilon = Vector256.Create(Epsilon);
+            for (; i + 7 < count; i += 8)
+            {
+                var left = Vector256.LoadUnsafe(ref Unsafe.Add(ref a, i));
+                var right = Vector256.LoadUnsafe(ref Unsafe.Add(ref b, i));
+                ((left + epsilon) / (right + epsilon)).StoreUnsafe(ref Unsafe.Add(ref b, i));
+            }
+        }
+        else if (!RowConvolve.ForceScalar && Vector128.IsHardwareAccelerated)
+        {
+            var epsilon = Vector128.Create(Epsilon);
+            for (; i + 3 < count; i += 4)
+            {
+                var left = Vector128.LoadUnsafe(ref Unsafe.Add(ref a, i));
+                var right = Vector128.LoadUnsafe(ref Unsafe.Add(ref b, i));
+                ((left + epsilon) / (right + epsilon)).StoreUnsafe(ref Unsafe.Add(ref b, i));
+            }
+        }
+        for (; i < count; i++)
+            predicted[i] = (input[i] + Epsilon) / (predicted[i] + Epsilon);
+    }
+
+    private static void ApplyCorrection(float[] estimate, float[] correction, int count)
+    {
+        ref var a = ref MemoryMarshal.GetArrayDataReference(estimate);
+        ref var b = ref MemoryMarshal.GetArrayDataReference(correction);
+        var i = 0;
+        if (RowConvolve.Use512)
+        {
+            for (; i + 15 < count; i += 16)
+            {
+                var left = Vector512.LoadUnsafe(ref Unsafe.Add(ref a, i));
+                var right = Vector512.LoadUnsafe(ref Unsafe.Add(ref b, i));
+                (left * right).StoreUnsafe(ref Unsafe.Add(ref a, i));
+            }
+        }
+        else if (!RowConvolve.ForceScalar && Vector256.IsHardwareAccelerated)
+        {
+            for (; i + 7 < count; i += 8)
+            {
+                var left = Vector256.LoadUnsafe(ref Unsafe.Add(ref a, i));
+                var right = Vector256.LoadUnsafe(ref Unsafe.Add(ref b, i));
+                (left * right).StoreUnsafe(ref Unsafe.Add(ref a, i));
+            }
+        }
+        else if (!RowConvolve.ForceScalar && Vector128.IsHardwareAccelerated)
+        {
+            for (; i + 3 < count; i += 4)
+            {
+                var left = Vector128.LoadUnsafe(ref Unsafe.Add(ref a, i));
+                var right = Vector128.LoadUnsafe(ref Unsafe.Add(ref b, i));
+                (left * right).StoreUnsafe(ref Unsafe.Add(ref a, i));
+            }
+        }
+        for (; i < count; i++)
+            estimate[i] *= correction[i];
     }
 
     private static void Convolve(float[] source, float[] destination, int width, int height,

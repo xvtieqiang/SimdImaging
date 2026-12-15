@@ -194,7 +194,7 @@ public class FusedExecutorEquivalenceTests
     }
 
     [Fact]
-    public void FusedWindows_HandEachStepExactlyWhatThePreviousStepWrote()
+    public void RowStages_RetainContextWithoutRecomputingOutputRows()
     {
         var first = new ConcurrentBag<(ImageRect Dst, ImageRect Src)>();
         var second = new ConcurrentBag<(ImageRect Dst, ImageRect Src)>();
@@ -219,8 +219,10 @@ public class FusedExecutorEquivalenceTests
         using var result = plan.ExecuteWithOptions(View(image),
             new ExecuteOptions { MaxDegreeOfParallelism = 2, ForceFusion = true });
 
-        first.Count.ShouldBe(second.Count, "every band runs both steps once");
-        first.Count.ShouldBeGreaterThanOrEqualTo(5); // ceil(13 / 3)
+        first.Sum(call=>call.Dst.Height).ShouldBe(image.Height);
+        second.Sum(call=>call.Dst.Height).ShouldBe(image.Height);
+        first.Count.ShouldBeLessThanOrEqualTo(5); // Startup batches downstream support.
+        second.Count.ShouldBe(5); // ceil(13 / 3) output blocks.
 
         foreach (var (dst, src) in first)
         {
@@ -237,8 +239,8 @@ public class FusedExecutorEquivalenceTests
             dst.Height.ShouldBeLessThanOrEqualTo(3);
             src.Y.ShouldBeLessThanOrEqualTo(dst.Y);
             (src.Y + src.Height).ShouldBeGreaterThanOrEqualTo(dst.Y + dst.Height);
-            first.ShouldContain(call => call.Dst.Equals(src),
-                "step 2's source rect must be exactly the rect step 1 wrote");
+            src.Height.ShouldBeLessThanOrEqualTo(dst.Height+6,
+                "step 2 reads its own halo, including rows retained from its previous block");
         }
     }
 

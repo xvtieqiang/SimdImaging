@@ -54,7 +54,7 @@ public sealed class GeometryContractTests
         resize.Requirements.Partition.ShouldBe(Partitioning.RowBands);
         resize.Wrap.ShouldNotBeNull();
         resize.MapRegions.ShouldNotBeNull();
-        resize.PixelSemantics.Alpha.ShouldBe(AlphaPolicy.Recomputes);
+        resize.PixelSemantics.Alpha.ShouldBe(AlphaPolicy.Premultiplied);
         resize.PixelSemantics.Border.ShouldBe(BorderMode.Clamp);
 
         var crop = GeometrySteps.Crop(new ImageRect(0, 0, 8, 8));
@@ -162,7 +162,8 @@ public sealed class GeometryContractTests
         Term(WorkspaceTermKind.ResizeStaging).ShouldBe(first.StagingBytes + second.StagingBytes, $"terms: {terms}");
         Term(WorkspaceTermKind.ResizeBatch).ShouldBe(first.ReadyBytes + second.ReadyBytes, $"terms: {terms}");
         Term(WorkspaceTermKind.ResizeWorkerRows).ShouldBe(first.WorkerRowBytes + second.WorkerRowBytes, $"terms: {terms}");
-        Term(WorkspaceTermKind.ResizeSourceRow).ShouldBe(first.SourceRowBytes + second.SourceRowBytes, $"terms: {terms}");
+        (first.SourceRowBytes + second.SourceRowBytes).ShouldBe(0);
+        plan.Workspace.Terms.ShouldNotContain(term => term.Kind == WorkspaceTermKind.ResizeSourceRow);
         Term(WorkspaceTermKind.ResizeWorkerTapScratch).ShouldBe(first.WorkerTapBytes + second.WorkerTapBytes,
             $"terms: {terms}");
 
@@ -171,9 +172,8 @@ public sealed class GeometryContractTests
 
     private static ResizeWorkspace Resize(int sourceWidth, int sourceHeight, int width, int height)
     {
-        var weightsY = WeightTable.Build(sourceHeight, height, Resampler.Bilinear);
-        return ResizeWorkspace.Estimate(sourceWidth, sourceHeight, width, height, weightsY.Taps, nearest: false,
-            WorkingFormat.Rgba8, new ExecuteOptions());
+        return ResizeLayout.Bind(sourceWidth, sourceHeight, WorkingFormat.Rgba8, width, height, Resampler.Bilinear)
+            .Stream(new ExecuteOptions());
     }
 
     private static void Identity(float destinationX, float destinationY, out float sourceX, out float sourceY)

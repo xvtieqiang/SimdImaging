@@ -175,9 +175,8 @@ public class NativeGeometryTests
     [Fact]
     public void Resize_OnABigEndianPlane_EndsTheSurfaceRun()
     {
-        // The plane resampler reads a 16-bit sample in little-endian order. A big-endian plane is a legal
-        // descriptor, but not one this kernel reads, so the step ends the surface run and the import byte-swaps
-        // first — refusing here is what keeps a byte-swapped sample out of the output.
+        // A full-width big-endian plane is a legal descriptor, but the native resampler only handles byte-swapped
+        // narrow samples. Refusing here keeps an unsupported byte order from being reinterpreted as little-endian.
         var format = new PixelFormatDescriptor(ColorModel.YCbCr, ComponentOrder.Gray, SampleType.UInt16, 16, 16,
             endianness: SampleEndianness.BigEndian);
         var descriptor = new ImageDescriptor(8, 8, ImageLayout.Planar, format,
@@ -194,7 +193,6 @@ public class NativeGeometryTests
         plan.CanExecute.ShouldBeFalse();
         plan.Reason.ShouldNotBeNull().ShouldContain("big-endian", Case.Insensitive);
     }
-
     [Fact]
     public void AChainWithANonLayoutBlindStep_ConvertsOnceAndMatchesTheWorkingPath()
     {

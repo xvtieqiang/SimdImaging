@@ -79,6 +79,8 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
         if (options.MaxInFlightFrames < 1)
             throw new ArgumentOutOfRangeException(nameof(options), "MaxInFlightFrames must be at least 1.");
 
+        using var runCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var runToken = runCancellation.Token;
         var workspace = options.Workspace ?? new WorkspaceManager(options.MaxWorkingBytes);
         var channel = Channel.CreateBounded<MediaFrame>(new BoundedChannelOptions(options.MaxInFlightFrames)
         {
@@ -113,13 +115,13 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
         {
             try
             {
-                await foreach (var frame in source.WithCancellation(cancellationToken).ConfigureAwait(false))
+                await foreach (var frame in source.WithCancellation(runToken).ConfigureAwait(false))
                 {
                     var frameBytes = frame.Surface.Length;
                     inFlight.Enter(frameBytes);
                     try
                     {
-                        await channel.Writer.WriteAsync(frame, cancellationToken).ConfigureAwait(false);
+                        await channel.Writer.WriteAsync(frame, runToken).ConfigureAwait(false);
                     }
                     catch
                     {
@@ -139,7 +141,7 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
 
         try
         {
-            await foreach (var frame in channel.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+            await foreach (var frame in channel.Reader.ReadAllAsync(runToken).ConfigureAwait(false))
             {
                 var frameBytes = frame.Surface.Length;
                 var arrivalIndex = arrival++;
@@ -179,7 +181,7 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
                         {
                             Workspace = workspace,
                             MaxWorkingBytes = options.MaxWorkingBytes,
-                            CancellationToken = cancellationToken,
+                            CancellationToken = runToken,
                         };
                         compiled = CompilePlan(image, execute, options);
                     }
@@ -202,6 +204,9 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
                     Image result;
                     if (compiled is null)
                     {
+                        var resultBytes = image.Surface?.Length
+                            ?? checked((long)image.Width * image.Height * image.Format.BytesPerPixel());
+                        using var reservation = workspace.Reserve(resultBytes, "identity frame result");
                         result = image.Clone(_pool);
                     }
                     else
@@ -223,7 +228,7 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
 
                     processed++;
                 }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                catch (OperationCanceledException) when (runToken.IsCancellationRequested)
                 {
                     // Cancellation is not a frame error. Counting it would call OnFrameError with an
                     // OperationCanceledException and let the pump read one more frame before ReadAllAsync
@@ -260,6 +265,7 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
         }
         finally
         {
+            runCancellation.Cancel();
             channel.Writer.TryComplete();
             while (channel.Reader.TryRead(out var abandoned))
             {

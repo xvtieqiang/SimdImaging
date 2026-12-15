@@ -49,6 +49,31 @@ internal static class RowParallel
     /// <summary>The degree the pump was given, applied while it owns the thread (0 = the machine default).</summary>
     [ThreadStatic] private static int _pumpDegree;
 
+    [ThreadStatic] private static int _degreeLimit;
+
+    /// <summary>An outer owner divides the machine between images. Inner executor scopes may choose a smaller
+    /// degree, but cannot silently restore the machine default while that ownership is active.</summary>
+    internal static DegreeScope LimitDegree(int degree)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(degree);
+        var previous = _degreeLimit;
+        _degreeLimit = previous > 0 ? Math.Min(previous, degree) : degree;
+        return new DegreeScope(previous);
+    }
+
+    internal readonly struct DegreeScope(int previous) : IDisposable
+    {
+        public void Dispose() => _degreeLimit = previous;
+    }
+
+    internal static (int Images, int Rows) BatchDegrees(int images, int requestedImages)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(requestedImages);
+        var total = Degree;
+        var outer = Math.Max(1, Math.Min(images, Math.Min(total, requestedImages > 0 ? requestedImages : total)));
+        return (outer, Math.Max(1, total / outer));
+    }
+
     /// <summary>Marks the current thread as the pump's own thread, so <see cref="EnterNested"/> stops forcing the
     /// operator's row loop onto one thread, and so <paramref name="degree"/> reaches that loop instead of the
     /// environment being read a second time. Without the scope a streamed band would silently run single-threaded:
@@ -77,6 +102,17 @@ internal static class RowParallel
         }
     }
 
+    internal static WorkerScope EnterWorker()
+    {
+        _nesting++;
+        return new WorkerScope();
+    }
+
+    internal readonly struct WorkerScope : IDisposable
+    {
+        public void Dispose() { if (_nesting > 0) _nesting--; }
+    }
+
     internal static void EnterNested()
     {
         if (_topLevel == 0)
@@ -103,12 +139,15 @@ internal static class RowParallel
 
     /// <summary>One resolution rule for execution and every workspace estimate. Zero means inherit the active
     /// pump/test override, then fall back to the machine; nested row loops always execute inline.</summary>
-    internal static int ResolveDegree(int degreeOverride) =>
-        _nesting > 0 ? 1
-        : degreeOverride > 0 ? degreeOverride
-        : _pumpDegree > 0 ? _pumpDegree
-        : DegreeOverride > 0 ? DegreeOverride
-        : Environment.ProcessorCount;
+    internal static int ResolveDegree(int degreeOverride)
+    {
+        var requested = _nesting > 0 ? 1
+            : degreeOverride > 0 ? degreeOverride
+            : _pumpDegree > 0 ? _pumpDegree
+            : DegreeOverride > 0 ? DegreeOverride
+            : Environment.ProcessorCount;
+        return _degreeLimit > 0 ? Math.Min(_degreeLimit, requested) : requested;
+    }
 
     /// <summary>The number of workers <see cref="For(int, int, Action{int, int})"/> can actually launch for this geometry.</summary>
     internal static int ResolveWorkers(int width, int height, int degreeOverride)
@@ -144,14 +183,11 @@ internal static class RowParallel
 
         var workers = Math.Min(degree, count);
         LastWorkerCount = workers;
-        var band = (count + workers - 1) / workers;
-
+        // Proportional bounds keep every advertised partition nonempty, including 33 bands on 16 workers.
         void Run(int worker)
         {
-            var start = worker * band;
-            if (start >= count)
-                return;
-            body(start, Math.Min(start + band, count));
+            cancellation.ThrowIfCancellationRequested();
+            body(Boundary(worker, count, workers), Boundary(worker + 1, count, workers));
         }
 
         // Only allocate ParallelOptions when there is a token to observe: the uncancellable path is the
@@ -183,18 +219,16 @@ internal static class RowParallel
 
         if (!nested)
             LastWorkerCount = workers;
-        var band = (height + workers - 1) / workers;
         void Run(int worker)
         {
             cancellation.ThrowIfCancellationRequested();
-            var start = worker * band;
-            if (start >= height)
-                return;
-            body(start, Math.Min(start + band, height));
+            body(Boundary(worker, height, workers), Boundary(worker + 1, height, workers));
         }
 
         RunWorkers(workers, Run, cancellation);
     }
+
+    private static int Boundary(int index, int count, int workers) => (int)((long)index * count / workers);
 
     /// <summary>
     /// Runs <paramref name="body"/> over <paramref name="workers"/> indices and lets the first failure out

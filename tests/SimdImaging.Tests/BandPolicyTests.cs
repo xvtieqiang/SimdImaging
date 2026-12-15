@@ -55,8 +55,8 @@ public sealed class BandPolicyTests
         const int floorRows = 64;
 
         // What the worker-sized split picks with no floor to respect, and with one.
-        var unclamped = ProcessingPlan.StepwiseBandCountFor(height, 8, 16, useDefaultPolicy: true);
-        var clamped = ProcessingPlan.StepwiseBandCountFor(height, floorRows, 16, useDefaultPolicy: true);
+        var unclamped = ProcessingPlan.StepwiseBandCountFor(height, 8, 16);
+        var clamped = ProcessingPlan.StepwiseBandCountFor(height, floorRows, 16);
 
         clamped.ShouldBeLessThanOrEqualTo(unclamped,
             "a 64-row floor cannot produce more bands than an 8-row band would");

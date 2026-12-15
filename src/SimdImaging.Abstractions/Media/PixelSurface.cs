@@ -31,7 +31,7 @@ public sealed class PixelSurface : IDisposable, IAsyncDisposable
     public ImageDescriptor Descriptor { get; }
 
     /// <summary>The planes, in layout order.</summary>
-    public IReadOnlyList<PixelPlane> Planes => _planes;
+    public IReadOnlyList<PixelPlane> Planes => Array.AsReadOnly(_planes);
 
     /// <summary>Opaque metadata travelling with the pixels.</summary>
     public MediaMetadata Metadata { get; }

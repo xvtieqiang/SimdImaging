@@ -60,6 +60,114 @@ public class PlanarConvolveTierTests
         software512.ShouldBe(scalar);
     }
 
+    [Theory]
+    [InlineData(1, 3)]
+    [InlineData(7, 5)]
+    [InlineData(33, 9)]
+    [InlineData(97, 17)]
+    [InlineData(257, 19)]
+    public void Sparse_MatchesIndependentClampedReference(int width, int height)
+    {
+        // Cross both vector block sizes, the 64-tap batches and supports wider than the image.
+        var source = Plane(width, height);
+        var taps = Enumerable.Range(0, 137)
+            .Select(i => new SparseTap(i % 23 - 11, i % 17 - 8, (i % 9 - 3) / 137f))
+            .ToArray();
+        var expected = new float[source.Length];
+        for (var y = 0; y < height; y++)
+        for (var x = 0; x < width; x++)
+        {
+            var sum = 0f;
+            foreach (var tap in taps)
+                sum += source[Math.Clamp(y + tap.Dy, 0, height - 1) * width
+                    + Math.Clamp(x + tap.Dx, 0, width - 1)] * tap.Weight;
+            expected[y * width + x] = sum;
+        }
+
+        var scalar = Enumerable.Repeat(float.NaN, source.Length + 16).ToArray();
+        var hardware = (float[])scalar.Clone();
+        var wide = (float[])scalar.Clone();
+        WithTiers(
+            () => PlanarConvolve.Sparse(source, scalar, width, height, taps),
+            () => PlanarConvolve.Sparse(source, hardware, width, height, taps),
+            () => PlanarConvolve.Sparse(source, wide, width, height, taps));
+        foreach (var actual in new[] { scalar, hardware, wide })
+        {
+            System.Runtime.InteropServices.MemoryMarshal.AsBytes(actual.AsSpan(0, source.Length)).ToArray()
+                .ShouldBe(System.Runtime.InteropServices.MemoryMarshal.AsBytes(expected.AsSpan()).ToArray());
+            actual.AsSpan(source.Length).ToArray().All(float.IsNaN).ShouldBeTrue();
+        }
+    }
+
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(3, 9)]
+    [InlineData(17, 3)]
+    [InlineData(97, 9)]
+    [InlineData(258, 5)]
+    public void InterleavedHorizontal_MatchesIndependentReference(int width, int radius)
+    {
+        var random = new Random(173);
+        var source = Enumerable.Range(0, width * 4).Select(_ => random.NextSingle() * 4f - 1f).ToArray();
+        var kernel = Enumerable.Range(0, 2 * radius + 1).Select(i => (i + 1f) / 97f).ToArray();
+        var expected = new float[source.Length];
+        for (var x = 0; x < width; x++)
+        for (var c = 0; c < 4; c++)
+        {
+            var sum = 0f;
+            for (var k = -radius; k <= radius; k++)
+                sum += source[Math.Clamp(x + k, 0, width - 1) * 4 + c] * kernel[k + radius];
+            expected[x * 4 + c] = sum;
+        }
+        var scalar = new float[source.Length + 16];
+        var hardware = new float[source.Length + 16];
+        var wide = new float[source.Length + 16];
+        WithTiers(
+            () => RowConvolve.Horizontal(source, 0, width, scalar, 0, kernel, radius, channels: 4),
+            () => RowConvolve.Horizontal(source, 0, width, hardware, 0, kernel, radius, channels: 4),
+            () => RowConvolve.Horizontal(source, 0, width, wide, 0, kernel, radius, channels: 4));
+        foreach (var actual in new[] { scalar, hardware, wide })
+        {
+            System.Runtime.InteropServices.MemoryMarshal.AsBytes(actual.AsSpan(0, source.Length)).ToArray()
+                .ShouldBe(System.Runtime.InteropServices.MemoryMarshal.AsBytes(expected.AsSpan()).ToArray());
+            actual.AsSpan(source.Length).ToArray().ShouldAllBe(v => v == 0f);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, 67)]
+    [InlineData(9, 79)]
+    [InlineData(31, 66)]
+    [InlineData(94, 3)]
+    public void CroppedHorizontal_UsesFullInputAndPacksOnlyTheRequestedColumns(int first, int count)
+    {
+        const int width = 97, radius = 9, inputStart = 7, outputStart = 3;
+        var source = Plane(width * 4 + inputStart, 1);
+        var kernel = Enumerable.Range(0, 2 * radius + 1).Select(i => (i + 1f) / 97f).ToArray();
+        var expected = Enumerable.Repeat(-100f, outputStart + count * 4 + 5).ToArray();
+        var actual = (float[])expected.Clone();
+        for (var x = 0; x < count; x++)
+        for (var c = 0; c < 4; c++)
+        {
+            var sum = 0f;
+            for (var k = -radius; k <= radius; k++)
+                sum += source[inputStart + Math.Clamp(first + x + k, 0, width - 1) * 4 + c] * kernel[k + radius];
+            expected[outputStart + x * 4 + c] = sum;
+        }
+        void Check()
+        {
+            Array.Fill(actual, -100f);
+            RowConvolve.Horizontal(source, inputStart, width, actual, outputStart, kernel, radius, 4, first, count);
+            System.Runtime.InteropServices.MemoryMarshal.AsBytes(actual.AsSpan()).SequenceEqual(
+                System.Runtime.InteropServices.MemoryMarshal.AsBytes(expected.AsSpan())).ShouldBeTrue();
+        }
+        WithTiers(Check, Check, Check);
+        Should.Throw<ArgumentOutOfRangeException>(() => RowConvolve.Horizontal(source, inputStart, width,
+            actual, outputStart, kernel, radius, 4, width - count + 1, count));
+        Should.Throw<ArgumentOutOfRangeException>(() => RowConvolve.Horizontal(source, inputStart, width,
+            actual, outputStart + 6, kernel, radius, 4, first, count));
+    }
+
     [Fact]
     public void Vector512Hook_ReallySelectsTheWiderTier()
     {

@@ -52,6 +52,31 @@ public class StreamingResizeTests
         }
     }
 
+    [Theory]
+    [InlineData(89, 43, 17)]
+    [InlineData(337, 173, 67)]
+    [InlineData(589, 7, 9)]
+    [InlineData(17, 365, 5)]
+    [InlineData(515, 257, 309)]
+    public void BorrowedBatchesMatchPlannedPullAndEmitCounts(int height, int target, int block)
+    {
+        using var input = WorkingBuffer.Rent(79, height, WorkingFormat.Rgba8);
+        new Random(761).NextBytes(input.View.Span);
+        var options = new ExecuteOptions { MaxDegreeOfParallelism = 4 };
+        var plan = new ProcessingPlan { BandRows = block }.Add(PlanOps.Invert());
+        using var frame = plan.Execute(input.View);
+        using var reference = Resample.Resize(frame.View, 39, target, Resampler.Bicubic, null);
+        using var rows = new PlanRowSource(plan, new RowSource(input.View), options, null);
+        var layout = ResizeLayout.Bind(79, height, input.Format, 39, target, Resampler.Bicubic);
+        var workspace = layout.Stream(options, block);
+        using var resize = new ResizeRowSource(rows, layout, options, workspace);
+        var sink = new CollectingSink(39, target, input.Format);
+        Pipeline.Copy(resize, sink, default, options).ShouldBe(target);
+        resize.Pulls.ShouldBe(workspace.Pulls);
+        resize.Batches.ShouldBe(workspace.Emits);
+        sink.Bytes.AsSpan().SequenceEqual(reference.View.Span).ShouldBeTrue();
+    }
+
     public static TheoryData<int, int, int, int> Sizes => new()
     {
         { 320, 200, 97, 61 },    // down, non-integer ratio
@@ -216,8 +241,8 @@ public class StreamingResizeTests
 
         // A chunk of a few rows pays for round-trips and saves nothing, so the stage holds more than one frame
         // rather than shrinking the chunk to nothing — what it must never do is refuse a run that fits.
-        ResizeWorkspace.Estimate(sourceWidth, sourceHeight, width, height, tapsY: 2, nearest: false,
-            WorkingFormat.Rgba16, new ExecuteOptions()).ChunkRows.ShouldBeGreaterThanOrEqualTo(
+        ResizeLayout.Bind(sourceWidth, sourceHeight, WorkingFormat.Rgba16, width, height, Resampler.Bicubic)
+            .Stream(new ExecuteOptions()).ChunkRows.ShouldBeGreaterThanOrEqualTo(
                 ResizeWorkspace.MinUsefulChunkRows);
     }
 }

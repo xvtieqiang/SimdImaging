@@ -162,10 +162,11 @@ internal static class SurfaceCapability
             if (plane.Format.Sample is SampleType.Float16 or SampleType.Float32)
                 return SurfacePlan.Refuse(
                     "A float plane has no integer resampler here; import it into a working format first.");
-            if (plane.Format.Endianness != SampleEndianness.LittleEndian)
+            if (plane.Format.Endianness == SampleEndianness.BigEndian &&
+                plane.Format.ValidBits == plane.Format.ContainerBits)
                 return SurfacePlan.Refuse(
-                    $"A {plane.Format} plane stores its 16-bit samples big-endian; the plane resampler reads them " +
-                    "little-endian, so the import has to byte-swap them first.");
+                    $"A {plane.Format} plane stores its full-width 16-bit samples big-endian; the plane resampler " +
+                    "only supports byte-swapped narrow samples on the native path.");
         }
 
         var planes = new PlaneDescriptor[descriptor.Planes.Count];

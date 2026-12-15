@@ -1,5 +1,6 @@
 using SimdImaging.Abstractions;
 using SimdImaging.Processing.Contracts;
+using SimdImaging.Processing.Geometry;
 
 namespace SimdImaging.Processing.Compilation;
 
@@ -99,6 +100,18 @@ internal sealed record GeometryDescriptor(string Name, GeometryRule Geometry, Re
     ExecutionOrder Order = ExecutionOrder.Any, Determinism Determinism = Determinism.CoordinateDeterministic,
     PixelSemantics? Semantics = null, WorkspaceModel? Workspace = null, SurfaceStep? Surface = null)
 {
+    // Shared by the public recipe and a ProcessingPlan with a trailing resize. Both backends
+    // bind the same sampler and extent before they choose their own storage layout.
+    internal static GeometryDescriptor Resize(int width, int height, Resampler sampler,
+        MapGeometryRegions? map = null, ExecuteOptions? defaults = null) =>
+        new($"resize {width}x{height}", new FixedSizeRule(width, height),
+            (view, pool) => Resample.Resize(view, width, height, sampler, pool),
+            (source, _, options) => new ResizeRowSource(source, width, height, sampler, options ?? defaults),
+            Kind: GeometryKind.Resize, Resampler: sampler, MapRegions: map,
+            Semantics: sampler == global::SimdImaging.Processing.Resampler.Nearest ? Contracts.PixelSemantics.EncodedFloatAlphaComputed
+                : Contracts.PixelSemantics.EncodedPremultiplied,
+            Surface: new(SurfaceStepKind.Resize, Width: width, Height: height, Resampler: sampler));
+
     /// <summary>The requirements a row pump must honour. State or ordering turn a row-wrappable step into a
     /// whole-image one, because the pump may interleave calls and cannot replay a previous band.</summary>
     internal ExecutionRequirements Requirements => new(

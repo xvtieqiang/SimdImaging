@@ -4,7 +4,7 @@ namespace SimdImaging.Processing.Fusion;
 
 /// <summary>
 /// Cuts a plan's step chain into contiguous execution segments: consecutive band-able steps
-/// (Point / Neighborhood / Separable) form fused segments; everything else (Global / Composite /
+/// (Point / Neighborhood / Separable) form legal candidates; everything else (Global / Composite /
 /// Geometric) runs as its own whole-image segment. Geometric steps cannot appear — <c>ProcessingPlan.Add</c>
 /// rejects them.
 /// </summary>
@@ -21,7 +21,7 @@ internal static class FusionPlanner
         Segment(steps, 0, steps.Count);
 
     /// <summary>The same segmentation for one slice of a larger step list.</summary>
-    public static List<(int First, int Count)> Segment(IReadOnlyList<PlanStep> steps, int first, int count)
+    public static List<(int First, int Count)> Segment(IReadOnlyList<PlanStep> steps, int first, int count, bool allowFusion = true)
     {
         var segments = new List<(int First, int Count)>();
         var end = first + count;
@@ -29,7 +29,7 @@ internal static class FusionPlanner
         while (index < end)
         {
             var run = 1;
-            if (IsBandable(steps[index]))
+            if (allowFusion && IsBandable(steps[index]))
             {
                 while (index + run < end && IsBandable(steps[index + run]))
                     run++;

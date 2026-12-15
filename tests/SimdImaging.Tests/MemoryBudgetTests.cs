@@ -8,6 +8,7 @@ namespace SimdImaging.Tests;
 /// The budgets themselves: what the scratch pool keeps, what the weight cache keeps, and that changing
 /// either cannot change a single output byte.
 /// </summary>
+[Collection(MemoryBudgetCollection.Name)]
 public class MemoryBudgetTests : IDisposable
 {
     public MemoryBudgetTests() => MemoryBudget.ResetForTests();

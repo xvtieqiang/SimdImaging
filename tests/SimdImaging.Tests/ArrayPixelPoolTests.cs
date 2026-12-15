@@ -13,6 +13,7 @@ namespace SimdImaging.Tests;
 /// <para>These tests are single-threaded and timing-independent: no assertion depends on scheduling or
 /// on a measured byte count, so they cannot flake the way a stopwatch comparison can.</para>
 /// </summary>
+[Collection(MemoryBudgetCollection.Name)]
 public class ArrayPixelPoolTests
 {
     [Fact]
@@ -112,6 +113,40 @@ public class ArrayPixelPoolTests
     {
         IPixelPool pool = new ArrayPixelPool(new TrackingArrayPool());
         pool.Name.ShouldBe(nameof(ArrayPixelPool));
+    }
+
+    [Fact]
+    public void ManySizes_ShareOneRetentionBudget_AndLoweringItEvictsImmediately()
+    {
+        var pool = new ArrayPixelPool();
+        pool.SetRetainedBytesLimit(16L << 20);
+        for (var mib = 5; mib <= 12; mib++)
+        {
+            var first = pool.Rent(mib << 20);
+            var second = pool.Rent(mib << 20);
+            first.Dispose();
+            second.Dispose();
+            pool.RetainedBytes.ShouldBeLessThanOrEqualTo(pool.RetainedBytesLimit);
+        }
+        using var live = pool.Rent(20 << 20);
+        live.Memory.Span[0] = 123;
+        pool.SetRetainedBytesLimit(0);
+        pool.RetainedBytes.ShouldBe(0);
+        live.Memory.Span[0].ShouldBe((byte)123);
+        live.Dispose();
+        pool.RetainedBytes.ShouldBe(0);
+    }
+
+    [Fact]
+    public void ConcurrentReturns_RespectBothSizeAndTotalLimits()
+    {
+        var pool = new ArrayPixelPool();
+        pool.SetRetainedBytesLimit(16L << 20);
+        var owners = Enumerable.Range(0, 12).Select(_ => pool.Rent(5 << 20)).ToArray();
+        Parallel.ForEach(owners, owner => Parallel.Invoke(owner.Dispose, owner.Dispose));
+        pool.RetainedBytes.ShouldBe(10L << 20);
+        pool.Trim();
+        pool.RetainedBytes.ShouldBe(0);
     }
 
     /// <summary>The byte[] behind an owner's Memory, for identity checks (no copy, no field access).</summary>

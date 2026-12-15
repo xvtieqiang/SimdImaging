@@ -33,7 +33,9 @@ public sealed partial class Image
             Xmp = CodecMetadata.Xmp,
             Icc = color.Icc,
         };
-        return ReplaceBuffer(this[0].Pixels.Clone(pool), codecMetadata, (ImageOrientation)(int)Info.Orientation);
+        var result = ReplaceBuffer(this[0].Pixels.Clone(pool), codecMetadata, (ImageOrientation)(int)Info.Orientation);
+        result.Color = color;
+        return result;
     }
 
     /// <summary>Takes <paramref name="source"/>'s metadata blocks onto a copy of this image's pixels.</summary>

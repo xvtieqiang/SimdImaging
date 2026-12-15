@@ -23,6 +23,11 @@
 | 多帧 / 动画 | 已实现：`Load` 见 `FrameCount > 1` 走会话逐帧解码（`LoadFrames`），保留每帧 `Duration`；保存仍只写单帧，对多帧抛 `NotSupportedException`（见「实现边界」） |
 | 处理算子 | 算子清单 119 项已落地（`Skew` 不设独立方法，由 `Affine` 表达）；实现边界见下方「实现边界」 |
 | SIMD 内核 | Rgba8 行读写、resize/blur 两遍卷积已向量化；点算子走「字节 LUT + 值主序矩阵记录 + 寄存器内钳制打包」，与标量孪生逐位一致（有端到端对比测试）。全部逐位一致，有测试兜底 |
+| Resize / blur 端到端 | 2026-12-11：已补 Processing 直调、实际 `Pipe()`、OpenCV 复用／新输出、独立进程重复与行阶段归因；两项早期候选均撤回。后续 Planar8 连续加载候选的 48/48 子进程已齐，384 组输出一致，13 个配置出现重复回退（12 个 blur、1 个小图 Bicubic），按原门槛撤回；完整矩阵与数字见 [实测结果](measurements.md#resize--blur-整条路径核验2026-12-11) |
+| 金字塔水平滤波 | 2026-12-11：保留 AVX2 / SSE 内核，标量孪生与原 tap 顺序不变；三尺寸 × 两次独立进程的完整调用对照，LocalLaplacian 几何均值 **2.144×**，两帧 ExposureFusion **1.463×**。未并行化样本循环，未更改采样、插值或预算；[测量口径](measurements.md#金字塔水平滤波locallaplacian--exposurefusion2026-12-11) |
+| 同尺寸链路空间 | 2026-12-12：共同行引擎已接入。补齐全部 WorkingBuffer 与 worker float scratch 后，32 步链活动请求峰值为 1080p 10.6 / 4K 37.0 MiB，修改前为 16.5 / 64.7 MiB；4K 冷 RSS 增量 49.1–49.2 MiB，预热总 RSS 108.8–108.9 MiB。60 个完整活动量进程与 120 个产品 RSS 进程支持选定链的空间改善，未宣称整体空间目标完成；[正式接入复测](measurements.md#共同行推进正式接入复测2026-12-12) |
+| 物理计划的调度选择 | 2026-12-15 的[独立标定与整链选择](engine-scheduling.md#10-独立标定与整链选择)覆盖整图、前向源和区域。显式加载的探针参数按 worker 数分档，默认使用可移植估计。`Gaussian → Box(r12)` 的整图峰值降低 2.89%–22.64%，隔离对照中逐步耗时仍低于自动融合。跨 Resize 的 Stream 活动预算减少 17.51%–40.64%，耗时增加约 4.5%。两种顺序都复现了 640×360 r12 和 1080p r3 的区域回退。容量探针仍不能解释 1080p 的整图排序。通用适配器、局部缓存命中和嵌套发布次数仍用估算，候选裁剪可能漏解。整图跨 Resize 保留物化，区域限同尺寸可流式链。尚无跨机器复核，未跑完整性能或等价门禁 |
+| 执行器工作量与调度 | 2026-12-12：整图、行源、区域已共用 RowChainGroup / RowChain，旧窗口重跑路径删除。五尺寸真实 kernel 与直接 FillRow 计数吻合：32 步链有 15–22.5% 列边界输出重复，水平滤波输入为一次整图的 1.357–1.407 倍；640×360 仅 2 个 owner，856 次调用中 484 次不足 4 行。启动碎片在所测交替链随滤波级数呈平方增长，调大带高仍存在；五尺寸块高矩阵 20/20 字节一致。58 个单次延迟进程已齐，640×360 长链相对修改前为 2.94–3.08；后台争用仍在，速度未通过验收。新的调度扫描因同机独立基准干扰被排除；[当前路径归因](measurements.md#当前路径的工作量归因) |
 | `ProcessingPlan` | 已实现：同尺寸步骤按行带执行，也是行泵的输入。**缩放只能是最后一步**——`ProcessingPlan.Resize` 追加一个尾部几何步（`ImageTranscode.Resize` 是文件侧的同一件事），`Add` 在它之后会抛；**公共面只有 `Add(ImageOp)`**——halo 由 `ImageOps` 工厂从算子参数推出，调用方写不出来；`PlanSteps`（手工 halo 的适配器）已转 `internal`，字符串版 `Add` 同样内部化。`Mutate` 未提供（算子返回新图，原地绘制归 DrawOps） |
 | `SimdImaging.Drawing` 包 | 未创建（暂无计划） |
 | `NativePixelPool` / `NullPixelPool` | 未提供；只有 `ArrayPixelPool`，实现 `IPixelPool` 即可接入自备池 |
@@ -31,7 +36,7 @@
 | 公开参考向量包 | 已实现（M6 起，2026-11-14）：`tests/Fixtures/vectors/` 固定输入 / 期望 / SHA-256 + 独立高精度生成脚本；现有 8 组（`warp-identity-{rgba8,rgba16,rgba32f}`、`sample-options-encoded-midpoint`、`warp.tap.bilinear-phase`、`resize.background-edge`、`ewa.identity`、`ewa.minify`），`VectorTests` 独立重算哈希。新增向量允许，为过测试改已有 `expected` 禁止 |
 | 像素差异工具 | 已实现（M6）：`src/Shared/PixelDiff.cs` 单一源码共享，测试项目与 Comparison 工程链接复用，不造第二把尺子；补首个不匹配位置、每通道误差、Top N、SHA-256、P6 差异热图，分级沿用 `Metrics.Grade` |
 | SIMD 档位自动化 | 已实现（M6）：`benchmarks/simd-tiers.sh` 三档 JIT 全量测试 + 算子输出 body SHA-256 逐档比对。修正了 §7.5 设计稿的 `--filter "FullyQualifiedName~Kernel"` —— 它实际只匹配名字里恰好带 Kernel 的用例，不匹配 scalar-twin 测试，现改为跑全量 |
-| 性能回退门禁 | **M15 起真的会判，判的是机器校正后的读数**：29 个场景里 **设闸条数随录制时的机器噪声浮动**（规则：五次运行归一化后的偏差 `S` → `threshold = max(20, ceil(3×S))`，`S > 20%` 留 `null`；当前 m16 主基线 15/29（阈值 25–53%），tile 基线 2/2（30% / 35%）），`value` 取五次 `best-of-3` 的均值。只比对 `machine` + `sourceSha`（`src/` 树哈希）+ `protocol` 全同的运行，否则打印 "not comparable" 并跳过。校正是每跑自带两个探针（`degradation = max(mem, alu)` 相对基线）；负载验证：4 核抢占下探针报 x1.59、校正后最差 −1.2% 全过，而未校正的原始读数均值 +40%。`--self-test` 把阈值压到 0 并**要求失败**（29 条全部纳入、exit=1）。留 `null` 的 14 条集中在亚毫秒（crop）、短路径（fill / clip / stroke / oil）、ICC 与数据相关算子——它们的归一化偏差本身就 >20%，这台机器测不出这一级别的变化 |
+| 性能回退门禁 | **M15 起真的会判，判的是机器校正后的读数**：29 个场景里 **设闸条数随录制时的机器噪声浮动**（规则：五次运行归一化后的偏差 `S` → `threshold = max(20, ceil(3×S))`，`S > 20%` 留 `null`；当前 m16 主基线 15/29（阈值 25–53%），tile 基线 2/2（30% / 35%）），`value` 取五次 `best-of-3` 的均值。只在 `machine` 与 `protocol` 相同的运行间比较；`sourceSha`（`src/` 树哈希）变化打印警告但仍比较，代码变化不是跳过性能门禁的理由。机器或协议不同才打印 "not comparable" 并跳过。校正是每跑自带两个探针（`degradation = max(mem, alu)` 相对基线）；负载验证：4 核抢占下探针报 x1.59、校正后最差 −1.2% 全过，而未校正的原始读数均值 +40%。`--self-test` 把阈值压到 0 并**要求失败**（29 条全部纳入、exit=1）。留 `null` 的 14 条集中在亚毫秒（crop）、短路径（fill / clip / stroke / oil）、ICC 与数据相关算子——它们的归一化偏差本身就 >20%，这台机器测不出这一级别的变化 |
 | CC0 语料 | 已实现（M6）：`tests/Fixtures/corpus.tsv` 2 条 Wikimedia Commons `Category:CC-Zero` 真实照片，URL + 实测 SHA-256（2026-11-14 下载校验）；`.cache/` git-ignored 不入库；离线由 `SyntheticCorpus.cs` 的 9 类确定性合成图兜底。实验台 3 张 Unsplash 演示图仍非测试夹具 |
 | AOT smoke 覆盖 | M6 补 `warp` / `samplepixel` 两条 hash 与 `REQUIRED` 必需项检查，防止「绿的 gate 什么都没验」；M15 已全量核对，2026-12-05 复核为 88 条 hash / 59 条设闸 / 0 悬空 |
 
@@ -498,7 +503,7 @@ P4 的「更丰富的外部缓冲区操作」这一项，落在一个真实缺�
 | 整条链 | `Crop → Flip`：零转换，时间线里没有 `Import` 段，`PlanExplanation.Representation` 只有两段 `Surface` |
 | 布局表达不了 | `Crop → Resize`（NV12）：前导段结束，链条转换一次，结果与工作路径逐字节相同——不是整条链失败 |
 | 调用方错误 | 越界矩形、非正目标尺寸仍抛 `ArgumentOutOfRangeException`，转换一次不能让不可能的请求变成可能 |
-| 预算 | `WorkspacePlanner` 多一个 `SurfaceFrame` 项：前导段最大的「输入 surface + 产出 surface」，导入时再加「surface + 它转出的帧」；前导段本身不计工作帧对——它只搬平面 |
+| 预算 | `WorkspacePlanner` 的 `SurfaceFrame` 项取前导段各步的「输入 surface + 产出 surface + scratch」峰值，后续步骤还计入调用方仍持有的原始 surface；导入时计「surface + 它转出的帧 + 仍存活的原始 surface」。前导段不计工作帧对——它只搬平面 |
 | 公开面 | `PlanSectionKind.Surface`、`PlanWorkspaceKind.SurfaceFrame`、`PlanRepresentationStageKind` 与 `PlanRepresentationStage`，以及 `PlanExplanation.Representation`：表示时间线是结构字段，不是 `Notes` 里的文字 |
 | 执行器 | `Surface` 段既没有帧形式也没有行形式：`ExecuteFrame` 跳过它（视图已是它的输出），`CreateStreamChain` 按名字拒绝 |
 | 帧边界 | `Pipe()` 与其他入口一致：多帧显式拒绝并提示 `KeepFrames`，不再悄悄只返回第 0 帧；identity 链仍复制整段 |
@@ -520,6 +525,35 @@ P4 的「更丰富的外部缓冲区操作」这一项，落在一个真实缺�
 仍未做（有意留下）：semi-planar 与 packed 4:2:2 的翻转/缩放（组是横向构造的，需要按组重采样的规则，而不是
 按样本）、`Rotate90` 在非方形子采样上的形态（4:2:2 转 90° 是 4:4:0，没有解码器产出）、以及 YUV 原生色彩算子
 ——改亮度/对比度在 YUV 空间是另一套语义，不是「换个布局」。
+
+### 执行与保留预算的补齐（2026-12-09）
+
+- **原生缩放的源行环**：只保留 `min(sourceHeight, tapsY) × destinationWidth` 个 float，逐平面复用同一个
+  `FloatScratch` 池；此前把目标带高当作源行数，4K 下采样会越过 scratch。`OptimizationContractTests` 覆盖
+  3840×2160 → 1920×1080、8/16-bit：行环 **76,800 B**，在「源 + 输出 + 行环」的预算内执行，退出后活动 scratch 与
+  reservation 都归零。执行与编译都用计划里的平面长度，避免池的容量取整使同一份计划一处放行、一处拒绝。
+- **全图结果只分配一次**：`Global` 的内核直接转交 `WorkingBuffer`，使用执行器传入的 `IPixelPool`，observer 读取的
+  就是这块输出。工作集把它计为 destination，算子的 scratch 不再重复包含它；128×96 Rgba8 的 Pixelate 用例断言
+  **1 次租用、49,152 B 输出、98,304 B 源加输出**。
+- **RL 逐通道处理**：每个通道的四张 float 平面复用，主平面从 `48 B/px` 降为 `16 B/px`，另有行缓冲与卷积 scratch。
+  三种工作格式与原来的「每次迭代推进全部通道、最后统一写回」参考逐字节相同；alpha 原样保留。
+- **金字塔与 ICC**：金字塔纵向按独立像素做 V128/V256 运算，保留每个像素的 tap 顺序并与标量逐字节比较；
+  Local Laplacian 跳过不写入任何系数的最粗一级重采样；ICC profile 在创建算子时解析，计划跨帧复用不可变结果。
+- **批处理共享并行预算**：设可用 degree 为 D、同时处理 I 张图，则每图最多 `max(1, D / I)` 个行 worker，
+  编译估算与执行使用同一值；取消时释放此前已完成但尚未交给调用方的结果。用例在第 3 次输出租用时取消，并核对
+  所有输出均已归还、reservation 归零。
+- **保留上限不是活动内存上限**：像素池大块默认共保留 256 MiB，每档仍最多 2 块；scratch 配置属于调用线程，权重表与
+  像素池配置属于进程。0 预算仍服务请求、归还时不保留；非法配置不会先改掉其他上限。小块 `ArrayPool` 的闲置量、
+  池返回数组的多余容量与对象头仍未计入 `MaxWorkingBytes`，不能把该数当作进程 WorkingSet 上限。
+
+以上是结构与等价性结论；本轮没有新吞吐读数，不据此宣称速度提升。
+
+验证：`gates.sh --aot` 的 Release 重建与示例工程均 **0 warnings**，全量 **2,075 passed / 0 failed**，
+公开 API 快照匹配；AVX2 与默认 SSE2 的 NativeAOT 输出均与 JIT 逐字节相同，两个 publish 日志无 warning。
+默认 / 禁 AVX2 / 全标量三档均为 **2,075 passed / 0 failed**，算子输出 body SHA-256 同为
+`7165bfc7e55905551ddd72aa7d3c82ae6a467156b0d554f0da103af8874e61d5`。矩阵脚本在标量测试期间触及工具的
+120 秒超时，随后单独完成标量全量测试与 smoke，并与前两档保留的 body 比较。真实视频 **2 passed / 0 skipped**；
+AVIF 真实语料目录未配置，该项未验证。
 
 ### 表面导入边界的三条拒绝（2026-12-02）
 

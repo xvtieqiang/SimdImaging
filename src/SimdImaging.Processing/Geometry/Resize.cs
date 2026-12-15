@@ -33,17 +33,98 @@ public readonly record struct WeightCacheStatistics(
 
 internal sealed class WeightTable
 {
-    private WeightTable(int taps, int[] starts, float[] weights)
+    private WeightTable(int sourceLength, int taps, int[] starts, float[] weights)
     {
         Taps = taps;
         Starts = starts;
         Weights = weights;
+        // Starts are monotone. Only complete, unclamped footprints qualify. Prove the shared phase
+        // from coefficient bits, including signed zero, independently of sampler and scale ratio.
+        var first = 0;
+        var end = starts.Length;
+        while (first < end && starts[first] < 0) first++;
+        while (end > first && starts[end - 1] > sourceLength - taps) end--;
+        FirstInterior = first;
+        EndInterior = end;
+        var bits = System.Runtime.InteropServices.MemoryMarshal.Cast<float, int>(weights.AsSpan());
+        SinglePhase = end - first >= 4 && bits.Slice(first * taps, (end - first - 1) * taps)
+            .SequenceEqual(bits.Slice((first + 1) * taps, (end - first - 1) * taps));
+        // Two neighbouring output pixels use overlapping runs of four source pairs. Verify both
+        // the spacing and the phase once, including on non-integral shapes with short interiors.
+        PairedPhase = SinglePhase && taps == 8;
+        for (var i = first + 1; PairedPhase && i < end; i++)
+            PairedPhase = starts[i] - starts[i - 1] == 2;
         Bytes = (long)starts.Length * sizeof(int) + (long)weights.Length * sizeof(float);
+        if (!SinglePhase && Vector256.IsHardwareAccelerated && VectorOutputs >= 4)
+        {
+            // Flat tap-major vector layout: each eight-output group stores, for every tap, four
+            // pair-broadcast vectors [w(2p) x4, w(2p+1) x4] followed by the four pairs. One weight
+            // base pointer then advances by a constant stride inside the tap loop.
+            var count = VectorOutputs;
+            var groups = count / 8;
+            var remainder = count % 8;
+            var floats = checked(groups * taps * 32 + (remainder == 4 ? taps * 16 : 0));
+            var packedBytes = checked((long)floats * sizeof(float));
+            if (packedBytes <= MaxPackedBytes)
+            {
+                var packed = new float[floats];
+                var offset = 0;
+                for (var g = 0; g < groups; g++)
+                {
+                    var x0 = FirstInterior + g * 8;
+                    for (var k = 0; k < taps; k++)
+                    for (var pair = 0; pair < 4; pair++)
+                    {
+                        var a = weights[(x0 + pair * 2) * taps + k];
+                        var b = weights[(x0 + pair * 2 + 1) * taps + k];
+                        packed[offset] = a;
+                        packed[offset + 1] = a;
+                        packed[offset + 2] = a;
+                        packed[offset + 3] = a;
+                        packed[offset + 4] = b;
+                        packed[offset + 5] = b;
+                        packed[offset + 6] = b;
+                        packed[offset + 7] = b;
+                        offset += 8;
+                    }
+                }
+
+                if (remainder == 4)
+                {
+                    var x0 = FirstInterior + groups * 8;
+                    for (var k = 0; k < taps; k++)
+                    for (var pair = 0; pair < 2; pair++)
+                    {
+                        var a = weights[(x0 + pair * 2) * taps + k];
+                        var b = weights[(x0 + pair * 2 + 1) * taps + k];
+                        packed[offset] = a;
+                        packed[offset + 1] = a;
+                        packed[offset + 2] = a;
+                        packed[offset + 3] = a;
+                        packed[offset + 4] = b;
+                        packed[offset + 5] = b;
+                        packed[offset + 6] = b;
+                        packed[offset + 7] = b;
+                        offset += 8;
+                    }
+                }
+
+                PackedWeights = packed;
+                Bytes = checked(Bytes + packedBytes);
+            }
+        }
     }
 
+    internal int FirstInterior { get; }
+    internal int EndInterior { get; }
+    internal int VectorOutputs => Vector128.IsHardwareAccelerated ? (EndInterior - FirstInterior) & ~3 : 0;
+    internal bool SinglePhase { get; }
+    internal bool PairedPhase { get; }
     public int Taps { get; }
     public int[] Starts { get; }
     public float[] Weights { get; }
+    internal float[]? PackedWeights { get; }
+    private const long MaxPackedBytes = 2L << 20;
 
     /// <summary>Managed bytes this table holds; what the cache budget is measured in.</summary>
     public long Bytes { get; }
@@ -63,8 +144,8 @@ internal sealed class WeightTable
     internal const long DefaultBudgetBytes = 8L << 20;
     internal const int DefaultMaxEntries = 64;
 
-    internal static long BudgetBytes = DefaultBudgetBytes;
-    internal static int MaxEntries = DefaultMaxEntries;
+    private static long BudgetBytes = DefaultBudgetBytes;
+    private static int MaxEntries = DefaultMaxEntries;
     private static long _cachedBytes;
     private static long _hits;
     private static long _misses;
@@ -111,12 +192,16 @@ internal sealed class WeightTable
                 return raced.Value.Table;
             }
 
+            // Limits bound idle retention, never the table a caller may use for this operation.
+            if (built.Bytes > BudgetBytes)
+                return built;
+
             var entry = new Entry(key, built);
             var node = Lru.AddFirst(entry);
             Cache[key] = node;
             _cachedBytes += built.Bytes;
 
-            while (Cache.Count > 1 && (Cache.Count > MaxEntries || _cachedBytes > BudgetBytes))
+            while (Cache.Count > MaxEntries || _cachedBytes > BudgetBytes)
                 EvictLast();
         }
 
@@ -150,12 +235,48 @@ internal sealed class WeightTable
     /// <summary>Restores the default budget and clears counters (tests only).</summary>
     internal static void ResetForTests()
     {
-        TrimCache();
-        BudgetBytes = DefaultBudgetBytes;
-        MaxEntries = DefaultMaxEntries;
-        _hits = 0;
-        _misses = 0;
-        _evictions = 0;
+        lock (CacheGate)
+        {
+            TrimCache();
+            BudgetBytes = DefaultBudgetBytes;
+            MaxEntries = DefaultMaxEntries;
+            _hits = 0;
+            _misses = 0;
+            _evictions = 0;
+        }
+    }
+
+    internal static void SetLimits(long? bytes, int? entries)
+    {
+        lock (CacheGate)
+        {
+            if (bytes is { } budget) BudgetBytes = budget;
+            if (entries is { } count) MaxEntries = count;
+            while (Cache.Count > MaxEntries || _cachedBytes > BudgetBytes)
+                EvictLast();
+        }
+    }
+
+    /// <summary>The common unit tap shared by native, working and streaming point sampling.</summary>
+    internal bool TryUnitTap(out int offset)
+    {
+        offset = -1;
+        for (var x = 0; x < Starts.Length; x++)
+        {
+            var unit = -1;
+            for (var k = 0; k < Taps; k++)
+            {
+                var weight = Weights[x * Taps + k];
+                if (weight == 1f && unit < 0)
+                    unit = k;
+                else if (weight != 0f)
+                    return false;
+            }
+            if (unit < 0 || (offset >= 0 && offset != unit))
+                return false;
+            offset = unit;
+        }
+        return offset >= 0;
     }
 
     private static WeightTable BuildCore(int sourceLength, int destinationLength, Resampler resampler)
@@ -167,7 +288,7 @@ internal sealed class WeightTable
             TapPlanBuilder.Parameters(sourceLength, destinationLength, resampler);
 
         var starts = new int[destinationLength];
-        var weights = new float[destinationLength * taps];
+        var weights = new float[checked(destinationLength * taps)];
         var buffer = new double[taps];
 
         for (var i = 0; i < destinationLength; i++)
@@ -181,7 +302,7 @@ internal sealed class WeightTable
                 weights[offset + k] = (float)buffer[k];
         }
 
-        return new WeightTable(taps, starts, weights);
+        return new WeightTable(sourceLength, taps, starts, weights);
     }
 }
 
@@ -205,10 +326,6 @@ public static class Resample
     /// </summary>
     internal static long ScratchBudgetBytes { get; set; } = 4L << 20;
 
-    /// <summary>Hard ceiling for one band's scratch. The soft budget above only picks a band height; this is
-    /// the point at which the working set would break the documented limit, so it throws instead of growing.</summary>
-    private const long MaxScratchBytes = 512L << 20;
-
     public static WorkingBuffer Resize(PixelView source, int width, int height, Resampler resampler, IPixelPool? pool) =>
         Resize(source, width, height, resampler, pool, options: null);
 
@@ -217,25 +334,28 @@ public static class Resample
         ExecuteOptions? options)
     {
         options ??= new ExecuteOptions();
-        var degree = options.MaxDegreeOfParallelism > 0 ? options.MaxDegreeOfParallelism : RowParallel.Degree;
         if (width <= 0)
             throw new ArgumentOutOfRangeException(nameof(width), width, "Width must be positive.");
         if (height <= 0)
             throw new ArgumentOutOfRangeException(nameof(height), height, "Height must be positive.");
 
-        var weightsX = WeightTable.Build(source.Width, width, resampler);
-        var weightsY = WeightTable.Build(source.Height, height, resampler);
-        var nearestPath = resampler == Resampler.Nearest && source.Format == WorkingFormat.Rgba8
-            && TryNearestTap(weightsX, out _) && TryNearestTap(weightsY, out _);
-        var estimatedBytes = EstimateWorkingBytes(source, width, height, weightsY.Taps, nearestPath, degree);
-        if (options.MaxWorkingBytes > 0 && estimatedBytes > options.MaxWorkingBytes)
-            throw new InvalidOperationException(
-                $"Resize needs an estimated {estimatedBytes} bytes, above ExecuteOptions.MaxWorkingBytes = " +
-                $"{options.MaxWorkingBytes}.");
+        var layout = ResizeLayout.Bind(source.Width, source.Height, source.Format, width, height, resampler)
+            .Frame(options.MaxDegreeOfParallelism);
+        WorkingSetBudget.Ensure(layout.PeakBytes, 0, 1, options, "Resize");
+        using var lease = options.Workspace?.Reserve(layout.PeakBytes, "resize");
+        return ExecuteBound(source, layout, pool, options.CancellationToken);
+    }
 
-        // The reservation must precede the destination rent and remain held for the full resize. The estimate
-        // includes the live source/output pair and per-worker scratch, matching MaxWorkingBytes semantics.
-        using var workspaceLease = options.Workspace?.Reserve(estimatedBytes, "resize");
+    internal static WorkingBuffer ExecuteBound(PixelView source, FrameResizeLayout layout, IPixelPool? pool,
+        CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        var sampling = layout.Sampling;
+        var width = sampling.Width;
+        var height = sampling.Height;
+        var degree = layout.Degree;
+        var weightsX = WeightTable.Build(source.Width, width, sampling.Sampler);
+        var weightsY = WeightTable.Build(source.Height, height, sampling.Sampler);
 
         // Nearest is point sampling. Sending it through the separable path expands the entire source to float,
         // runs two convolution passes and contracts again — measured 2.170 ms at 1080p -> 960x540 against
@@ -246,9 +366,10 @@ public static class Resample
         // one", not "Taps == 1". Checking Taps alone would have enabled the fast path for 1920->960 only and
         // left every other ratio on the slow path, which the 17-case table would never have shown.
         // Rgba8 only: that is where the float round trip is provably the identity on bytes.
-        if (resampler == Resampler.Nearest && source.Format == WorkingFormat.Rgba8
-            && TryNearestTap(weightsX, out var tapX) && TryNearestTap(weightsY, out var tapY))
+        if (sampling.Nearest)
         {
+            var tapX = sampling.TapX;
+            var tapY = sampling.TapY;
             var nearest = WorkingBuffer.Rent(width, height, source.Format, pool);
             try
                 {
@@ -259,8 +380,8 @@ public static class Resample
                 // ForBands, not For: `For` refuses to parallelise below 64 K pixels, and a 640x360 source
                 // resized to 320x180 is 57.6 K — so the fast path silently ran on one core and reported
                 // LastWorkerCount = 1. Bands have no such gate; the split is explicit and rows are disjoint.
-                var bandRows = Math.Max(16, (height + Math.Max(1, degree) - 1) / Math.Max(1, degree));
-                var bands = Math.Max(1, (height + bandRows - 1) / bandRows);
+                var bandRows = layout.BandRows;
+                var bands = layout.BandCount;
 
                 RowParallel.ForBands(bands, (firstBand, lastBand) =>
                 {
@@ -286,7 +407,7 @@ public static class Resample
                             }
                         }
                     }
-                }, degree, options.CancellationToken);
+                }, degree, cancellation);
 
                 return nearest;
             }
@@ -297,23 +418,15 @@ public static class Resample
             }
         }
 
-        // The tap offset that carries the whole weight, or false when the table is not a single unit tap.
         var stride = width * 4;
         var destination = WorkingBuffer.Rent(width, height, source.Format, pool);
         try
-            {
+        {
             var view = destination.View;
 
-            var budgetBytes = ScratchBudgetBytes;
-            var budgetRows = Math.Max(weightsY.Taps + 2, (int)(budgetBytes / Math.Max(1L, (long)stride * 4)));
-            var scaleY = (double)height / source.Height;
-            var bandHeight = Math.Max(1, (int)((budgetRows - weightsY.Taps) * Math.Max(scaleY, 1e-9)));
-            bandHeight = Math.Min(bandHeight, 512);
-            // Also split by core count so a 1080p resize uses all cores, not just the 5 bands that
-            // the scratch budget alone would produce. Floor at 32 rows so tap overlap stays cheap.
-            var coreBands = Math.Max(32, (height + degree - 1) / degree);
-            bandHeight = Math.Min(bandHeight, coreBands);
-            var bandCount = (height + bandHeight - 1) / bandHeight;
+            var bandHeight = layout.BandRows;
+            var fusePack = source.Format == WorkingFormat.Rgba8 && Pixels.CanWriteRgba8Fused;
+            var bandCount = layout.BandCount;
 
             // Each worker owns its own row/scratch buffers (FloatScratch is thread-local), so bands can
             // run concurrently without aliasing. Output rows are disjoint; source rows are read-only.
@@ -324,14 +437,14 @@ public static class Resample
                 float[]? scratch = null;
                 int[]? tapRows = null;
                 float[]? tapWeights = null;
-                var ringRows = Math.Min(source.Height, weightsY.Taps + 2);
+                var ringRows = layout.RingRows;
                 var filledThrough = -1;
                 try
                 {
                     // Keep all worker-local rentals inside the cleanup scope. For wide downscales, allocate the
                     // exact tap arrays once per worker and reuse them for every output row in that worker's bands.
                     row = FloatScratch.Rent(source.Width * 4);
-                    outputRow = FloatScratch.Rent(stride);
+                    if (!fusePack) outputRow = FloatScratch.Rent(stride);
                     scratch = FloatScratch.Rent(stride * ringRows);
                     if (weightsY.Taps > VerticalStackTapLimit)
                     {
@@ -344,13 +457,6 @@ public static class Resample
                         var bandStart = b * bandHeight;
                         var bandEnd = Math.Min(bandStart + bandHeight, height);
 
-                        var required = (long)stride * ringRows * sizeof(float);
-                        if (required > MaxScratchBytes)
-                            throw new InvalidOperationException(
-                                $"The vertical pass needs {required / (1024 * 1024)} MiB of scratch " +
-                                $"({ringRows} rows x {stride} floats), above the {MaxScratchBytes / (1024 * 1024)} MiB " +
-                                "working-set limit. Reduce the downsample ratio or resize in two steps.");
-
                         for (var dy = bandStart; dy < bandEnd; dy++)
                         {
                             // Tap windows advance monotonically, so each source row is resized once per worker.
@@ -359,13 +465,13 @@ public static class Resample
                             for (var sy = Math.Max(filledThrough + 1, first); sy <= last; sy++)
                             {
                                 Pixels.ReadRowPremultiplied(source.Row(sy), source.Width, source.Format, row!);
-                                HorizontalRow(row!, source.Width, scratch!.AsSpan(sy % ringRows * stride, stride), width, weightsX);
+                                HorizontalRow(row!, source.Width, scratch!.AsSpan(sy % ringRows * stride, stride), width, weightsX, source.Format != WorkingFormat.Rgba32F);
                                 filledThrough = sy;
                             }
 
-                            VerticalRow(scratch!, ringRows, source.Height, width, dy, weightsY, outputRow!,
+                            if (fusePack) VerticalRowRgba8(scratch!, ringRows, source.Height, width, dy, weightsY, view.Row(dy), tapRows, tapWeights); else { VerticalRow(scratch!, ringRows, source.Height, width, dy, weightsY, outputRow!,
                                 tapRows, tapWeights);
-                            Pixels.WriteRowUnpremultiplied(outputRow!, width, source.Format, view.Row(dy));
+                            Pixels.WriteRowUnpremultiplied(outputRow!, width, source.Format, view.Row(dy)); }
                         }
                     }
                 }
@@ -375,7 +481,7 @@ public static class Resample
                     if (outputRow is not null) FloatScratch.Return(outputRow);
                     if (scratch is not null) FloatScratch.Return(scratch);
                 }
-            }, degree, options.CancellationToken);
+            }, degree, cancellation);
 
             return destination;
         }
@@ -387,131 +493,212 @@ public static class Resample
     }
 
 
-/// <summary>The tap offset that carries the whole weight, or false when the table is not a single unit tap.</summary>
-/// <remarks>Shared with the streaming resize, which has to reproduce the nearest fast path byte for byte.</remarks>
-    /// <summary>Engine-owned output and active per-worker scratch for the in-memory resize.</summary>
-    internal static long EstimateWorkingBytes(PixelView source, int width, int height, int tapsY, bool nearest,
-        int degree)
-    {
-        var input = checked((long)source.Width * source.Height * source.Format.BytesPerPixel());
-        var output = checked((long)width * height * source.Format.BytesPerPixel());
-        if (nearest)
-            return checked(input + output);
-
-        var stride = checked(width * 4);
-        var budgetRows = Math.Max(tapsY + 2, (int)(ScratchBudgetBytes / Math.Max(1L, (long)stride * 4)));
-        var scaleY = (double)height / source.Height;
-        var bandHeight = Math.Max(1, (int)((budgetRows - tapsY) * Math.Max(scaleY, 1e-9)));
-        bandHeight = Math.Min(bandHeight, 512);
-        var coreBands = Math.Max(32, (height + Math.Max(1, degree) - 1) / Math.Max(1, degree));
-        bandHeight = Math.Min(bandHeight, coreBands);
-        var bandCount = (height + bandHeight - 1) / bandHeight;
-        var workers = Math.Max(1, Math.Min(Math.Max(1, degree), bandCount));
-        var ringRows = Math.Min(source.Height, tapsY + 2);
-        // VerticalRow uses fixed stack buffers up to the stack threshold, then one exact int/float array
-        // pair per worker, reused across that worker's output rows.
-        var tapScratch = tapsY <= VerticalStackTapLimit
-            ? (long)VerticalStackTapLimit * (sizeof(int) + sizeof(float))
-            : (long)tapsY * (sizeof(int) + sizeof(float));
-        var perWorker = checked(((long)source.Width * 4 + stride + (long)stride * ringRows) * sizeof(float)
-            + tapScratch);
-        return checked(input + output + workers * perWorker);
-    }
-
-internal static bool TryNearestTap(WeightTable table, out int offset)
-{
-    offset = -1;
-    for (var x = 0; x < table.Starts.Length; x++)
-    {
-        var baseIndex = x * table.Taps;
-        var unit = -1;
-        for (var k = 0; k < table.Taps; k++)
-        {
-            var weight = table.Weights[baseIndex + k];
-            if (weight == 1f && unit < 0)
-            {
-                unit = k;
-                continue;
-            }
-
-            if (weight != 0f)
-                return false;
-        }
-
-        if (unit < 0)
-            return false;
-
-        if (offset < 0)
-            offset = unit;
-        else if (offset != unit)
-            return false;          // the unit tap moves between destination pixels
-    }
-
-    return offset >= 0;
-}
-
     /// <summary>One source row → one scratch row of premultiplied floats.</summary>
     internal static void HorizontalRow(float[] source, int sourceWidth, Span<float> destination,
-        int destinationWidth, WeightTable weights)
+        int destinationWidth, WeightTable weights, bool knownFinite = false)
     {
         var taps = weights.Taps;
         var starts = weights.Starts;
         var all = weights.Weights;
-
-        // Four output pixels per iteration, one accumulator each. The shape matters more than the width:
-        // with a single accumulator the taps are a serial chain (4 cycles per add), and a 4-tap kernel is
-        // nothing but that chain. Four independent chains overlap almost completely — measured 14.36 ->
-        // 5.77 ns/pixel on 1920->960, byte-identical. Two pixels in ONE 256-bit accumulator was *slower*
-        // (17.36 ns): the two halves need two separate loads joined by an insert, and a 256-bit weight
-        // vector built from two scalars, which costs more than the chain it removes. Only the interior is
-        // vectorised; the clamped ends stay on the scalar loop below.
-        var first = 0;
-        var last = destinationWidth - 1;
-        if (Vector256.IsHardwareAccelerated && taps <= 8)
+        var dx = 0;
+        // The previous four-output interior evaluated zero * Infinity on narrow supports.
+        // Preserve that IEEE behavior. Only newly vectorized float rows need a finite check,
+        // since their original single-output path skipped zero coefficients. Integer rows are finite.
+        if (weights.VectorOutputs > 0 && (knownFinite || (Vector256.IsHardwareAccelerated && taps <= 8) ||
+            Finite(source.AsSpan(0, sourceWidth * 4))))
         {
-            // starts is monotonic, so the interior is one contiguous run.
-            while (first < destinationWidth && starts[first] < 0)
-                first++;
-            while (last >= first && starts[last] + taps > sourceWidth)
-                last--;
+            var first = weights.FirstInterior;
+            for (; dx < first; dx++) ScalarPixel(source, sourceWidth, destination, dx, taps, starts, all);
+            dx = weights.PairedPhase
+                ? HorizontalPairs(source, starts[first], destination, first, weights.EndInterior, all)
+                : weights.PackedWeights is not null
+                    ? HorizontalPairWeights(source, destination, weights)
+                    : HorizontalPhases(source, destination, weights);
+        }
+        for (; dx < destinationWidth; dx++) ScalarPixel(source, sourceWidth, destination, dx, taps, starts, all);
+    }
 
-            var dx = first;
-            for (; dx + 3 <= last; dx += 4)
+    private static bool Finite(ReadOnlySpan<float> row)
+    {
+        foreach (var value in row)
+            if (!float.IsFinite(value)) return false;
+        return true;
+    }
+
+    // General multi-phase kernel: four independent 256-bit accumulators cover eight outputs.
+    // Each 256-bit vector holds two RGBA pixels and multiplies them by the pair-broadcast weights,
+    // so two outputs advance per accumulator while every pixel keeps its left-to-right tap order.
+    private static int HorizontalPairWeights(float[] source, Span<float> destination, WeightTable weights)
+    {
+        var taps = weights.Taps;
+        var starts = weights.Starts;
+        var packed = weights.PackedWeights!;
+        var first = weights.FirstInterior;
+        var end = first + weights.VectorOutputs;
+        var x = first;
+        var weightBase = 0;
+        for (; x + 8 <= end; x += 8, weightBase += taps * 32)
+        {
+            ref var s0 = ref source[starts[x] * 4];
+            ref var s1 = ref source[starts[x + 1] * 4];
+            ref var s2 = ref source[starts[x + 2] * 4];
+            ref var s3 = ref source[starts[x + 3] * 4];
+            ref var s4 = ref source[starts[x + 4] * 4];
+            ref var s5 = ref source[starts[x + 5] * 4];
+            ref var s6 = ref source[starts[x + 6] * 4];
+            ref var s7 = ref source[starts[x + 7] * 4];
+            ref var w = ref packed[weightBase];
+            var a = Vector256<float>.Zero;
+            var b = Vector256<float>.Zero;
+            var c = Vector256<float>.Zero;
+            var d = Vector256<float>.Zero;
+            for (nuint k = 0; k < (uint)taps; k++)
             {
-                var s0 = starts[dx];
-                var s1 = starts[dx + 1];
-                var s2 = starts[dx + 2];
-                var s3 = starts[dx + 3];
-                var tapBase = dx * taps;
-                var a0 = Vector128<float>.Zero;
-                var a1 = Vector128<float>.Zero;
-                var a2 = Vector128<float>.Zero;
-                var a3 = Vector128<float>.Zero;
-                for (var k = 0; k < taps; k++)
-                {
-                    a0 += Vector128.LoadUnsafe(ref source[(s0 + k) * 4]) * Vector128.Create(all[tapBase + k]);
-                    a1 += Vector128.LoadUnsafe(ref source[(s1 + k) * 4]) * Vector128.Create(all[tapBase + taps + k]);
-                    a2 += Vector128.LoadUnsafe(ref source[(s2 + k) * 4]) * Vector128.Create(all[tapBase + 2 * taps + k]);
-                    a3 += Vector128.LoadUnsafe(ref source[(s3 + k) * 4]) * Vector128.Create(all[tapBase + 3 * taps + k]);
-                }
-
-                a0.StoreUnsafe(ref destination[dx * 4]);
-                a1.StoreUnsafe(ref destination[(dx + 1) * 4]);
-                a2.StoreUnsafe(ref destination[(dx + 2) * 4]);
-                a3.StoreUnsafe(ref destination[(dx + 3) * 4]);
+                ref var wk = ref Unsafe.Add(ref w, k * 32);
+                a += Vector256.Create(Vector128.LoadUnsafe(ref s0, k * 4),
+                    Vector128.LoadUnsafe(ref s1, k * 4)) * Vector256.LoadUnsafe(ref wk);
+                b += Vector256.Create(Vector128.LoadUnsafe(ref s2, k * 4),
+                    Vector128.LoadUnsafe(ref s3, k * 4)) * Vector256.LoadUnsafe(ref wk, 8);
+                c += Vector256.Create(Vector128.LoadUnsafe(ref s4, k * 4),
+                    Vector128.LoadUnsafe(ref s5, k * 4)) * Vector256.LoadUnsafe(ref wk, 16);
+                d += Vector256.Create(Vector128.LoadUnsafe(ref s6, k * 4),
+                    Vector128.LoadUnsafe(ref s7, k * 4)) * Vector256.LoadUnsafe(ref wk, 24);
             }
-
-            // The clamped head and the leftover tail are all that is left.
-            for (var x = 0; x < first; x++)
-                ScalarPixel(source, sourceWidth, destination, x, taps, starts, all);
-            for (var x = dx; x < destinationWidth; x++)
-                ScalarPixel(source, sourceWidth, destination, x, taps, starts, all);
-
-            return;
+            a.StoreUnsafe(ref destination[x * 4]);
+            b.StoreUnsafe(ref destination[x * 4 + 8]);
+            c.StoreUnsafe(ref destination[x * 4 + 16]);
+            d.StoreUnsafe(ref destination[x * 4 + 24]);
         }
 
-        for (var x = 0; x < destinationWidth; x++)
-            ScalarPixel(source, sourceWidth, destination, x, taps, starts, all);
+        if (x < end)
+        {
+            ref var s0 = ref source[starts[x] * 4];
+            ref var s1 = ref source[starts[x + 1] * 4];
+            ref var s2 = ref source[starts[x + 2] * 4];
+            ref var s3 = ref source[starts[x + 3] * 4];
+            ref var w = ref packed[weightBase];
+            var a = Vector256<float>.Zero;
+            var b = Vector256<float>.Zero;
+            for (nuint k = 0; k < (uint)taps; k++)
+            {
+                ref var wk = ref Unsafe.Add(ref w, k * 16);
+                a += Vector256.Create(Vector128.LoadUnsafe(ref s0, k * 4),
+                    Vector128.LoadUnsafe(ref s1, k * 4)) * Vector256.LoadUnsafe(ref wk);
+                b += Vector256.Create(Vector128.LoadUnsafe(ref s2, k * 4),
+                    Vector128.LoadUnsafe(ref s3, k * 4)) * Vector256.LoadUnsafe(ref wk, 8);
+            }
+            a.StoreUnsafe(ref destination[x * 4]);
+            b.StoreUnsafe(ref destination[x * 4 + 8]);
+            x += 4;
+        }
+        return x;
+    }
+
+    // Four independent RGBA dot products. The table proves every source footprint is complete.
+    // Broadcast coefficients from the original phase, in order, without FMA or an auxiliary
+    // transposed table. The phase stride collapses to zero for identical coefficient vectors.
+    private static int HorizontalPhases(float[] source, Span<float> destination, WeightTable weights)
+    {
+        var taps = weights.Taps;
+        var starts = weights.Starts;
+        var all = weights.Weights;
+        var first = weights.FirstInterior;
+        var end = first + weights.VectorOutputs;
+        var phaseStride = weights.SinglePhase ? 0 : taps;
+        var phase = first * taps;
+        for (var x = first; x < end; x += 4, phase += 4 * phaseStride)
+        {
+            ref var s0 = ref source[starts[x] * 4];
+            ref var s1 = ref source[starts[x + 1] * 4];
+            ref var s2 = ref source[starts[x + 2] * 4];
+            ref var s3 = ref source[starts[x + 3] * 4];
+            ref var w0 = ref all[phase];
+            ref var w1 = ref all[phase + phaseStride];
+            ref var w2 = ref all[phase + phaseStride * 2];
+            ref var w3 = ref all[phase + phaseStride * 3];
+            var a = Vector128<float>.Zero;
+            var b = Vector128<float>.Zero;
+            var c = Vector128<float>.Zero;
+            var d = Vector128<float>.Zero;
+            for (nuint k = 0; k < (uint)taps; k++)
+            {
+                a += Vector128.LoadUnsafe(ref s0, k * 4) * Vector128.Create(Unsafe.Add(ref w0, k));
+                b += Vector128.LoadUnsafe(ref s1, k * 4) * Vector128.Create(Unsafe.Add(ref w1, k));
+                c += Vector128.LoadUnsafe(ref s2, k * 4) * Vector128.Create(Unsafe.Add(ref w2, k));
+                d += Vector128.LoadUnsafe(ref s3, k * 4) * Vector128.Create(Unsafe.Add(ref w3, k));
+            }
+            a.StoreUnsafe(ref destination[x * 4]);
+            b.StoreUnsafe(ref destination[x * 4 + 4]);
+            c.StoreUnsafe(ref destination[x * 4 + 8]);
+            d.StoreUnsafe(ref destination[x * 4 + 12]);
+        }
+        return end;
+    }
+
+    // Constant stride and phase eliminate indexed loads and weight broadcasts inside the loop.
+    // Each accumulator follows the original left-to-right order. Splitting
+    // even and odd sums, or contracting either multiply-add, would change the rounding sequence.
+    private static int HorizontalPairs(float[] source, int start, Span<float> destination, int first,
+        int end, float[] weights)
+    {
+        var phase = first * 8;
+        var w0 = Vector128.Create(weights[phase]);
+        var w1 = Vector128.Create(weights[phase + 1]);
+        var w2 = Vector128.Create(weights[phase + 2]);
+        var w3 = Vector128.Create(weights[phase + 3]);
+        var w4 = Vector128.Create(weights[phase + 4]);
+        var w5 = Vector128.Create(weights[phase + 5]);
+        var w6 = Vector128.Create(weights[phase + 6]);
+        var w7 = Vector128.Create(weights[phase + 7]);
+        var count = (end - first) & ~3;
+        ref var src = ref source.AsSpan(start * 4, checked(count * 8 + 24))[0];
+        ref var dst = ref destination.Slice(first * 4, count * 4)[0];
+        for (nuint i = 0; i < (uint)count; i += 4)
+        {
+            // Range was proved by the table's complete footprints and constant source stride.
+            var a = Vector128<float>.Zero;
+            var b = Vector128<float>.Zero;
+            var c = Vector128<float>.Zero;
+            var d = Vector128<float>.Zero;
+            var j = i * 8;
+            a += Vector128.LoadUnsafe(ref src, j + 0) * w0;
+            b += Vector128.LoadUnsafe(ref src, j + 8) * w0;
+            c += Vector128.LoadUnsafe(ref src, j + 16) * w0;
+            d += Vector128.LoadUnsafe(ref src, j + 24) * w0;
+            a += Vector128.LoadUnsafe(ref src, j + 4) * w1;
+            b += Vector128.LoadUnsafe(ref src, j + 12) * w1;
+            c += Vector128.LoadUnsafe(ref src, j + 20) * w1;
+            d += Vector128.LoadUnsafe(ref src, j + 28) * w1;
+            a += Vector128.LoadUnsafe(ref src, j + 8) * w2;
+            b += Vector128.LoadUnsafe(ref src, j + 16) * w2;
+            c += Vector128.LoadUnsafe(ref src, j + 24) * w2;
+            d += Vector128.LoadUnsafe(ref src, j + 32) * w2;
+            a += Vector128.LoadUnsafe(ref src, j + 12) * w3;
+            b += Vector128.LoadUnsafe(ref src, j + 20) * w3;
+            c += Vector128.LoadUnsafe(ref src, j + 28) * w3;
+            d += Vector128.LoadUnsafe(ref src, j + 36) * w3;
+            a += Vector128.LoadUnsafe(ref src, j + 16) * w4;
+            b += Vector128.LoadUnsafe(ref src, j + 24) * w4;
+            c += Vector128.LoadUnsafe(ref src, j + 32) * w4;
+            d += Vector128.LoadUnsafe(ref src, j + 40) * w4;
+            a += Vector128.LoadUnsafe(ref src, j + 20) * w5;
+            b += Vector128.LoadUnsafe(ref src, j + 28) * w5;
+            c += Vector128.LoadUnsafe(ref src, j + 36) * w5;
+            d += Vector128.LoadUnsafe(ref src, j + 44) * w5;
+            a += Vector128.LoadUnsafe(ref src, j + 24) * w6;
+            b += Vector128.LoadUnsafe(ref src, j + 32) * w6;
+            c += Vector128.LoadUnsafe(ref src, j + 40) * w6;
+            d += Vector128.LoadUnsafe(ref src, j + 48) * w6;
+            a += Vector128.LoadUnsafe(ref src, j + 28) * w7;
+            b += Vector128.LoadUnsafe(ref src, j + 36) * w7;
+            c += Vector128.LoadUnsafe(ref src, j + 44) * w7;
+            d += Vector128.LoadUnsafe(ref src, j + 52) * w7;
+            a.StoreUnsafe(ref dst, i * 4);
+            b.StoreUnsafe(ref dst, i * 4 + 4);
+            c.StoreUnsafe(ref dst, i * 4 + 8);
+            d.StoreUnsafe(ref dst, i * 4 + 12);
+        }
+        return first + count;
     }
 
     /// <summary>One output pixel, clamped taps, taps summed in ascending order.</summary>
@@ -549,6 +736,147 @@ internal static bool TryNearestTap(WeightTable table, out int offset)
         accumulator.StoreUnsafe(ref destination[dx * 4]);
     }
 
+
+    /// <summary>One destination row fused with the Rgba8 unpremultiply and byte pack.</summary>
+    internal static void VerticalRowRgba8(float[] scratch, int ringRows, int sourceHeight, int width, int dy,
+        WeightTable weights, Span<byte> destination, int[]? tapRows, float[]? tapWeights)
+    {
+        var stride = width * 4;
+        var start = weights.Starts[dy];
+        var tapBase = dy * weights.Taps;
+        var interior = start >= 0 && start + weights.Taps <= sourceHeight;
+        if (weights.Taps <= VerticalStackTapLimit)
+        {
+            Span<int> rows = stackalloc int[VerticalStackTapLimit];
+            Span<float> stackWeights = stackalloc float[VerticalStackTapLimit];
+            ConvolveRgba8(scratch, ringRows, sourceHeight, stride, interior, start, weights, tapBase,
+                rows, stackWeights, destination);
+            return;
+        }
+
+        if (tapRows is null || tapWeights is null ||
+            tapRows.Length < weights.Taps || tapWeights.Length < weights.Taps)
+            throw new ArgumentException(
+                "Large vertical tap plans require per-worker row and weight scratch arrays.");
+
+        ConvolveRgba8(scratch, ringRows, sourceHeight, stride, interior, start, weights, tapBase,
+            tapRows.AsSpan(0, weights.Taps), tapWeights.AsSpan(0, weights.Taps), destination);
+    }
+
+    private static void ConvolveRgba8(float[] scratch, int ringRows, int sourceHeight, int stride, bool interior,
+        int start, WeightTable weights, int tapBase, Span<int> rows, Span<float> tapWeights, Span<byte> destination)
+    {
+        var tapCount = 0;
+        for (var k = 0; k < weights.Taps; k++)
+        {
+            var weight = weights.Weights[tapBase + k];
+            if (weight == 0f)
+                continue;
+            var sy = interior ? start + k : Math.Clamp(start + k, 0, sourceHeight - 1);
+            rows[tapCount] = sy % ringRows * stride;
+            tapWeights[tapCount] = weight;
+            tapCount++;
+        }
+
+        var i = 0;
+        if (Vector256.IsHardwareAccelerated)
+        {
+            if (tapCount == 8)
+                i = VerticalEightRgba8(scratch, stride, rows, tapWeights, destination);
+            for (; i + 31 < stride; i += 32)
+            {
+                var a0 = Vector256<float>.Zero;
+                var a1 = Vector256<float>.Zero;
+                var a2 = Vector256<float>.Zero;
+                var a3 = Vector256<float>.Zero;
+                for (var t = 0; t < tapCount; t++)
+                {
+                    var weight = Vector256.Create(tapWeights[t]);
+                    a0 += Vector256.LoadUnsafe(ref scratch[rows[t] + i]) * weight;
+                    a1 += Vector256.LoadUnsafe(ref scratch[rows[t] + i + 8]) * weight;
+                    a2 += Vector256.LoadUnsafe(ref scratch[rows[t] + i + 16]) * weight;
+                    a3 += Vector256.LoadUnsafe(ref scratch[rows[t] + i + 24]) * weight;
+                }
+
+                Pixels.StoreRgba8FourPixels(a0, a1, destination, i);
+                Pixels.StoreRgba8FourPixels(a2, a3, destination, i + 16);
+            }
+
+            for (; i + 15 < stride; i += 16)
+            {
+                var a = Vector256<float>.Zero;
+                var b = Vector256<float>.Zero;
+                for (var t = 0; t < tapCount; t++)
+                {
+                    var weight = Vector256.Create(tapWeights[t]);
+                    a += Vector256.LoadUnsafe(ref scratch[rows[t] + i]) * weight;
+                    b += Vector256.LoadUnsafe(ref scratch[rows[t] + i + 8]) * weight;
+                }
+
+                Pixels.StoreRgba8FourPixels(a, b, destination, i);
+            }
+        }
+
+        if (i < stride)
+        {
+            Span<float> tail = stackalloc float[16];
+            var count = stride - i;
+            for (var j = 0; j < count; j++)
+            {
+                var sum = 0f;
+                for (var t = 0; t < tapCount; t++)
+                    sum += scratch[rows[t] + i + j] * tapWeights[t];
+                tail[j] = sum;
+            }
+
+            Pixels.WriteRowUnpremultiplied(tail[..count], count / 4, WorkingFormat.Rgba8, destination.Slice(i, count));
+        }
+    }
+
+    private static int VerticalEightRgba8(float[] scratch, int stride, ReadOnlySpan<int> rows,
+        ReadOnlySpan<float> weights, Span<byte> destination)
+    {
+        ref var s0 = ref scratch.AsSpan(rows[0], stride)[0];
+        ref var s1 = ref scratch.AsSpan(rows[1], stride)[0];
+        ref var s2 = ref scratch.AsSpan(rows[2], stride)[0];
+        ref var s3 = ref scratch.AsSpan(rows[3], stride)[0];
+        ref var s4 = ref scratch.AsSpan(rows[4], stride)[0];
+        ref var s5 = ref scratch.AsSpan(rows[5], stride)[0];
+        ref var s6 = ref scratch.AsSpan(rows[6], stride)[0];
+        ref var s7 = ref scratch.AsSpan(rows[7], stride)[0];
+        var w0 = Vector256.Create(weights[0]);
+        var w1 = Vector256.Create(weights[1]);
+        var w2 = Vector256.Create(weights[2]);
+        var w3 = Vector256.Create(weights[3]);
+        var w4 = Vector256.Create(weights[4]);
+        var w5 = Vector256.Create(weights[5]);
+        var w6 = Vector256.Create(weights[6]);
+        var w7 = Vector256.Create(weights[7]);
+        var count = stride & ~15;
+        for (nuint i = 0; i < (uint)count; i += 16)
+        {
+            var a = Vector256<float>.Zero;
+            var b = Vector256<float>.Zero;
+            a += Vector256.LoadUnsafe(ref s0, i) * w0;
+            b += Vector256.LoadUnsafe(ref s0, i + 8) * w0;
+            a += Vector256.LoadUnsafe(ref s1, i) * w1;
+            b += Vector256.LoadUnsafe(ref s1, i + 8) * w1;
+            a += Vector256.LoadUnsafe(ref s2, i) * w2;
+            b += Vector256.LoadUnsafe(ref s2, i + 8) * w2;
+            a += Vector256.LoadUnsafe(ref s3, i) * w3;
+            b += Vector256.LoadUnsafe(ref s3, i + 8) * w3;
+            a += Vector256.LoadUnsafe(ref s4, i) * w4;
+            b += Vector256.LoadUnsafe(ref s4, i + 8) * w4;
+            a += Vector256.LoadUnsafe(ref s5, i) * w5;
+            b += Vector256.LoadUnsafe(ref s5, i + 8) * w5;
+            a += Vector256.LoadUnsafe(ref s6, i) * w6;
+            b += Vector256.LoadUnsafe(ref s6, i + 8) * w6;
+            a += Vector256.LoadUnsafe(ref s7, i) * w7;
+            b += Vector256.LoadUnsafe(ref s7, i + 8) * w7;
+            Pixels.StoreRgba8FourPixels(a, b, destination, (int)i);
+        }
+        return count;
+    }
 
     /// <summary>One destination row: accumulate every tap in a register, write the row once.</summary>
     internal static void VerticalRow(float[] scratch, int ringRows, int sourceHeight, int width, int dy,
@@ -603,7 +931,33 @@ internal static bool TryNearestTap(WeightTable table, out int offset)
         var i = 0;
         if (Vector256.IsHardwareAccelerated)
         {
-            for (; i + 8 <= stride; i += 8)
+            if (tapCount == 8)
+                i = VerticalEight(scratch, stride, rows, tapWeights, destination);
+            // Broadcast on demand. A stack vector per tap would grow with the downscale ratio.
+            // Four independent output vectors hide the dependency chain between taps while keeping each
+            // pixel's tap order unchanged. The old one-vector loop paid the full add latency once per 8 floats.
+            for (; i + 31 < stride; i += 32)
+            {
+                var a0 = Vector256<float>.Zero;
+                var a1 = Vector256<float>.Zero;
+                var a2 = Vector256<float>.Zero;
+                var a3 = Vector256<float>.Zero;
+                for (var t = 0; t < tapCount; t++)
+                {
+                    var weight = Vector256.Create(tapWeights[t]);
+                    a0 += Vector256.LoadUnsafe(ref scratch[rows[t] + i]) * weight;
+                    a1 += Vector256.LoadUnsafe(ref scratch[rows[t] + i + 8]) * weight;
+                    a2 += Vector256.LoadUnsafe(ref scratch[rows[t] + i + 16]) * weight;
+                    a3 += Vector256.LoadUnsafe(ref scratch[rows[t] + i + 24]) * weight;
+                }
+
+                a0.StoreUnsafe(ref destination[i]);
+                a1.StoreUnsafe(ref destination[i + 8]);
+                a2.StoreUnsafe(ref destination[i + 16]);
+                a3.StoreUnsafe(ref destination[i + 24]);
+            }
+
+            for (; i + 7 < stride; i += 8)
             {
                 var sum = Vector256<float>.Zero;
                 for (var t = 0; t < tapCount; t++)
@@ -619,6 +973,55 @@ internal static bool TryNearestTap(WeightTable table, out int offset)
                 sum += scratch[rows[t] + i] * tapWeights[t];
             destination[i] = sum;
         }
+    }
+
+    // The vertical phase can vary between rows. Hoist eight offsets and weights out of the
+    // sample loop only after resolving the ring wrap, clamped edges and zero coefficients.
+    private static int VerticalEight(float[] scratch, int stride, ReadOnlySpan<int> rows,
+        ReadOnlySpan<float> weights, float[] destination)
+    {
+        ref var s0 = ref scratch.AsSpan(rows[0], stride)[0];
+        ref var s1 = ref scratch.AsSpan(rows[1], stride)[0];
+        ref var s2 = ref scratch.AsSpan(rows[2], stride)[0];
+        ref var s3 = ref scratch.AsSpan(rows[3], stride)[0];
+        ref var s4 = ref scratch.AsSpan(rows[4], stride)[0];
+        ref var s5 = ref scratch.AsSpan(rows[5], stride)[0];
+        ref var s6 = ref scratch.AsSpan(rows[6], stride)[0];
+        ref var s7 = ref scratch.AsSpan(rows[7], stride)[0];
+        var w0 = Vector256.Create(weights[0]);
+        var w1 = Vector256.Create(weights[1]);
+        var w2 = Vector256.Create(weights[2]);
+        var w3 = Vector256.Create(weights[3]);
+        var w4 = Vector256.Create(weights[4]);
+        var w5 = Vector256.Create(weights[5]);
+        var w6 = Vector256.Create(weights[6]);
+        var w7 = Vector256.Create(weights[7]);
+        ref var dst = ref destination.AsSpan(0, stride)[0];
+        var count = stride & ~15;
+        for (nuint i = 0; i < (uint)count; i += 16)
+        {
+            var a = Vector256<float>.Zero;
+            var b = Vector256<float>.Zero;
+            a += Vector256.LoadUnsafe(ref s0, i) * w0;
+            b += Vector256.LoadUnsafe(ref s0, i + 8) * w0;
+            a += Vector256.LoadUnsafe(ref s1, i) * w1;
+            b += Vector256.LoadUnsafe(ref s1, i + 8) * w1;
+            a += Vector256.LoadUnsafe(ref s2, i) * w2;
+            b += Vector256.LoadUnsafe(ref s2, i + 8) * w2;
+            a += Vector256.LoadUnsafe(ref s3, i) * w3;
+            b += Vector256.LoadUnsafe(ref s3, i + 8) * w3;
+            a += Vector256.LoadUnsafe(ref s4, i) * w4;
+            b += Vector256.LoadUnsafe(ref s4, i + 8) * w4;
+            a += Vector256.LoadUnsafe(ref s5, i) * w5;
+            b += Vector256.LoadUnsafe(ref s5, i + 8) * w5;
+            a += Vector256.LoadUnsafe(ref s6, i) * w6;
+            b += Vector256.LoadUnsafe(ref s6, i + 8) * w6;
+            a += Vector256.LoadUnsafe(ref s7, i) * w7;
+            b += Vector256.LoadUnsafe(ref s7, i + 8) * w7;
+            a.StoreUnsafe(ref dst, i);
+            b.StoreUnsafe(ref dst, i + 8);
+        }
+        return count;
     }
 
     /// <summary>

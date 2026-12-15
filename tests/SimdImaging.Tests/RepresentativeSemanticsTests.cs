@@ -16,7 +16,7 @@ public sealed class RepresentativeSemanticsTests
     public void TheRepresentativeOps_DeclareTheirRealAlphaPolicy()
     {
         PlanOps.Invert().Contract.Semantics.Alpha.ShouldBe(AlphaPolicy.Preserve);
-        PlanOps.GaussianBlur(1f).Contract.Semantics.Alpha.ShouldBe(AlphaPolicy.Preserve);
+        PlanOps.GaussianBlur(1f).Contract.Semantics.Alpha.ShouldBe(AlphaPolicy.Premultiplied);
         PlanOps.Equalize().Contract.Semantics.Alpha.ShouldBe(AlphaPolicy.Preserve);
         PlanOps.Noise().Contract.Semantics.Alpha.ShouldBe(AlphaPolicy.Preserve);
 

@@ -37,6 +37,27 @@ public sealed class TileExecutionTests
     }
 
     [Fact]
+    public void ARepartitionedTile_ClipsEveryIntermediateAtTheBottomAndRightEdges()
+    {
+        const int width = 1071, height = 215, tileWidth = 533, tileHeight = 106;
+        using var input = WorkingBuffer.Rent(width, height, WorkingFormat.Rgba8);
+        new Random(384).NextBytes(input.View.Span);
+        var recipe = Recipe(PlanOps.GaussianBlur(4), PlanOps.BoxBlur(18), PlanOps.GaussianBlur(3), PlanOps.BoxBlur(12));
+        var options = TileOptions(width, height, input.Format) with
+        {
+            TileWidth = tileWidth, TileHeight = tileHeight, Execute = new ExecuteOptions { MaxDegreeOfParallelism = 5 },
+        };
+        var plan = Compile(recipe, options);
+        plan.Physical.Region!.Segments.Count.ShouldBeGreaterThan(1);
+        var serial = new ExecuteOptions { MaxDegreeOfParallelism = 1, AllowFusion = false };
+        using var expected = plan.WholePlan.ExecuteWithOptions(input.View, serial);
+        var sink = new BufferRegionSink(width, height, input.Format);
+        CompiledPlanExecutor.ExecuteTiles(plan, new BufferRegionSource(input.View), sink, tileWidth, tileHeight);
+        sink.Tiles.Count.ShouldBe(9);
+        sink.Bytes.AsSpan().SequenceEqual(expected.View.Span).ShouldBeTrue();
+    }
+
+    [Fact]
     public void ATileRequest_ChoosesTheTileBackend_WhenTheSinkCanWriteRectangles()
     {
         var plan = Compile(Recipe(PlanOps.Invert()), TileOptions(64, 48, WorkingFormat.Rgba8));
@@ -106,17 +127,16 @@ public sealed class TileExecutionTests
     /// The tile the walk rents is the destination of the per-rectangle work, so it is reserved once, by the walk,
     /// before the rent. Before this the region executor added the same tile to its own estimate, and a limit of
     /// "one tile plus its windows" was refused as if two tiles were alive. A 16x16 single-step walk holds exactly
-    /// one tile and two windows; the limit below is that sum, so a second tile entry would throw.
+    /// one tile and one published source window; the limit below is that sum, so a second tile entry would throw.
     /// </summary>
     [Fact]
     public void ATileWalk_CountsTheTargetTileOnce()
     {
         const int size = 16;
         const long tileBytes = (long)size * size * 4;
-        const long windowBytes = 2 * tileBytes;
+        const long windowBytes = (long)size * 4 * 4; // four rows in the published block
         var step = PlanOps.Invert();
-        var scratchBytes = step.Contract.Workspace
-            .EstimatePerWorker(size, size, size, WorkingFormat.Rgba8);
+        const long scratchBytes = 4L * 1024; // probe input and output, temporary LUT and cached table
         using var image = TestImages.Gradient(size, size, WorkingFormat.Rgba8);
         var workspace = new WorkspaceManager(tileBytes + windowBytes + scratchBytes);
 

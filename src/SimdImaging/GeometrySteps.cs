@@ -16,26 +16,18 @@ internal static class GeometrySteps
 {
     internal static GeometryDescriptor Resize(int width, int height, Resampler resampler,
         ExecuteOptions? execute = null) =>
-        new($"resize {width}x{height}", new FixedSizeRule(width, height),
-            (view, pool) => Canvas.Resize(view, width, height, resampler, ResizeMode.Stretch, Anchor.Centre,
-                default, pool),
-            (source, pool, executeOptions) => new ResizeRowSource(source, width, height, resampler,
-                executeOptions ?? execute), Kind: GeometryKind.Resize, Resampler: resampler,
-            MapRegions: (destination, sourceWidth, sourceHeight, destWidth, destHeight) =>
-                ScaleRegion(destination, sourceWidth, sourceHeight, destWidth, destHeight, Support(resampler)),
-            Semantics: PixelSemantics.EncodedFloatAlphaComputed,
-            Surface: new(SurfaceStepKind.Resize, Width: width, Height: height, Resampler: resampler));
+        GeometryDescriptor.Resize(width, height, resampler,
+            (destination, sourceWidth, sourceHeight, destWidth, destHeight) =>
+                ScaleRegion(destination, sourceWidth, sourceHeight, destWidth, destHeight, Support(resampler)), execute);
 
     internal static GeometryDescriptor Resize(int width, int height, ResizeMode mode, Anchor anchor,
         Resampler resampler, RgbaColor background)
     {
-        MapGeometryRegions? map = mode == ResizeMode.Stretch
-            ? (destination, sourceWidth, sourceHeight, destWidth, destHeight) =>
-                ScaleRegion(destination, sourceWidth, sourceHeight, destWidth, destHeight, Support(resampler))
-            : null;
+        if (mode == ResizeMode.Stretch)
+            return Resize(width, height, resampler) with { Name = $"resize {width}x{height} {mode}", Wrap = null, Surface = null };
         return new($"resize {width}x{height} {mode}", new FixedSizeRule(width, height),
             (view, pool) => Canvas.Resize(view, width, height, resampler, mode, anchor, background, pool),
-            MapRegions: map, Semantics: PixelSemantics.EncodedFloatAlphaComputed with { Border = BorderMode.Constant });
+            Semantics: PixelSemantics.EncodedFloatAlphaComputed with { Border = BorderMode.Constant });
     }
 
     internal static GeometryDescriptor Crop(ImageRect region) =>

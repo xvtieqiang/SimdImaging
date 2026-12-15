@@ -6,6 +6,22 @@ namespace SimdImaging.Tests;
 
 public class IccTests
 {
+    [Fact]
+    public void PreparedOperator_OwnsItsProfilesAndCanRunConcurrently()
+    {
+        var bytes = IccProfiles.SRgbV4.ToArray();
+        var plan = new ProcessingPlan().Add(PlanOps.IccTransform(bytes));
+        Array.Clear(bytes);
+        using var source = Ramp(37, 29);
+        using var expected = IccTransformOps.Transform(source[0].Pixels.View, IccProfiles.SRgbV4.Span);
+        var expectedBytes = expected.View.Span.ToArray();
+        Parallel.For(0, 4, _ =>
+        {
+            using var result = plan.Execute(source[0].Pixels.View);
+            result.View.Span.SequenceEqual(expectedBytes).ShouldBeTrue();
+        });
+    }
+
     private static Image Ramp(int width, int height)
     {
         var image = Image.Create(width, height, WorkingFormat.Rgba8);

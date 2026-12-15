@@ -74,10 +74,40 @@ public readonly struct YuvLayout
         MediaMatrixCoefficients matrix, bool fullRange, MediaChromaLocation chroma,
         int lumaRowStride, int chromaRowStride,
         int chromaComponentStride, int cbOffset, int crOffset,
-        int lumaComponentStride, int lumaOffset)
+        int lumaComponentStride, int lumaOffset,
+        int cbRowStride = 0, int crRowStride = 0,
+        BitAlignment alignment = BitAlignment.LeastSignificant,
+        SampleEndianness endianness = SampleEndianness.LittleEndian,
+        int containerBits = 0)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(chromaWidth);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(chromaHeight);
+        if (chromaSubsamplingX is not (1 or 2) || chromaSubsamplingY is not (1 or 2))
+            throw new ArgumentOutOfRangeException(nameof(chromaSubsamplingX),
+                "Only 4:4:4, 4:2:2 and 4:2:0 are supported by this conversion.");
+        if (chromaWidth != (width + chromaSubsamplingX - 1) / chromaSubsamplingX
+            || chromaHeight != (height + chromaSubsamplingY - 1) / chromaSubsamplingY)
+            throw new ArgumentException("Chroma dimensions must be the ceiling-divided luma dimensions.", nameof(chromaWidth));
+        if (bitDepth is < 1 or > 16)
+            throw new ArgumentOutOfRangeException(nameof(bitDepth), bitDepth, "Bit depth must be 1..16.");
+        if (containerBits == 0) containerBits = bitDepth <= 8 ? 8 : 16;
+        if (containerBits is not (8 or 16) || bitDepth > containerBits)
+            throw new ArgumentOutOfRangeException(nameof(containerBits), containerBits,
+                "YCbCr samples use an 8- or 16-bit container at least as wide as the valid depth.");
+        if (containerBits == 8 && (alignment != BitAlignment.LeastSignificant
+            || endianness != SampleEndianness.LittleEndian))
+            throw new ArgumentException("8-bit samples are always least-significant and little-endian.");
+        if (bitDepth == containerBits && alignment != BitAlignment.LeastSignificant)
+            throw new ArgumentException("A full-width sample cannot be most-significant aligned.", nameof(alignment));
+        if (chroma is MediaChromaLocation.Center or MediaChromaLocation.Top or MediaChromaLocation.Bottom)
+            throw new NotSupportedException(
+                $"Chroma siting {chroma} needs filtered phase-aware upsampling; nearest conversion supports Left and TopLeft.");
         ArgumentOutOfRangeException.ThrowIfNegative(lumaRowStride);
         ArgumentOutOfRangeException.ThrowIfNegative(chromaRowStride);
+        ArgumentOutOfRangeException.ThrowIfNegative(cbRowStride);
+        ArgumentOutOfRangeException.ThrowIfNegative(crRowStride);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(lumaComponentStride);
         ArgumentOutOfRangeException.ThrowIfNegative(lumaOffset);
         if (chromaComponentStride is not (1 or 2 or 4))
@@ -103,6 +133,12 @@ public readonly struct YuvLayout
             throw new ArgumentOutOfRangeException(nameof(chromaRowStride), chromaRowStride,
                 $"A chroma row is {chromaWidth} samples wide; a smaller stride would overlap rows.");
 
+        var effectiveChromaStride = chromaRowStride == 0 ? chromaWidth : chromaRowStride;
+        var effectiveCbStride = cbRowStride == 0 ? effectiveChromaStride : cbRowStride;
+        var effectiveCrStride = crRowStride == 0 ? effectiveChromaStride : crRowStride;
+        if (effectiveCbStride < chromaWidth || effectiveCrStride < chromaWidth)
+            throw new ArgumentOutOfRangeException(nameof(cbRowStride), "A chroma stride cannot be smaller than its row.");
+
         Width = width;
         Height = height;
         ChromaWidth = chromaWidth;
@@ -115,11 +151,16 @@ public readonly struct YuvLayout
         Chroma = chroma;
         LumaRowStride = lumaRowStride == 0 ? width : lumaRowStride;
         ChromaRowStride = chromaRowStride == 0 ? chromaWidth : chromaRowStride;
+        CbRowStride = effectiveCbStride;
+        CrRowStride = effectiveCrStride;
         ChromaComponentStride = chromaComponentStride;
         CbOffset = cbOffset;
         CrOffset = crOffset;
         LumaComponentStride = lumaComponentStride;
         LumaOffset = lumaOffset;
+        Alignment = alignment;
+        Endianness = endianness;
+        ContainerBits = containerBits;
     }
 
     /// <summary>Luma width.</summary>
@@ -158,12 +199,29 @@ public readonly struct YuvLayout
     /// <summary>Samples between the start of consecutive chroma rows. At least <see cref="ChromaWidth"/>.</summary>
     public int ChromaRowStride { get; }
 
+    /// <summary>Samples between Cb rows. It may differ from <see cref="CrRowStride"/> for planar input.</summary>
+    public int CbRowStride { get; }
+
+    /// <summary>Samples between Cr rows. It may differ from <see cref="CbRowStride"/> for planar input.</summary>
+    public int CrRowStride { get; }
+
+    /// <summary>Where valid bits sit in each sample container.</summary>
+    public BitAlignment Alignment { get; }
+
+    /// <summary>Byte order of each sample container.</summary>
+    public SampleEndianness Endianness { get; }
+
+    /// <summary>Bits occupied by each sample container.</summary>
+    public int ContainerBits { get; }
+
     /// <summary>Samples a luma plane needs: the last row's payload included, trailing padding excluded.</summary>
     public long RequiredLumaSamples =>
         (long)LumaRowStride * (Height - 1) + (long)(Width - 1) * LumaComponentStride + LumaOffset + 1;
 
     /// <summary>Samples a chroma plane needs, by the same rule as <see cref="RequiredLumaSamples"/>.</summary>
-    public long RequiredChromaSamples => (long)ChromaRowStride * (ChromaHeight - 1) + ChromaWidth;
+    public long RequiredChromaSamples => Math.Max(
+        (long)CbRowStride * (ChromaHeight - 1) + ChromaWidth,
+        (long)CrRowStride * (ChromaHeight - 1) + ChromaWidth);
 
     /// <summary>Distance in samples between two samples of the same chroma component: 1 for planar, 2 for a
     /// semi-planar interleaved pair, 4 for a packed 4:2:2 group.</summary>
@@ -182,15 +240,15 @@ public readonly struct YuvLayout
     /// <summary>Position of the row's first luma sample: 0 for YUY2, 1 for UYVY, 0 when luma has its own plane.</summary>
     public int LumaOffset { get; }
 
-    private long ChromaSpanSamples(int offset) =>
-        (long)ChromaRowStride * (ChromaHeight - 1) * ChromaComponentStride
+    private long ChromaSpanSamples(int offset, int rowStride) =>
+        (long)rowStride * (ChromaHeight - 1) * ChromaComponentStride
         + (ChromaWidth - 1) * ChromaComponentStride + offset + 1;
 
     /// <summary>Length the Cb view must have; equal to <see cref="RequiredChromaSamples"/> when planar.</summary>
-    public long RequiredCbSamples => ChromaSpanSamples(CbOffset);
+    public long RequiredCbSamples => ChromaSpanSamples(CbOffset, CbRowStride);
 
     /// <summary>Length the Cr view must have; one more than <see cref="RequiredCbSamples"/> for NV12/NV21.</summary>
-    public long RequiredCrSamples => ChromaSpanSamples(CrOffset);
+    public long RequiredCrSamples => ChromaSpanSamples(CrOffset, CrRowStride);
 
     /// <summary>True when chroma carries less resolution than luma.</summary>
     public bool IsSubsampled => ChromaSubsamplingX != 1 || ChromaSubsamplingY != 1;
@@ -276,7 +334,9 @@ public static class YuvConversion
         }
 
         var tone = new RangeMap(layout, destination.Format == WorkingFormat.Rgba8);
-        var useVector = !ForceScalar && Vector256.IsHardwareAccelerated && layout.Width >= 4;
+        var useVector = !ForceScalar && Vector256.IsHardwareAccelerated && layout.Width >= 4
+            && layout.Alignment == BitAlignment.LeastSignificant
+            && layout.Endianness == SampleEndianness.LittleEndian;
 
         if (layout.Height > 1)
             ConvertRows(y, cb, cr, layout, destination, kr, kb, tone, useVector);
@@ -371,11 +431,12 @@ public static class YuvConversion
         {
             var destinationRow = destination.Row(row);
             var lumaRow = row * layout.LumaRowStride;
-            var chromaRow = row / layout.ChromaSubsamplingY * layout.ChromaRowStride
-                * layout.ChromaComponentStride;
+            var chromaY = row / layout.ChromaSubsamplingY;
+            var chromaRowCb = chromaY * layout.CbRowStride * layout.ChromaComponentStride;
+            var chromaRowCr = chromaY * layout.CrRowStride * layout.ChromaComponentStride;
 
             for (var x = 0; x < layout.Width; x++)
-                ConvertPixel(y, cb, cr, lumaRow, chromaRow, x, layout, kr, kb, tone, destinationRow);
+                ConvertPixel(y, cb, cr, lumaRow, chromaRowCb, chromaRowCr, x, layout, kr, kb, tone, destinationRow);
         }
     }
 
@@ -414,7 +475,8 @@ public static class YuvConversion
         {
             var destinationRow = destination.Row(row);
             var lumaRow = row * layout.LumaRowStride;
-            var chromaRow = row / sy * layout.ChromaRowStride * stride;
+            var chromaRowCb = row / sy * layout.CbRowStride * stride;
+            var chromaRowCr = row / sy * layout.CrRowStride * stride;
 
             var x = 0;
             for (; x + 4 <= layout.Width; x += 4)
@@ -428,10 +490,10 @@ public static class YuvConversion
                 var luma = Vector256.Divide(
                     Vector256.Subtract(Load4(y, lumaIndex, layout.LumaComponentStride), vLumaOffset), vLumaScale);
                 var u = Vector256.Divide(
-                    Vector256.Subtract(LoadChroma(cb, chromaRow, x, sx, stride, layout.CbOffset), vChromaCenter),
+                    Vector256.Subtract(LoadChroma(cb, chromaRowCb, x, sx, stride, layout.CbOffset), vChromaCenter),
                     vChromaScale);
                 var v = Vector256.Divide(
-                    Vector256.Subtract(LoadChroma(cr, chromaRow, x, sx, stride, layout.CrOffset), vChromaCenter),
+                    Vector256.Subtract(LoadChroma(cr, chromaRowCr, x, sx, stride, layout.CrOffset), vChromaCenter),
                     vChromaScale);
 
                 var r = Vector256.Add(luma, Vector256.Multiply(vRv, v));
@@ -472,22 +534,24 @@ public static class YuvConversion
             }
 
             for (; x < layout.Width; x++)
-                ConvertPixel(y, cb, cr, lumaRow, chromaRow, x, layout, kr, kb, tone, destinationRow);
+                ConvertPixel(y, cb, cr, lumaRow, chromaRowCb, chromaRowCr, x, layout, kr, kb, tone, destinationRow);
         }
     }
 
     /// <summary>One pixel, the formula both paths answer to.</summary>
     private static void ConvertPixel(
         ReadOnlySpan<ushort> y, ReadOnlySpan<ushort> cb, ReadOnlySpan<ushort> cr,
-        int lumaRow, int chromaRow, int x, in YuvLayout layout, double kr, double kb,
+        int lumaRow, int chromaRowCb, int chromaRowCr, int x, in YuvLayout layout, double kr, double kb,
         in RangeMap tone, Span<byte> destinationRow)
     {
-        var luma = (y[lumaRow + x * layout.LumaComponentStride + layout.LumaOffset] - tone.LumaOffset)
+        var luma = (ReadSample(y, lumaRow + x * layout.LumaComponentStride + layout.LumaOffset, layout) - tone.LumaOffset)
             / tone.LumaScale;
-        var chromaIndex = chromaRow
+        var chromaIndexCb = chromaRowCb
             + x / layout.ChromaSubsamplingX * layout.ChromaComponentStride;
-        var u = (cb[chromaIndex + layout.CbOffset] - tone.ChromaCenter) / tone.ChromaScale;
-        var v = (cr[chromaIndex + layout.CrOffset] - tone.ChromaCenter) / tone.ChromaScale;
+        var chromaIndexCr = chromaRowCr
+            + x / layout.ChromaSubsamplingX * layout.ChromaComponentStride;
+        var u = (ReadSample(cb, chromaIndexCb + layout.CbOffset, layout) - tone.ChromaCenter) / tone.ChromaScale;
+        var v = (ReadSample(cr, chromaIndexCr + layout.CrOffset, layout) - tone.ChromaCenter) / tone.ChromaScale;
 
         var r = luma + 2 * (1 - kr) * v;
         var b = luma + 2 * (1 - kb) * u;
@@ -615,7 +679,7 @@ public static class YuvConversion
         if (layout.Width > source.Width || layout.Height > source.Height)
             throw new ArgumentException("The source is smaller than the luma plane.", nameof(source));
 
-        var sampleBytes = layout.BitDepth <= 8 ? 1 : 2;
+        var sampleBytes = layout.ContainerBits / 8;
         if (y.Length < layout.RequiredLumaSamples * sampleBytes)
             throw new ArgumentException($"The luma plane needs {layout.RequiredLumaSamples * sampleBytes} B.", nameof(y));
         if (cb.Length < layout.RequiredCbSamples * sampleBytes)
@@ -674,7 +738,7 @@ public static class YuvConversion
                 var (r, g, b) = ReadPixel(sourceRow, x, pixelBytes, maxIn);
                 var value = kr * r + kg * g + kb * b;
                 WriteSample(y, (lumaRow + x * layout.LumaComponentStride) * sampleBytes,
-                    value * lumaScale + lumaOffset, maxValue, sampleBytes);
+                    value * lumaScale + lumaOffset, maxValue, sampleBytes, layout);
             }
         }
 
@@ -704,11 +768,12 @@ public static class YuvConversion
                     }
                 }
 
-                var block = (cy * layout.ChromaRowStride + cx) * layout.ChromaComponentStride;
-                WriteSample(cb, (block + layout.CbOffset) * sampleBytes,
-                    sumU / count * chromaScale + chromaCenter, maxValue, sampleBytes);
-                WriteSample(cr, (block + layout.CrOffset) * sampleBytes,
-                    sumV / count * chromaScale + chromaCenter, maxValue, sampleBytes);
+                var cbBlock = (cy * layout.CbRowStride + cx) * layout.ChromaComponentStride;
+                var crBlock = (cy * layout.CrRowStride + cx) * layout.ChromaComponentStride;
+                WriteSample(cb, (cbBlock + layout.CbOffset) * sampleBytes,
+                    sumU / count * chromaScale + chromaCenter, maxValue, sampleBytes, layout);
+                WriteSample(cr, (crBlock + layout.CrOffset) * sampleBytes,
+                    sumV / count * chromaScale + chromaCenter, maxValue, sampleBytes, layout);
             }
         }
 
@@ -731,13 +796,27 @@ public static class YuvConversion
             ? row[offset] | (row[offset + 1] << 8)
             : (row[offset] << 8) | row[offset + 1];
 
-    private static void WriteSample(Span<byte> plane, int offset, double value, int maxValue, int sampleBytes)
+    private static void WriteSample(Span<byte> plane, int offset, double value, int maxValue, int sampleBytes,
+        in YuvLayout layout)
     {
         var sample = (int)Math.Round(value);
         sample = sample < 0 ? 0 : sample > maxValue ? maxValue : sample;
-        plane[offset] = (byte)sample;
-        if (sampleBytes == 2)
+        if (layout.Alignment == BitAlignment.MostSignificant)
+            sample <<= layout.ContainerBits - layout.BitDepth;
+        if (sampleBytes == 1)
+        {
+            plane[offset] = (byte)sample;
+        }
+        else if (layout.Endianness == SampleEndianness.LittleEndian)
+        {
+            plane[offset] = (byte)sample;
             plane[offset + 1] = (byte)(sample >> 8);
+        }
+        else
+        {
+            plane[offset] = (byte)(sample >> 8);
+            plane[offset + 1] = (byte)sample;
+        }
     }
 
     private static void Require(ConversionPolicy policy, ConversionPolicy required, ConversionLoss loss)
@@ -754,6 +833,16 @@ public static class YuvConversion
         var sample = (ushort)Math.Clamp((int)Math.Round(value * maxOut), 0, (int)maxOut);
         row[offset] = (byte)sample;
         row[offset + 1] = (byte)(sample >> 8);
+    }
+
+    private static int ReadSample(ReadOnlySpan<ushort> plane, int index, in YuvLayout layout)
+    {
+        var value = plane[index];
+        if (layout.Endianness == SampleEndianness.BigEndian)
+            value = (ushort)((value >> 8) | (value << 8));
+        if (layout.Alignment == BitAlignment.MostSignificant)
+            value >>= layout.ContainerBits - layout.BitDepth;
+        return value;
     }
 
     /// <summary>The H.273 luma coefficients for a stated matrix, or a refusal.</summary>

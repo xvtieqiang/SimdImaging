@@ -108,7 +108,7 @@ public sealed class BudgetEnforcementTests
         var source = new ViewRegionSource(image[0].Pixels.View);
         var plan = new ProcessingPlan().Add(PlanOps.Invert());
 
-        // One 16x16 target tile (1024 bytes) and two 16x16 windows (2048 bytes) are resident together.
+        // The published block and the byte-table preparation overlap the target tile.
         Should.Throw<InvalidOperationException>(() =>
             Image.ProcessTiles(source, new DiscardSink(16, 16), plan, 16, 16,
                 new ExecuteOptions { MaxWorkingBytes = 2500, MaxDegreeOfParallelism = 1 }, null, out _));
@@ -121,10 +121,15 @@ public sealed class BudgetEnforcementTests
         var source = new ViewRegionSource(image[0].Pixels.View);
         var plan = new ProcessingPlan().Add(PlanOps.Invert());
 
-        // The returned 16x16 frame (1024 bytes) coexists with the 16x16 tile and its two windows (3072 bytes).
+        // A 16x16 target, four published rows and the 4 KiB table preparation fit exactly without the result.
+        // Require tiles: Auto may legitimately select a cheaper whole-frame plan within this ceiling.
         Should.Throw<InvalidOperationException>(() =>
             Image.ProcessTiles(source, plan, 16, 16,
-                new ExecuteOptions { MaxWorkingBytes = 4000, MaxDegreeOfParallelism = 1 }, null, out _));
+                new ExecuteOptions
+                {
+                    MaxWorkingBytes = 1024 + 256 + 4096, MaxDegreeOfParallelism = 1,
+                    Policy = ExecutionPolicy.RequireTiled,
+                }, null, out _));
     }
 
     [Fact]
@@ -134,7 +139,7 @@ public sealed class BudgetEnforcementTests
         var source = new ViewRegionSource(image[0].Pixels.View);
         var plan = new ProcessingPlan().Add(PlanOps.Invert());
 
-        // A 16x16 tile walk holds the tile, two windows and the point step's declared scratch (about 5 KiB);
+        // A 16x16 tile walk holds the tile, a source block and shared table preparation (about 5 KiB);
         // any whole-frame accounting would need the 512x512 frame's 1 MiB and refuse this budget.
         Image.ProcessTiles(source, new DiscardSink(512, 512), plan, 16, 16,
             new ExecuteOptions { MaxWorkingBytes = 8192, MaxDegreeOfParallelism = 1 }, null, out _);

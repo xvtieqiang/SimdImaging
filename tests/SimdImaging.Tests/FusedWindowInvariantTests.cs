@@ -6,7 +6,7 @@ using SimdImaging.Processing.Fusion;
 namespace SimdImaging.Tests;
 
 /// <summary>
-/// The halo recursion in <see cref="FusedExecutor.RunWindow"/> is the one place where a silent off-by-one
+/// The halo recursion in <see cref="RowChain"/> is the one place where a silent off-by-one
 /// changes every output byte without throwing. These tests pin the contract from two sides: a matrix of
 /// non-uniform and large halos compared byte for byte with the unfused path, and the window invariant itself.
 /// </summary>
@@ -100,21 +100,12 @@ public sealed class FusedWindowInvariantTests
     }
 
     [Fact]
-    public void RunWindow_RejectsScratchTallerThanTheWindow()
+    public void RowInput_RejectsReadsOutsideThePublishedWindow()
     {
-        using var source = WorkingBuffer.Rent(Width, 6, WorkingFormat.Rgba8);
-        using var output = WorkingBuffer.Rent(Width, 6, WorkingFormat.Rgba8);
-        using var scratchA = WorkingBuffer.Rent(Width, 6, WorkingFormat.Rgba8);
-        using var scratchB = WorkingBuffer.Rent(Width, 6, WorkingFormat.Rgba8);
-        var plan = Build([new(1, false), new(1, false)], bandRows: 2);
-
-        var sourceWindow = source.View.Slice(new ImageRect(0, 0, Width, 4));
-        var outputWindow = output.View.Slice(new ImageRect(0, 0, Width, 4));
-
-        var error = Should.Throw<InvalidOperationException>(() => FusedExecutor.RunWindow(
-            Width, 6, sourceWindow, outputWindow, winTop: 0, top: 0, bottom: 2,
-            plan.Steps, first: 0, count: 2, haloTotal: 2, scratchA.View, scratchB.View));
-        error.Message.ShouldContain("exactly");
+        using var source=WorkingBuffer.Rent(Width,4,WorkingFormat.Rgba8);
+        using var output=WorkingBuffer.Rent(Width,6,WorkingFormat.Rgba8);
+        var reader=new RowChain.WindowInput(Width,6,0) { Window=source.View,Top=0 };
+        Should.Throw<InvalidOperationException>(()=>reader.Copy(3,output.View,0,2));
     }
 
     private static ProcessingPlan Build(StepSpec[] chain, int bandRows)

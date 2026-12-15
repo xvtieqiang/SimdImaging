@@ -376,6 +376,10 @@ public sealed partial class Image : IDisposable
     private ConversionReport CopyYuv(
         PixelSurface surface, ImageDescriptor descriptor, int frameIndex, ConversionPolicy policy)
     {
+        if (descriptor.Width != Width || descriptor.Height != Height)
+            throw new ArgumentException(
+                $"The surface is {descriptor.Width}x{descriptor.Height} but the image is {Width}x{Height}.",
+                nameof(surface));
         var componentBytes = descriptor.PrimaryFormat.BytesPerComponent;
         var bytes = surface.WritableBytes;
         var lumaPlane = descriptor.Planes[0];
@@ -410,7 +414,9 @@ public sealed partial class Image : IDisposable
                 lumaRowStride: rowSamples,
                 chromaRowStride: rowSamples / 4,
                 chromaComponentStride: 4, group.Cb, group.Cr,
-                lumaComponentStride: 2, lumaOffset: group.Luma);
+                 lumaComponentStride: 2, lumaOffset: group.Luma,
+                 alignment: packed.Alignment, endianness: packed.Endianness,
+                 containerBits: packed.ContainerBits);
 
             var packedSpan = bytes[(int)lumaPlane.Offset..];
             return YuvConversion.FromRgba(
@@ -438,8 +444,15 @@ public sealed partial class Image : IDisposable
                 descriptor.Width, descriptor.Height, chromaPlane.Width, chromaPlane.Height,
                 chromaPlane.SubsamplingX, chromaPlane.SubsamplingY, descriptor.PrimaryFormat.ValidBits,
                 descriptor.Color.Matrix, descriptor.Color.FullRange, descriptor.Color.Chroma,
-                lumaRowStride: lumaPlane.RowStride / componentBytes,
-                chromaRowStride: chromaPlane.RowStride / componentBytes);
+                 lumaRowStride: lumaPlane.RowStride / componentBytes,
+                 chromaRowStride: chromaPlane.RowStride / componentBytes,
+                 chromaComponentStride: 1, cbOffset: 0, crOffset: 0,
+                 lumaComponentStride: 1, lumaOffset: 0,
+                 cbRowStride: chromaPlane.RowStride / componentBytes,
+                 crRowStride: descriptor.Planes[2].RowStride / componentBytes,
+                 alignment: descriptor.PrimaryFormat.Alignment,
+                 endianness: descriptor.PrimaryFormat.Endianness,
+                 containerBits: descriptor.PrimaryFormat.ContainerBits);
 
             return YuvConversion.FromRgba(
                 _frames[frameIndex].Pixels.View, layout,
@@ -462,9 +475,13 @@ public sealed partial class Image : IDisposable
             descriptor.Width, descriptor.Height, chromaPlane.Width, chromaPlane.Height,
             chromaPlane.SubsamplingX, chromaPlane.SubsamplingY, descriptor.PrimaryFormat.ValidBits,
             descriptor.Color.Matrix, descriptor.Color.FullRange, descriptor.Color.Chroma,
-            lumaPlane.RowStride / componentBytes,
-            chromaPlane.RowStride / (2 * componentBytes),
-            2, cbFirst ? 0 : 1, cbFirst ? 1 : 0);
+             lumaPlane.RowStride / componentBytes,
+             chromaPlane.RowStride / (2 * componentBytes),
+             2, cbFirst ? 0 : 1, cbFirst ? 1 : 0,
+             lumaComponentStride: 1, lumaOffset: 0,
+             alignment: descriptor.PrimaryFormat.Alignment,
+             endianness: descriptor.PrimaryFormat.Endianness,
+             containerBits: descriptor.PrimaryFormat.ContainerBits);
 
         // Both views address the same interleaved plane; the layout's offsets pick the component.
         var chromaSpan = bytes[(int)chromaPlane.Offset..];
@@ -566,7 +583,6 @@ public sealed partial class Image : IDisposable
         CodecColor = donor.CodecColor;
         CodecMetadata = donor.CodecMetadata;
         Color = donor.Color;
-        Metadata = donor.Metadata;
         NativeFormat = donor.NativeFormat;
         _conversion = donor._conversion;
 
@@ -633,18 +649,31 @@ public sealed partial class Image : IDisposable
     /// is not repeated here.
     /// </para>
     /// </summary>
-    internal Image RunSurfacePrefix(CompiledExecutionPlan plan, IPixelPool? pool)
+    private Image RunSurfacePrefix(CompiledExecutionPlan plan, IPixelPool? pool, CancellationToken cancellation = default)
     {
         var current = this;
-        foreach (var step in plan.Surface.Steps)
+        // The caller holds a single lease covering the surface prefix, import and working sections.
+        try
         {
-            var next = current.ReplaceSurface(SurfaceGeometry.Apply(current.Surface!, step.Step, pool), pool);
-            if (!ReferenceEquals(current, this))
-                current.Dispose();
-            current = next;
-        }
+            foreach (var step in plan.Surface.Steps)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var surface = SurfaceGeometry.Apply(current.Surface!, step.Step, pool);
+                Image next;
+                try { next = current.ReplaceSurface(surface, pool); }
+                catch { surface.Dispose(); throw; }
+                if (!ReferenceEquals(current, this))
+                    current.Dispose();
+                current = next;
+            }
 
-        return current;
+            return current;
+        }
+        catch
+        {
+            if (!ReferenceEquals(current, this)) current.Dispose();
+            throw;
+        }
     }
 
     /// <summary>Returns an 8-bit image rescaled from a wider container. A new buffer is required: the old one
@@ -696,6 +725,7 @@ public sealed partial class Image : IDisposable
     {
         NativeFormat = donor.NativeFormat;
         Conversion = donor.Conversion;
+        Color = donor.Color;
         return this;
     }
 }

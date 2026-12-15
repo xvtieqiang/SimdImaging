@@ -50,11 +50,7 @@ public sealed partial class Image
             throw new InvalidOperationException(
                 $"The planner selected {compiled.Backend}, which the tile entry cannot execute.");
 
-        var tileOptions = execute.MaxWorkingBytes > 0
-            ? execute with { MaxWorkingBytes = execute.MaxWorkingBytes - targetBytes }
-            : execute;
-        using var targetLease = TargetBuffer.Reserve(execute, source.Width, source.Height, source.Format,
-            "tiled destination");
+        using var targetLease = compiled.Workspace.Reserve(execute, "buffered tile walk", out var tileOptions, targetBytes);
         var destination = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
         try
         {
@@ -111,16 +107,11 @@ public sealed partial class Image
     private static WorkingBuffer ExecuteWhole(CompiledExecutionPlan compiled, IRegionSource source,
         ExecuteOptions options, IPixelPool? pool)
     {
-        var sourceBytes = checked((long)source.Width * source.Height * source.Format.BytesPerPixel());
-        if (options.MaxWorkingBytes > 0 && sourceBytes > options.MaxWorkingBytes)
-            throw new InvalidOperationException(
-                $"A whole-image fallback needs {sourceBytes} bytes for the source, above " +
-                $"ExecuteOptions.MaxWorkingBytes = {options.MaxWorkingBytes}. Raise the ceiling or use a tileable plan.");
-
-        using var sourceLease = options.Workspace?.Reserve(sourceBytes, "tile fallback source");
+        // The frame plan already includes this source. Acquire its peak before reading the rectangle.
+        using var lease = compiled.Workspace.Reserve(options, "tile fallback", out var inner);
         using var frame = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
         source.ReadRegion(new ImageRect(0, 0, source.Width, source.Height), frame.View);
-        return CompiledPlanExecutor.ExecuteFrame(compiled, frame.View, pool, options);
+        return CompiledPlanExecutor.ExecuteFrame(compiled, frame.View, pool, inner);
     }
 
     private static void WriteBands(WorkingBuffer result, IRegionSink sink, int bandRows)
@@ -243,22 +234,13 @@ public sealed partial class Image
             throw new InvalidOperationException(
                 $"The planner selected {compiled.Backend}, which the tile encoder entry cannot execute.");
 
-        var tileOptions = execute.MaxWorkingBytes > 0
-            ? execute with { MaxWorkingBytes = execute.MaxWorkingBytes - encoderBandBytes }
-            : execute;
-
         var predictedTotalBytes = checked(compiled.Workspace.BoundedBytes + encoderBandBytes);
-        if (workspace.LimitBytes > 0 &&
-            checked(workspace.OutstandingBytes + predictedTotalBytes) > workspace.LimitBytes)
-            throw new InvalidOperationException(
-                $"The tiled pipeline needs {predictedTotalBytes} bytes in addition to " +
-                $"{workspace.OutstandingBytes} already reserved, above the WorkspaceManager limit of " +
-                $"{workspace.LimitBytes} bytes.");
+        using var reservation = compiled.Workspace.Reserve(execute, "tiled pipeline", out var tileOptions, encoderBandBytes);
 
-        // Allocate and reserve the encoder band before opening the destination encoder. This catches both an
+        // Allocate the already reserved encoder band before opening the destination encoder. This catches both an
         // account-limit refusal and a band allocation failure without leaving a partial output header.
         using (var sink = new TileEncoderSink(source.Width, source.Height, source.Format,
-                   Math.Min(tileHeight, source.Height), pool, execute, cancellationToken))
+                   Math.Min(tileHeight, source.Height), pool, execute with { Workspace = null }, cancellationToken))
         {
             ImageExporter.GuardEncodingDepth(source.Format, format, save, "A tiled transcode");
             var encodeOptions = ImageExporter.BuildEncodeOptions(format, save);

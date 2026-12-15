@@ -27,9 +27,10 @@ public static class PlanOps
         WorkingFormatMask formats = WorkingFormatMask.All, ExecutionRequirements? requirements = null,
         PassModel pass = PassModel.Single, PixelSemantics? semantics = null,
         int? haloX = null, int? haloY = null, InputPort? input = null, InputPort? input2 = null,
-        WorkingFormat? outputFormat = null, Func<PixelView, ImageRect>? injectedRect = null) =>
+        WorkingFormat? outputFormat = null, Func<PixelView, ImageRect>? injectedRect = null,
+        OperatorWork? work = null) =>
         new(OperatorContract.Create(name, category, formats, footprint, workspace, requirements, pass, semantics,
-                input: input, input2: input2, outputFormat: outputFormat, haloX: haloX, haloY: haloY),
+                input: input, input2: input2, outputFormat: outputFormat, haloX: haloX, haloY: haloY, work: work),
             kernels, injectedRect);
 
     /// <summary>
@@ -70,18 +71,17 @@ public static class PlanOps
     /// build its byte table, and the table is what the kernel applies. The probe is the operator itself, so the table
     /// cannot drift from the arithmetic it replaces — there is no second definition of the transform to keep in step.
     /// </summary>
-    private static ImageOp PointTable(string name, Func<PixelView, WorkingBuffer> op,
-        WorkingFormatMask formats = WorkingFormatMask.All, PixelSemantics? semantics = null) =>
-        ForceAdapterPoint
-            ? Point(name, op, formats, semantics)
-            : Create(name, OpCategory.Point, IdentityFootprint.Instance, WorkspaceModel.Of(PointTableScratch),
-                new KernelImplementations(
-                    PlanSteps.PointTable(
-                        new Lazy<byte[]>(() => BuildByteTable(op), LazyThreadSafetyMode.ExecutionAndPublication),
-                        op,
-                        TablePixelFloor),
-                    op),
-                formats, semantics: semantics);
+    private static ImageOp PointTable(string name,Func<PixelView,WorkingBuffer> op,
+        WorkingFormatMask formats=WorkingFormatMask.All,PixelSemantics? semantics=null)
+    {
+        if(ForceAdapterPoint) return Point(name,op,formats,semantics);
+        var table=new Lazy<byte[]>(()=>BuildByteTable(op),LazyThreadSafetyMode.ExecutionAndPublication);
+        var kernel=PlanSteps.PointTable(table,op,TablePixelFloor);
+        return Create(name,OpCategory.Point,IdentityFootprint.Instance,WorkspaceModel.Of(PointTableScratch),
+            new KernelImplementations(kernel,op,PlanSteps.PointTableInto(table,kernel),
+                prepare:format=>{if(format==WorkingFormat.Rgba8) _=table.Value;}, byteTable: table,
+                tablePreparationBytes: ByteTablePreparationBytes), formats, semantics: semantics);
+    }
 
     /// <summary>
     /// Pixels below which the table is not worth building. Measured at 27 us per table against a 4K step's 5 ms and a
@@ -90,6 +90,9 @@ public static class PlanOps
     /// reason - a table whose build costs more than the work it replaces is not an optimisation.
     /// </summary>
     private const long TablePixelFloor = 128 * 1024;
+
+    // One probe input, one probe output, a temporary byte LUT and the cached table.
+    private const long ByteTablePreparationBytes = 4L * 4 * 256;
 
     /// <summary>
     /// Routes table-backed point steps through the general adapter instead. A measurement switch with the same job as
@@ -168,7 +171,7 @@ public static class PlanOps
         // Large Rgba8 table-backed steps write directly into the executor destination. Other formats and
         // small images fall back to the ordinary operator, which materialises one band result.
         if (format == WorkingFormat.Rgba8 && (long)width * height >= TablePixelFloor)
-            return 4L * 4 * 256; // cached LUT, lazy table, probe input and probe output
+            return ByteTablePreparationBytes;
 
         var resultBytes = checked((long)width * rows * format.BytesPerPixel());
         var workerBytes = format == WorkingFormat.Rgba16 &&
@@ -201,7 +204,7 @@ public static class PlanOps
     private static ImageOp Neighborhood(string name, int halo, Func<PixelView, WorkingBuffer> op,
         Func<int, int, int, WorkingFormat, long>? scratch = null, IntoKernel? into = null,
         PassModel pass = PassModel.Single, PixelSemantics? semantics = null, bool scratchIncludesResult = false,
-        int minBandRows = 0)
+        int minBandRows = 0, Lazy<float[]>? separableKernel = null, OperatorWork? work = null)
     {
         var footprint = halo == 0
             ? (IInputFootprint)IdentityFootprint.Instance
@@ -215,16 +218,17 @@ public static class PlanOps
                 : checked(bytes + ((long)width * rows * format.BytesPerPixel()));
         });
         return Create(name, OpCategory.Neighborhood, footprint, workspace,
-            new KernelImplementations(PlanSteps.Neighborhood(op, halo, halo, into), op, into),
+            new KernelImplementations(PlanSteps.Neighborhood(op, halo, halo, into), op, into,
+                separableKernel: separableKernel),
             requirements: ExecutionRequirements.RowBands with { MinBandRows = minBandRows },
-            pass: pass, semantics: semantics);
+            pass: pass, semantics: semantics, work: work);
     }
 
     /// <summary>
     /// Whole-image steps run once on the calling thread. A step that has not declared its workspace is reported as
     /// undeclared rather than as zero — the budget refuses to pretend it can enforce a ceiling it cannot see.
     /// </summary>
-    private static ImageOp Global(string name, Func<PixelView, WorkingBuffer> op,
+    private static ImageOp Global(string name, Func<PixelView, IPixelPool?, WorkingBuffer> op,
         Func<int, int, int, WorkingFormat, long>? scratch = null, IInputFootprint? footprint = null,
         PassModel pass = PassModel.Single, StateScope state = StateScope.None,
         ExecutionOrder order = ExecutionOrder.Any, Determinism determinism = Determinism.CoordinateDeterministic,
@@ -240,6 +244,13 @@ public static class PlanOps
         };
 
         WorkspaceModel workspace;
+        if (scratchIncludesResult && scratch is not null)
+        {
+            var withResult = scratch;
+            scratch = (width, height, rows, format) => checked(withResult(width, height, rows, format)
+                - (long)width * height * format.BytesPerPixel());
+        }
+
         if (scratch is null && wholeImageScratch is null)
         {
             workspace = WorkspaceModel.Undeclared;
@@ -249,52 +260,38 @@ public static class PlanOps
             if (scratchScope != WorkspaceScope.PerWorker)
                 throw new ArgumentException("A mixed global workspace requires per-worker scratch.", nameof(scratchScope));
 
-            workspace = WorkspaceModel.OfMixed(scratch,
-                (width, height, rows, format) =>
-                {
-                    var bytes = wholeImageScratch(width, height, rows, format);
-                    return scratchIncludesResult
-                        ? bytes
-                        : checked(bytes + ((long)width * height * format.BytesPerPixel()));
-                });
+            workspace = WorkspaceModel.OfMixed(scratch, wholeImageScratch);
         }
         else if (scratch is not null && scratchScope == WorkspaceScope.WholeImage)
         {
-            var declared = scratch;
-            workspace = WorkspaceModel.Of((width, height, rows, format) =>
-            {
-                var bytes = declared(width, height, rows, format);
-                return scratchIncludesResult
-                    ? bytes
-                    : checked(bytes + ((long)width * height * format.BytesPerPixel()));
-            }, WorkspaceScope.WholeImage);
+            workspace = WorkspaceModel.Of(scratch, WorkspaceScope.WholeImage);
         }
         else if (scratchScope == WorkspaceScope.PerCall)
         {
-            // The algorithm's temporary state lives for one whole-image call, and the returned frame is also
-            // resident while the executor copies it into its destination.
-            workspace = WorkspaceModel.OfMixed(null,
-                scratchIncludesResult
-                    ? null
-                    : (width, height, _, format) =>
-                        (long)width * height * format.BytesPerPixel(),
-                scratch);
+            workspace = WorkspaceModel.Of(scratch!, WorkspaceScope.PerCall);
         }
         else
         {
-            // Whole-frame buffers exist once for the call, while the operator's declared scratch is private to
-            // every active worker. Keep those lifetimes separate instead of multiplying the result frame.
-            workspace = WorkspaceModel.OfMixed(scratch,
-                scratchIncludesResult
-                    ? null
-                    : (width, height, _, format) =>
-                        (long)width * height * format.BytesPerPixel());
+            workspace = WorkspaceModel.Of(scratch!);
         }
 
         return Create(name, OpCategory.Global, footprint ?? WholeSourceFootprint.Instance,
             workspace,
-            new KernelImplementations(PlanSteps.Global(op), op),
+            new KernelImplementations(PlanSteps.Global(v => op(v, null)), ownedResult: op),
             requirements: requirements, pass: pass, semantics: semantics, outputFormat: outputFormat);
+    }
+
+    /// <summary>Matrix point steps write the caller's destination instead of materialising a band result.</summary>
+    private static ImageOp MatrixPoint(string name, Func<PixelView, WorkingBuffer> owned, Func<float[]> matrix)
+    {
+        var coefficients = new Lazy<float[]>(matrix);
+        IntoKernel into = (source, destination, destinationY, rows, offset) =>
+            PointOps.ColorMatrixInto(source, coefficients.Value, destination, destinationY, rows, offset);
+        var workspace = WorkspaceModel.Of((width, _, _, format) => format == WorkingFormat.Rgba8
+            ? 3L * 256 * 4 * sizeof(float)
+            : (long)width * 4 * sizeof(float) + 12 * sizeof(float));
+        return Create(name, OpCategory.Point, IdentityFootprint.Instance, workspace,
+            new KernelImplementations(PlanSteps.Neighborhood(owned, 0, 0, into), owned, into));
     }
 
     /// <summary>Brightness by <paramref name="amount"/>.</summary>
@@ -310,14 +307,19 @@ public static class PlanOps
     public static ImageOp Invert() => PointTable(nameof(PointOps.Invert), v => PointOps.Invert(v));
 
     /// <summary>BT.601 luma, alpha untouched.</summary>
-    public static ImageOp Grayscale(bool bt709 = false) => Point(nameof(PointOps.Grayscale), v => PointOps.Grayscale(v, bt709));
+    public static ImageOp Grayscale(bool bt709 = false) =>
+        MatrixPoint(nameof(PointOps.Grayscale), v => PointOps.Grayscale(v, bt709),
+            () => PointOps.GrayscaleCoefficients(bt709));
 
     /// <summary>Blends towards a sepia tone; zero is identity.</summary>
-    public static ImageOp Sepia(float amount = 1f) => Point(nameof(PointOps.Sepia), v => PointOps.Sepia(v, amount));
+    public static ImageOp Sepia(float amount = 1f) =>
+        MatrixPoint(nameof(PointOps.Sepia), v => PointOps.Sepia(v, amount),
+            () => PointOps.SepiaCoefficients(amount));
 
     /// <summary>Scales saturation about luma.</summary>
     public static ImageOp Saturation(float amount, bool bt709 = false) =>
-        Point(nameof(PointOps.Saturation), v => PointOps.Saturation(v, amount, bt709));
+        MatrixPoint(nameof(PointOps.Saturation), v => PointOps.Saturation(v, amount, bt709),
+            () => PointOps.SaturationCoefficients(amount, bt709));
 
     /// <summary>Quantizes each channel to <paramref name="levels"/> steps.</summary>
     public static ImageOp Posterize(int levels) => PointTable(nameof(PointOps.Posterize), v => PointOps.Posterize(v, levels));
@@ -328,18 +330,29 @@ public static class PlanOps
         Point(nameof(PointOps.Levels), v => PointOps.Levels(v, inputBlack, inputWhite, gamma, outputBlack, outputWhite));
 
     /// <summary>Gaussian blur; support is <c>ceil(3σ)</c>, which is where the halo comes from.</summary>
-    public static ImageOp GaussianBlur(float sigma) =>
-        Neighborhood(nameof(FilterOps.GaussianBlur), Math.Max(1, (int)MathF.Ceiling(sigma * 3f)),
+    public static ImageOp GaussianBlur(float sigma)
+    {
+        var kernel = new Lazy<float[]>(() => FilterOps.GaussianKernel(sigma));
+        return Neighborhood(nameof(FilterOps.GaussianBlur), Math.Max(1, (int)MathF.Ceiling(sigma * 3f)),
             v => FilterOps.GaussianBlur(v, sigma),
-            (width, _, rows, format) => FilterOps.SeparablePlanWorkspaceBytes(width, rows,
+            (width, _, rows, format) => FilterOps.SeparablePlanWorkerScratchBytes(width, rows,
                 Math.Max(1, (int)MathF.Ceiling(sigma * 3f)), format),
-            pass: PassModel.SeparableRows, scratchIncludesResult: true);
+            into: (source, destination, destinationY, rows, offset) =>
+                FilterOps.SeparableInto(source, kernel.Value, destination, destinationY, rows, offset),
+            pass: PassModel.SeparableRows, semantics: PixelSemantics.EncodedPremultiplied, separableKernel: kernel);
+    }
 
     /// <summary>Box blur of the given radius; support is the radius.</summary>
-    public static ImageOp BoxBlur(int radius) =>
-        Neighborhood(nameof(FilterOps.BoxBlur), radius, v => FilterOps.BoxBlur(v, radius),
-            (width, _, rows, format) => FilterOps.SeparablePlanWorkspaceBytes(width, rows, radius, format),
-            pass: PassModel.SeparableRows, scratchIncludesResult: true);
+    public static ImageOp BoxBlur(int radius)
+    {
+        var kernel = new Lazy<float[]>(() => FilterOps.BoxKernel(radius));
+        return Neighborhood(nameof(FilterOps.BoxBlur), radius, v => FilterOps.BoxBlur(v, radius),
+            (width, _, rows, format) => FilterOps.SeparablePlanWorkerScratchBytes(width, rows, radius, format),
+            into: (source, destination, destinationY, rows, offset) =>
+                FilterOps.SeparableInto(source, kernel.Value, destination, destinationY, rows, offset),
+            pass: PassModel.SeparableRows, semantics: radius == 0 ? PixelSemantics.EncodedFloat
+                : PixelSemantics.EncodedPremultiplied, separableKernel: kernel);
+    }
 
     /// <summary>
     /// Unsharp mask. It blurs internally, so its support follows the Gaussian (<c>ceil(3σ)</c>), not the single
@@ -364,7 +377,8 @@ public static class PlanOps
             v => FilterOps.SharpenWithTable(v, amount, sigma, table, pool: null),
             (width, _, rows, format) => FilterOps.SeparablePlanWorkspaceBytes(width, rows,
                 Math.Max(1, (int)MathF.Ceiling(sigma * 3f)), format, sharpen: true),
-            pass: PassModel.SeparableRows, scratchIncludesResult: true, minBandRows: 64);
+            pass: PassModel.SeparableRows, scratchIncludesResult: true, minBandRows: 64,
+            work: new OperatorWork(WorkKind.Separable, 4.0 * Math.Max(1, (int)MathF.Ceiling(sigma * 3f)) + 3));
     }
 
     /// <summary>3x3 emboss; one row and one column.</summary>
@@ -423,6 +437,7 @@ public static class PlanOps
             throw new ArgumentException($"A {side}×{side} kernel needs {side * side} weights.", nameof(kernel));
 
         var weights = kernel.ToArray();
+        var active = weights.Count(static weight => weight != 0f);
         return Create("convolve", OpCategory.Neighborhood, WholeSourceFootprint.Instance,
             // One float RGBA copy of the window, which is a band plus the halo on both sides.
             WorkspaceModel.Of((width, _, rows, format) =>
@@ -438,7 +453,8 @@ public static class PlanOps
             requirements: ExecutionRequirements.RowBands,
             haloX: radius,
             haloY: radius,
-            semantics: PixelSemantics.EncodedFloat with { Border = border });
+            semantics: PixelSemantics.EncodedFloat with { Border = border },
+            work: new OperatorWork(active == weights.Length ? WorkKind.Dense : WorkKind.Sparse, active));
     }
 
     /// <summary>
@@ -534,7 +550,8 @@ public static class PlanOps
             RichardsonLucyOps.RequiredHalo(sigma, iterations),
             v => RichardsonLucyOps.RichardsonLucy(v, sigma, iterations),
             (width, _, rows, format) => RichardsonLucyOps.ScratchBytes(width, rows, format),
-            pass: PassModel.MultiPass);
+            pass: PassModel.MultiPass, work: OperatorWork.Deconvolution(iterations,
+                2.0 * (2.0 * RichardsonLucyOps.RadiusOf(sigma) + 1)));
 
     /// <summary>Richardson-Lucy for a motion trail; the halo follows the trail radius per iteration.</summary>
     public static ImageOp RichardsonLucyMotion(int length, float angleDegrees, int iterations = 10) =>
@@ -542,7 +559,7 @@ public static class PlanOps
             RichardsonLucyOps.RequiredHaloMotion(length, iterations),
             v => RichardsonLucyOps.RichardsonLucyMotion(v, length, angleDegrees, iterations),
             (width, _, rows, format) => RichardsonLucyOps.ScratchBytes(width, rows, format),
-            pass: PassModel.MultiPass);
+            pass: PassModel.MultiPass, work: OperatorWork.Deconvolution(iterations, length, upperBound: true));
 
     /// <summary>Draws an injected image at <paramref name="destination"/>; the overlay arrives through
     /// <see cref="ProcessingPlan.Add(ImageOp, PixelView)"/>.</summary>
@@ -584,9 +601,9 @@ public static class PlanOps
             injectedRect: view => new ImageRect(0, 0, view.Width, view.Height));
 
     /// <summary>Thresholded bloom. The highlights and blurred copy are full frames, so the step runs as a
-    /// whole-image operation; its returned output buffer is included by the Global workspace wrapper.</summary>
+    /// whole-image operation; its returned output buffer becomes the executor's destination.</summary>
     public static ImageOp Glow(float threshold = 0.7f, float sigma = 8f, float amount = 0.6f) =>
-        Global(nameof(FilterOps.Glow), v => FilterOps.Glow(v, threshold, sigma, amount),
+        Global(nameof(FilterOps.Glow), (v, pool) => FilterOps.Glow(v, threshold, sigma, amount, pool),
             (width, height, _, format) =>
                 FilterOps.GlowPlanWorkerScratchBytes(width, height, format, sigma),
             wholeImageScratch: (width, height, _, format) =>
@@ -725,7 +742,7 @@ public static class PlanOps
             throw new ArgumentException("A 3x3 kernel needs 9 weights.", nameof(kernel));
         var weights = kernel.ToArray();
         return Neighborhood(nameof(FilterOps.Convolve3x3), 1, v => FilterOps.Convolve3x3(v, weights, bias),
-            (width, _, _, _) => FilterOps.Convolve3x3PlanScratchBytes(width));
+            (width, _, _, _) => FilterOps.Convolve3x3PlanScratchBytes(width), work: new OperatorWork(WorkKind.Dense, 9));
     }
 
     /// <summary>
@@ -759,9 +776,9 @@ public static class PlanOps
     /// </summary>
     public static ImageOp IccTransform(ReadOnlySpan<byte> sourceProfile, ReadOnlySpan<byte> destinationProfile = default)
     {
-        var from = sourceProfile.ToArray();
-        var to = destinationProfile.ToArray();
-        return Global("icc-transform", v => IccTransformOps.Transform(v, from, to),
+        var from = sourceProfile.IsEmpty ? null : IccProfile.Parse(sourceProfile);
+        var to = destinationProfile.IsEmpty ? null : IccProfile.Parse(destinationProfile);
+        return Global("icc-transform", (v, pool) => IccTransformOps.TransformPrepared(v, from, to, pool),
             (width, _, _, _) => 16L * width,
             footprint: IdentityFootprint.Instance,
             wholeImageScratch: (_, _, _, _) => 8L << 20);
@@ -776,7 +793,7 @@ public static class PlanOps
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bandRows);
         return Global("chroma-resample",
-            v => ColorConversionOps.ChromaResample(v, mode, ycbcr, limitedRange, bandRows),
+            (v, pool) => ColorConversionOps.ChromaResample(v, mode, ycbcr, limitedRange, bandRows, pool),
             (width, _, _, _) =>
             {
                 var chromaWidth = (width + 1) / 2;
@@ -790,7 +807,7 @@ public static class PlanOps
     public static ImageOp ToneMap(ToneMapCurve curve = ToneMapCurve.Aces, float exposure = 0f,
         float whitePoint = 1f, bool autoExposure = false, float targetLuminance = 0.18f) =>
         Global(nameof(HdrOps.ToneMap),
-            v => HdrOps.ToneMap(v, curve, exposure, whitePoint, autoExposure, targetLuminance),
+            (v, pool) => HdrOps.ToneMap(v, curve, exposure, whitePoint, autoExposure, targetLuminance, pool),
             (width, _, _, _) => (long)width * 16,
             pass: autoExposure ? PassModel.GatherThenApply : PassModel.Single,
             state: autoExposure ? StateScope.PerImage : StateScope.None,
@@ -798,7 +815,7 @@ public static class PlanOps
 
     /// <summary>Error-diffusion or ordered dithering to <paramref name="bits"/> per channel; order matters.</summary>
     public static ImageOp Dither(int bits, DitherKernel kernel = DitherKernel.FloydSteinberg) =>
-        Global(nameof(DitherOps.Dither), v => DitherOps.Dither(v, bits, kernel),
+        Global(nameof(DitherOps.Dither), (v, pool) => DitherOps.Dither(v, bits, kernel, pool),
             (width, _, _, _) => 64L * width,
             state: StateScope.PerCall,
             order: ExecutionOrder.SourceOrder,
@@ -807,7 +824,7 @@ public static class PlanOps
     /// <summary>Builds a palette from the whole image and maps every pixel to it.</summary>
     public static ImageOp Quantize(int maxColors, Quantizer quantizer = Quantizer.MedianCut) =>
         Global("quantize",
-            v => PaletteQuantizer.Apply(v, PaletteQuantizer.BuildWith(v, maxColors, quantizer)),
+            (v, pool) => PaletteQuantizer.Apply(v, PaletteQuantizer.BuildWith(v, maxColors, quantizer), pool),
             (width, _, _, _) => (2L << 20) + (32L * width),
             pass: PassModel.GatherThenApply,
             state: StateScope.PerImage,
@@ -817,7 +834,7 @@ public static class PlanOps
     public static ImageOp ReduceColors(int maxColors, Quantizer quantizer = Quantizer.MedianCut,
         DitherKernel kernel = DitherKernel.FloydSteinberg, float maxError = 16f / 255f) =>
         Global("reduce-colors",
-            v => PaletteQuantizer.Dither(v, PaletteQuantizer.BuildWith(v, maxColors, quantizer), kernel, maxError),
+            (v, pool) => PaletteQuantizer.Dither(v, PaletteQuantizer.BuildWith(v, maxColors, quantizer), kernel, maxError, pool),
             (width, _, _, _) => (2L << 20) + (80L * width),
             pass: PassModel.GatherThenApply,
             state: StateScope.PerImage,
@@ -828,7 +845,7 @@ public static class PlanOps
         DitherKernel kernel = DitherKernel.FloydSteinberg, float maxError = 16f / 255f)
     {
         ArgumentNullException.ThrowIfNull(palette);
-        return Global("dither-to-palette", v => PaletteQuantizer.Dither(v, palette, kernel, maxError),
+        return Global("dither-to-palette", (v, pool) => PaletteQuantizer.Dither(v, palette, kernel, maxError, pool),
             (width, _, _, _) => 32768L + (64L * width),
             state: StateScope.PerCall,
             order: ExecutionOrder.SourceOrder,
@@ -843,7 +860,7 @@ public static class PlanOps
     /// <param name="kind">Uniform or Gaussian.</param>
     /// <param name="seed">Sequence seed; the same seed always yields the same image.</param>
     public static ImageOp Noise(float amount = 0.05f, NoiseKind kind = NoiseKind.Gaussian, uint seed = 1) =>
-        Global("noise", v => NoiseOps.Noise(v, amount, kind, seed), (_, _, _, _) => 0L,
+        Global("noise", (v, pool) => NoiseOps.Noise(v, amount, kind, seed, pool), (_, _, _, _) => 0L,
             footprint: IdentityFootprint.Instance,
             state: StateScope.PerCall,
             order: ExecutionOrder.SourceOrder,
@@ -900,7 +917,8 @@ public static class PlanOps
     public static ImageOp MotionBlur(int length, float angleDegrees = 0f) =>
         Neighborhood(nameof(FilterOps.MotionBlur), Math.Max(1, (length + 1) / 2),
             v => FilterOps.MotionBlur(v, length, angleDegrees),
-            (width, _, _, _) => FilterOps.AverageOffsetsPlanScratchBytes(width, length / 2, length));
+            (width, _, _, _) => FilterOps.AverageOffsetsPlanScratchBytes(width, length / 2, length),
+            work: new OperatorWork(WorkKind.Sparse, Math.Max(1, length)));
 
     /// <summary>Disc-shaped bokeh; its offsets stay inside the radius.</summary>
     public static ImageOp BokehBlur(int radius)
@@ -983,13 +1001,13 @@ public static class PlanOps
     /// whole picture is the only correct context. It costs one intermediate image, like calling it directly.
     /// </summary>
     public static ImageOp Vignette(float radius = 0.75f, float strength = 1f) =>
-        Global(nameof(FilterOps.Vignette), v => FilterOps.Vignette(v, radius, strength), (_, _, _, _) => 0L,
+        Global(nameof(FilterOps.Vignette), (v, pool) => FilterOps.Vignette(v, radius, strength, pool), (_, _, _, _) => 0L,
             footprint: IdentityFootprint.Instance);
 
     /// <summary>CLAHE: it builds per-tile histograms, so it reads the whole picture.</summary>
     public static ImageOp Clahe(int tilesX = 8, int tilesY = 8, float clipLimit = 3f) =>
         // One int histogram per tile per channel, plus the destination row.
-        Global(nameof(ClaheOps.Clahe), v => ClaheOps.Clahe(v, tilesX, tilesY, clipLimit),
+        Global(nameof(ClaheOps.Clahe), (v, pool) => ClaheOps.Clahe(v, tilesX, tilesY, clipLimit, pool),
             (width, _, _, _) => 16L * width,
             pass: PassModel.GatherThenApply, state: StateScope.PerImage,
             wholeImageScratch: (_, _, _, _) =>
@@ -999,7 +1017,7 @@ public static class PlanOps
     public static ImageOp LocalLaplacian(int levels = 5, int samples = 32, float alpha = 0.25f, float beta = 1f,
         float sigmaR = 0.15f) =>
         Global(nameof(LocalLaplacianOps.LocalLaplacian),
-            v => LocalLaplacianOps.LocalLaplacian(v, levels, samples, alpha, beta, sigmaR),
+            (v, pool) => LocalLaplacianOps.LocalLaplacian(v, levels, samples, alpha, beta, sigmaR, pool),
             (width, height, _, format) =>
                 LocalLaplacianOps.ScratchBytes(width, height, format, levels, samples),
             pass: PassModel.GatherThenApply, state: StateScope.PerImage, scratchIncludesResult: true,
@@ -1007,7 +1025,7 @@ public static class PlanOps
 
     /// <summary>Per-channel histogram stretch; whole-image statistics.</summary>
     public static ImageOp Normalize() =>
-        Global(nameof(PointOps.Normalize), v => PointOps.Normalize(v),
+        Global(nameof(PointOps.Normalize), (v, pool) => PointOps.Normalize(v, pool),
             (width, _, _, _) => (long)width * 16,
             pass: PassModel.GatherThenApply, state: StateScope.PerImage,
             wholeImageScratch: (width, _, _, _) => (16L * width) + (6L * sizeof(float)));
@@ -1015,7 +1033,7 @@ public static class PlanOps
     /// <summary>Adaptive threshold: a local mean, but its window is wider than any band worth carrying.</summary>
     public static ImageOp AdaptiveThreshold(int radius = 8, float offset = 0.05f) =>
         // A (2r+1)-row float window of the full width, plus the working row.
-        Global(nameof(ThresholdOps.AdaptiveThreshold), v => ThresholdOps.AdaptiveThreshold(v, radius, offset),
+        Global(nameof(ThresholdOps.AdaptiveThreshold), (v, pool) => ThresholdOps.AdaptiveThreshold(v, radius, offset, pool),
             (width, _, _, _) =>
                 ((long)((radius * 2) + 1) * width * sizeof(float))
                 + (52L * width) + (2L * sizeof(double)),
@@ -1029,13 +1047,13 @@ public static class PlanOps
     public static ImageOp Pixelate(int blockSize) =>
         // Writes blocks straight into the destination; no plane of its own. The footprint is the block grid,
         // not a constant halo: the radius a band needs depends on where the band starts.
-        Global(nameof(FilterOps.Pixelate), v => FilterOps.Pixelate(v, blockSize), (_, _, _, _) => 0L,
+        Global(nameof(FilterOps.Pixelate), (v, pool) => FilterOps.Pixelate(v, blockSize, pool), (_, _, _, _) => 0L,
             footprint: new BlockAlignedFootprint(blockSize),
             semantics: PixelSemantics.EncodedFloatAlphaComputed);
 
     /// <summary>Dehaze: the dark channel and the atmospheric light both need the whole picture.</summary>
     public static ImageOp Dehaze(int patchRadius = 7, float omega = 0.95f, float tMin = 0.1f, int refineRadius = 20) =>
-        Global(nameof(DehazeOps.Dehaze), v => DehazeOps.Dehaze(v, patchRadius, omega, tMin, refineRadius),
+        Global(nameof(DehazeOps.Dehaze), (v, pool) => DehazeOps.Dehaze(v, patchRadius, omega, tMin, refineRadius, pool),
             // Counted from DehazeOps' rentals, not from the algorithm's description: dark + transmission, then —
             // when the transmission is refined — the luma guide, the guided filter's six planes and the box
             // mean's temporary, all alive at once. Ten planes, not three: the earlier declaration charged the
@@ -1044,8 +1062,8 @@ public static class PlanOps
             {
                 var planes = refineRadius > 0 ? 10 : 2;
                 var ringRows = Math.Min(rows, (2 * patchRadius) + 1);
-                // Dehaze returns its own full-size WorkingBuffer; PlanSteps.Global copies that into the
-                // executor's destination, so this frame is additional operator workspace.
+                // The helper's complete footprint includes its returned frame; Global subtracts that output
+                // once, because the executor adopts it rather than allocating a second destination.
                 return (planes * (long)width * rows * sizeof(float))
                     + ((long)ringRows * width * sizeof(float))
                     + ((long)width * sizeof(float))
@@ -1057,7 +1075,7 @@ public static class PlanOps
 
     /// <summary>Histogram equalisation needs the whole image to build its transfer curve.</summary>
     public static ImageOp Equalize() =>
-        Global(nameof(HistogramOps.Equalize), v => HistogramOps.Equalize(v),
+        Global(nameof(HistogramOps.Equalize), (v, pool) => HistogramOps.Equalize(v, pool),
             // The Rgba8 histogram pass allocates one 3×256 int histogram per worker. The merged histograms,
             // three LUTs and BuildLut CDF are shared; non-Rgba8 uses one serial float row while gathering.
             (width, _, _, format) => format == WorkingFormat.Rgba8 ? 3L * 256 * sizeof(int) : 0L,

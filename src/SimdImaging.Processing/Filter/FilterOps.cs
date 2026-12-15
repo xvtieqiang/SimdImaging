@@ -21,31 +21,11 @@ public static class FilterOps
     /// comparison harness to attribute cost; changing it must never change the output bytes.</summary>
     internal static int BandRowsOverride;
 
-    /// <summary>Output rows per vertical tile: one read of a tap row feeds this many accumulators.</summary>
-    private const int VerticalTileRows = 4;
+    /// <summary>Output columns sharing one horizontal row ring. The input strip includes both halos.</summary>
+    private const int SeparableColumnPixels = 512;
 
-    /// <summary>Floats per column strip in the vertical pass.</summary>
-    private const int VerticalBlockFloats = 128;
-
-    /// <summary>
-    /// 4×4 lane transpose: four pixels of RGBA become four channels of four pixels. Built from the SSE
-    /// unpck/mov pairs rather than a two-source shuffle (this runtime's <c>Vector128.Shuffle</c> has no
-    /// cross-vector overload). A matrix transpose is its own inverse, so the same call turns four channel
-    /// vectors back into four pixels. shufps carries the second halving: 0x44 selects lanes 0,1 of each
-    /// operand, 0xEE selects lanes 2,3.
-    /// </summary>
-    private static (Vector128<float> A, Vector128<float> B, Vector128<float> C, Vector128<float> D) Transpose4x4(
-        Vector128<float> p0, Vector128<float> p1, Vector128<float> p2, Vector128<float> p3)
-    {
-        var low0 = Sse.UnpackLow(p0, p1);       // r0 r1 g0 g1
-        var high0 = Sse.UnpackHigh(p0, p1);     // b0 b1 a0 a1
-        var low1 = Sse.UnpackLow(p2, p3);       // r2 r3 g2 g3
-        var high1 = Sse.UnpackHigh(p2, p3);     // b2 b3 a2 a3
-
-        // shufps with 0x44 takes lanes 0,1 of each operand; 0xEE takes lanes 2,3.
-        return (Sse.Shuffle(low0, low1, 0x44), Sse.Shuffle(low0, low1, 0xEE),
-            Sse.Shuffle(high0, high1, 0x44), Sse.Shuffle(high0, high1, 0xEE));
-    }
+    private static int SeparableStripWidth(int width, int radius) =>
+        (int)Math.Min(width, (long)SeparableColumnPixels + 2L * radius);
 
     /// <summary>A box blur of the given radius; the kernel is <c>1/(2r+1)</c> over 2r+1 taps.</summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="radius"/> is negative.</exception>
@@ -55,9 +35,15 @@ public static class FilterOps
         if (radius == 0)
             return Geometry.Transforms.Copy(source, pool);
 
-        var kernel = new float[radius * 2 + 1];
+        return Separable(source, BoxKernel(radius), pool);
+    }
+
+    internal static float[] BoxKernel(int radius)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(radius);
+        var kernel = new float[checked(radius * 2 + 1)];
         Array.Fill(kernel, 1f / kernel.Length);
-        return Separable(source, kernel, pool);
+        return kernel;
     }
 
     /// <summary>
@@ -65,7 +51,10 @@ public static class FilterOps
     /// approximation this is the real kernel at any sigma.
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="sigma"/> is not finite and positive.</exception>
-    public static WorkingBuffer GaussianBlur(PixelView source, float sigma, IPixelPool? pool = null)
+    public static WorkingBuffer GaussianBlur(PixelView source, float sigma, IPixelPool? pool = null) =>
+        Separable(source, GaussianKernel(sigma), pool);
+
+    internal static float[] GaussianKernel(float sigma)
     {
         if (!(sigma > 0f) || float.IsInfinity(sigma))
             throw new ArgumentOutOfRangeException(nameof(sigma), sigma, "Sigma must be finite and greater than 0.");
@@ -83,36 +72,24 @@ public static class FilterOps
         for (var i = 0; i < kernel.Length; i++)
             kernel[i] /= sum;
 
-        return Separable(source, kernel, pool);
+        return kernel;
     }
 
-    /// <summary>Scratch a band may hold per worker: one band of float planes.</summary>
+    /// <summary>Work budget used to choose the scheduling band height.</summary>
     /// <remarks>
-    /// Sixteen mebibytes, not eight: the budget used to assume four float planes while the band actually keeps
-    /// eight, so the real ceiling was twice what the constant said. Written as the number of planes times the
-    /// budget it was tuned against, so the band height it produces does not move.
+    /// Keep the measured band policy when removing the planar round trip. Live scratch is a row ring and
+    /// fixed row buffers, accounted by SeparablePlanWorkerScratchBytes; it does not grow with band height.
     /// </remarks>
-    private const int ScratchBudgetBytes = 16 * 1024 * 1024;
+    private const int BandWorkBudgetBytes = 16 * 1024 * 1024;
+    private const int BandWorkBytesPerPixel = 8 * sizeof(float);
+
+    private static int MaxBandRowsForWork(int width) =>
+        Math.Max(32, BandWorkBudgetBytes / Math.Max(1, width * BandWorkBytesPerPixel));
 
     /// <summary>
-    /// Bytes of scratch a band costs per pixel of width. Four de-interleaved inputs plus four convolved outputs —
-    /// eight float planes, not the four this used to assume, which let a band take twice the budget.
-    /// </summary>
-    private const int ScratchBytesPerPixel = 8 * sizeof(float);
-
-    /// <summary>
-    /// Band height whose per-worker scratch fits <see cref="ScratchBudgetBytes"/> — sixteen bytes per pixel of the
-    /// band (four float planes). The row ceiling used to be a flat 128, which is fine at 4K (128 rows = 7.9 MiB)
-    /// and four times too big at 8K, where it measured 339.2 MiB peak against a 316.4 target. At 64 rows 8K peaks
-    /// at 273.9 MiB and costs 2.1% more time (365.5 against 357.9 ms). Widths at or below 4K still clamp to 128.
-    /// </summary>
-    private static int MaxBandRowsForScratch(int width) =>
-        Math.Max(32, ScratchBudgetBytes / Math.Max(1, width * ScratchBytesPerPixel));
-
-    /// <summary>
-    /// Active per-call workspace for the plan adapter: the temporary output frame plus the separable worker's
+    /// Active per-worker workspace for the plan adapter: the separable worker's
     /// FloatScratch arrays, stack tiles and kernel. The generic rows×width estimate is insufficient for tiny
-    /// windows because the fixed planar/vertical buffers do not shrink with the window height.
+    /// windows because the fixed row/vertical buffers do not shrink with the window height.
     /// </summary>
     internal static long SeparablePlanWorkerScratchBytes(int width, int rows, int radius,
         WorkingFormat format, bool sharpen = false)
@@ -123,16 +100,8 @@ public static class FilterOps
         if (radius == 0)
             return 0;
 
-        var taps = checked(2 * radius + 1);
-        var ringRows = Math.Min(rows, checked(2 * radius + VerticalTileRows));
-        var floatCount = checked((long)width * 8
-            + (long)ringRows * width * 4
-            + (long)width * 4
-            + (long)width * 4 * VerticalTileRows);
-        var stackBytes = checked((long)VerticalTileRows * taps * sizeof(int)
-            + (long)VerticalTileRows * VerticalBlockFloats * sizeof(float));
-        var kernelBytes = (long)taps * sizeof(float);
-        var total = checked(floatCount * sizeof(float) + stackBytes + kernelBytes);
+        var stripWidth = SeparableStripWidth(width, radius);
+        var total = checked(SeparableRingBytes(Math.Min(SeparableColumnPixels, width), rows, radius) + SeparableTemporaryBytes(stripWidth, radius));
 
         if (sharpen)
         {
@@ -144,6 +113,24 @@ public static class FilterOps
 
         return total;
     }
+
+    private static int RingHeight(int height, int radius) => Math.Min(height, checked(2 * radius + 1));
+
+    // Vertical taps visit the same column in every row. Skew strides near a multiple of 2 KiB
+    // by one cache line so those loads do not compete for the same few cache sets. Keep the
+    // function monotone so the widest owner is also a safe bound for clipped strips and tiles.
+    private static int RingStride(int width)
+    {
+        var pixels = width >= 128 ? Math.Max(width, (width & ~127) + 4) : width;
+        return checked(pixels * 4);
+    }
+
+    internal static long SeparableRingBytes(int width, int height, int radius) =>
+        checked((long)RingStride(width) * sizeof(float) * RingHeight(height, radius));
+
+    // The unpacked input row is dead by the time the vertical pass writes its output.
+    internal static long SeparableTemporaryBytes(int width, int radius) =>
+        checked((long)width * 4 * sizeof(float) + (2L * radius + 1) * (sizeof(float) + sizeof(int)));
 
     internal static long SeparablePlanWorkspaceBytes(int width, int rows, int radius, WorkingFormat format,
         bool sharpen = false) =>
@@ -177,18 +164,54 @@ public static class FilterOps
             + GlowPlanWorkerScratchBytes(width, height, format, sigma));
 
     /// <summary>
-    /// Runs a separable kernel as a horizontal pass followed by a vertical one. Work is done in row bands: a
-    /// band keeps only <c>bandRows + 2·radius</c> horizontally filtered rows, so 4K needs about 9 MB of scratch
-    /// instead of a full float plane (162 MB at σ 3). The recomputed rows are the band's context, and the
-    /// vertical pass reads a row only after clamping it against the image — so the output is identical to the
-    /// whole-image pass, edge replication included.
+    /// A worker advances a tap-sized ring over its contiguous rows, one column strip at a time.
+    /// Only the owner's outer boundary needs vertical overlap. Horizontal support is read but never emitted.
     /// </summary>
     private static WorkingBuffer Separable(PixelView source, float[] kernel, IPixelPool? pool)
     {
+        var destination = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
+        try
+        {
+            SeparableInto(source, kernel, destination.View, 0, source.Height, 0);
+            return destination;
+        }
+        catch
+        {
+            destination.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>One stage's horizontally filtered rows, owned by its execution lease.</summary>
+    internal sealed class SeparableRowState : IDisposable
+    {
+        internal readonly int RingRows;
+        internal readonly float[] Ring;
+        internal int FilledThrough = -1;
+        internal SeparableRowState(int width, int height, int radius)
+        {
+            RingRows = RingHeight(height, radius);
+            Ring = FloatScratch.Rent(checked(RingStride(width) * RingRows));
+        }
+        public void Dispose() => FloatScratch.Return(Ring);
+    }
+
+    /// <summary>The same row ring for owned results and plan windows; no temporary pixel result is rented.</summary>
+    internal static void SeparableInto(PixelView source, float[] kernel, PixelView destination,
+        int destinationY, int rows, int sourceRowOffset, SeparableRowState? state = null, int sourceTop = 0, int retainedRows = 0,
+        int sourceX = 0, int sourceY = 0, int sourceWidth = 0, int sourceHeight = 0,
+        int firstOutput = 0, int outputColumns = 0, int destinationX = 0)
+    {
+        if (rows == 0) return;
+        if (kernel.Length == 1)
+        {
+            for (var y = 0; y < rows; y++)
+                source.Row(sourceRowOffset + y).CopyTo(destination.Row(destinationY + y));
+            return;
+        }
         var radius = kernel.Length / 2;
-        var width = source.Width;
-        var height = source.Height;
-        var stride = width * 4;
+        var width = sourceWidth == 0 ? source.Width : sourceWidth;
+        var height = sourceHeight == 0 ? source.Height : sourceHeight;
 
         // Band height decides the worker count: 128 rows gave only 4 bands on a 480-row image, so a 16-core
         // machine ran box-blur on 3.8 cores while the oracle used 8.9 (cores 640x480). Scale the band with the
@@ -204,267 +227,139 @@ public static class FilterOps
             ? BandRowsOverride
             : RowParallel.IsNested
                 ? height
-                : Math.Clamp(height / Math.Max(1, RowParallel.Degree * 2), 32,
-                    Math.Min(Math.Max(128, radius * 8), MaxBandRowsForScratch(width)));
-        var destination = WorkingBuffer.Rent(width, height, source.Format, pool);
-        var view = destination.View;
-        var bandCount = (height + bandRows - 1) / bandRows;
+                : Math.Clamp(rows / Math.Max(1, RowParallel.Degree * 2), 32,
+                    Math.Min(Math.Max(128, radius * 8), MaxBandRowsForWork(width)));
+        var bandCount = (rows + bandRows - 1) / bandRows;
 
-        void RunBand(int bandTop, int bandBottom, int ringRows, float[] scratch, float[] row, float[] outputRows)
+        void RunBand(int inputX, int inputWidth, int outputX, int outputWidth,
+            int bandTop, int bandBottom, int ringRows, float[] scratch, float[] row)
         {
+            var width = inputWidth;
+            var stride = RingStride(outputWidth);
+            var samples = outputWidth * 4;
+            var pixelBytes = source.Format.BytesPerPixel();
+            var inputByteOffset = (sourceX + inputX) * pixelBytes;
+            var outputByteOffset = (state is null ? outputX : destinationX) * pixelBytes;
             var top = Math.Max(0, bandTop - radius);
 
-            // Eight planes: four de-interleaved inputs, four convolved outputs. Per worker, because bands run
-            // concurrently and a shared plane is a data race.
-            var planes = FloatScratch.Rent(width * 8);
-            try
-            {
-            var filledThrough = top - 1;
+            var coordinateOffset = state is null ? 0 : sourceTop;
+            var filledThrough = Math.Max(top + coordinateOffset - 1, state?.FilledThrough ?? -1);
 
             void EnsureRow(int absoluteRow)
             {
-                for (var current = filledThrough + 1; current <= absoluteRow; current++)
-                    FillRow(Math.Clamp(current, 0, height - 1), scratch.AsSpan(current % ringRows * stride, stride));
-                filledThrough = Math.Max(filledThrough, absoluteRow);
+                var through = absoluteRow + coordinateOffset;
+                for (var current = filledThrough + 1; current <= through; current++)
+                    FillRow(Math.Clamp(current - coordinateOffset, 0, height - 1));
+                filledThrough = Math.Max(filledThrough, through);
             }
 
-            void FillRow(int absoluteRow, Span<float> target)
+            void FillRow(int absoluteRow)
             {
-                Pixels.ReadRowPremultiplied(source.Row(absoluteRow), width, source.Format, row);
-                var output = target;
-
-                if (Vector256.IsHardwareAccelerated)
-                {
-                    // Planar: the vector axis is pixels, not channels, so one 256-bit op covers 8 pixels of a
-                    // single channel instead of 1 pixel of all four. Measured 1.32x over the interleaved shape
-                    // with bit-identical output (BlurProfile section 2). The de-interleave and re-interleave
-                    // are counted in that number, not hidden behind it.
-                    // The de-interleave and re-interleave are half the cost of this pass (BlurProfile section 2:
-                    // 1.015 ms of 2.003 ms), so they go through a 4×4 lane transpose instead of four scalar
-                    // moves per pixel. A transpose is a pure permutation, so the bytes cannot change.
-                    var x4 = 0;
-                    if (Sse.IsSupported)
-                    {
-                        for (; x4 + 4 <= width; x4 += 4)
-                        {
-                            var (r, g, b, a) = Transpose4x4(
-                                Vector128.LoadUnsafe(ref row[x4 * 4]),
-                                Vector128.LoadUnsafe(ref row[x4 * 4 + 4]),
-                                Vector128.LoadUnsafe(ref row[x4 * 4 + 8]),
-                                Vector128.LoadUnsafe(ref row[x4 * 4 + 12]));
-                            r.StoreUnsafe(ref planes[x4]);
-                            g.StoreUnsafe(ref planes[width + x4]);
-                            b.StoreUnsafe(ref planes[2 * width + x4]);
-                            a.StoreUnsafe(ref planes[3 * width + x4]);
-                        }
-                    }
-
-                    for (var x = x4; x < width; x++)
-                    for (var c = 0; c < 4; c++)
-                        planes[c * width + x] = row[x * 4 + c];
-
-                    for (var c = 0; c < 4; c++)
-                    {
-                        // The stencil itself lives in RowConvolve: gaussian, box, Richardson–Lucy and seam
-                        // carving all run the same four-accumulator row pass, so the shape cannot drift
-                        // between them. See that type for why one accumulator is the defect.
-                        RowConvolve.Horizontal(planes, c * width, width, planes, (4 + c) * width, kernel, radius);
-                    }
-
-                    x4 = 0;
-                    if (Sse.IsSupported)
-                    {
-                        for (; x4 + 4 <= width; x4 += 4)
-                        {
-                            var (p0, p1, p2, p3) = Transpose4x4(
-                                Vector128.LoadUnsafe(ref planes[4 * width + x4]),
-                                Vector128.LoadUnsafe(ref planes[5 * width + x4]),
-                                Vector128.LoadUnsafe(ref planes[6 * width + x4]),
-                                Vector128.LoadUnsafe(ref planes[7 * width + x4]));
-                            p0.StoreUnsafe(ref output[x4 * 4]);
-                            p1.StoreUnsafe(ref output[x4 * 4 + 4]);
-                            p2.StoreUnsafe(ref output[x4 * 4 + 8]);
-                            p3.StoreUnsafe(ref output[x4 * 4 + 12]);
-                        }
-                    }
-
-                    for (var x = x4; x < width; x++)
-                    for (var c = 0; c < 4; c++)
-                        output[x * 4 + c] = planes[(4 + c) * width + x];
-                }
-                else
-                {
-                    for (var x = 0; x < width; x++)
-                    {
-                        var accumulator = Vector128<float>.Zero;
-                        for (var k = -radius; k <= radius; k++)
-                        {
-                            var sx = Math.Clamp(x + k, 0, width - 1);
-                            accumulator += Vector128.LoadUnsafe(ref row[sx * 4]) * Vector128.Create(kernel[k + radius]);
-                        }
-
-                        accumulator.StoreUnsafe(ref output[x * 4]);
-                    }
-                }
+                Pixels.ReadRowPremultiplied(source.Row(sourceY + absoluteRow - retainedRows).Slice(inputByteOffset, width * pixelBytes),
+                    width, source.Format, row);
+                // The row stencil accepts the packed channel stride directly. This removes the
+                // planar round trip and its eight width-sized scratch planes.
+                RowConvolve.Horizontal(row, 0, width, scratch, (absoluteRow + coordinateOffset) % ringRows * stride,
+                    kernel, radius, channels: 4, firstPixel: outputX - inputX, pixelCount: outputWidth);
             }
 
-            // Vertical pass, two-dimensional tile. `VerticalTileRows` output rows share one read of every tap
-            // row, and the accumulation for each row lives in a `VerticalBlockFloats`-wide strip instead of
-            // being written and re-read once per tap. Each output sample still sums its taps in ascending k
-            // order, so the output is bit-identical (BlurProfile section 1 measured the family; the 4x128
-            // point beat the 1x64 point by 15% in an interleaved final).
-            Span<int> tileOffsets = stackalloc int[VerticalTileRows * kernel.Length];
-            Span<float> strip = stackalloc float[VerticalTileRows * VerticalBlockFloats];
-
-            for (var y0 = bandTop; y0 < bandBottom; y0 += VerticalTileRows)
+            // Once the last new horizontal row has been consumed the same scratch row
+            // can hold the vertical result. Only the current tap rows survive a block boundary.
+            Span<int> offsets = stackalloc int[kernel.Length];
+            for (var y = bandTop; y < bandBottom; y++)
             {
-                var rowCount = Math.Min(VerticalTileRows, bandBottom - y0);
-                // The ring keeps the rows this tile reads live: 2·radius + tileRows of them, not the whole band.
-                EnsureRow(Math.Min(y0 + rowCount - 1 + radius, height - 1));
-
-                for (var t = 0; t < rowCount; t++)
+                EnsureRow(Math.Min(y + radius, height - 1));
                 for (var k = 0; k < kernel.Length; k++)
-                    tileOffsets[t * kernel.Length + k] =
-                        Math.Clamp(y0 + t + k - radius, 0, height - 1) % ringRows * stride;
-
-                if (Vector256.IsHardwareAccelerated)
-                {
-                    for (var block = 0; block < stride; block += VerticalBlockFloats)
-                    {
-                        var length = Math.Min(VerticalBlockFloats, stride - block);
-                        var vectorLength = length - length % 8;
-
-                        // Four accumulators live in registers, not in the strip. The strip version stored each
-                        // partial sum to the stack and reloaded it for the next tap, so every tap cost a
-                        // load-modify-store on memory: measured across four widths, holding them in locals is
-                        // 3.0-4.8x faster (w=4000 36.2->8.3 us, w=1600 14.6->3.4, w=200 1.9->0.4). The tile rows
-                        // existed to share one read of a tap row across them; that only pays if the accumulators
-                        // stay out of memory. AVX2 has sixteen YMM registers, so four accumulators and the weight
-                        // all fit.
-                        //
-                        // Taps still accumulate in ascending k order, so the result is bit-identical to the strip
-                        // version and to the scalar twin below -- the change is where the sum lives, not how it
-                        // is ordered. `rowCount` is short only on the band's last tile, which stays on the strip
-                        // path rather than forcing a four-way specialisation.
-                        if (rowCount == VerticalTileRows)
-                        {
-                            ref var baseRef = ref scratch[0];
-                            for (var j = 0; j < vectorLength; j += 8)
-                            {
-                                var a0 = Vector256<float>.Zero;
-                                var a1 = Vector256<float>.Zero;
-                                var a2 = Vector256<float>.Zero;
-                                var a3 = Vector256<float>.Zero;
-                                for (var k = 0; k < kernel.Length; k++)
-                                {
-                                    var weight = Vector256.Create(kernel[k]);
-                                    var s0 = tileOffsets[k] + block + j;
-                                    var s1 = tileOffsets[kernel.Length + k] + block + j;
-                                    var s2 = tileOffsets[2 * kernel.Length + k] + block + j;
-                                    var s3 = tileOffsets[3 * kernel.Length + k] + block + j;
-                                    a0 += Vector256.LoadUnsafe(ref Unsafe.Add(ref baseRef, s0)) * weight;
-                                    a1 += Vector256.LoadUnsafe(ref Unsafe.Add(ref baseRef, s1)) * weight;
-                                    a2 += Vector256.LoadUnsafe(ref Unsafe.Add(ref baseRef, s2)) * weight;
-                                    a3 += Vector256.LoadUnsafe(ref Unsafe.Add(ref baseRef, s3)) * weight;
-                                }
-
-                                a0.StoreUnsafe(ref outputRows[block + j]);
-                                a1.StoreUnsafe(ref outputRows[stride + block + j]);
-                                a2.StoreUnsafe(ref outputRows[2 * stride + block + j]);
-                                a3.StoreUnsafe(ref outputRows[3 * stride + block + j]);
-                            }
-                        }
-                        else
-                        {
-                            for (var t = 0; t < rowCount; t++)
-                            for (var j = 0; j < vectorLength; j += 8)
-                                Vector256<float>.Zero.StoreUnsafe(ref strip[t * VerticalBlockFloats + j]);
-
-                            for (var k = 0; k < kernel.Length; k++)
-                            {
-                                var weight = Vector256.Create(kernel[k]);
-                                for (var t = 0; t < rowCount; t++)
-                                {
-                                    var sourceBase = tileOffsets[t * kernel.Length + k] + block;
-                                    for (var j = 0; j < vectorLength; j += 8)
-                                    {
-                                        var partial = Vector256.LoadUnsafe(ref strip[t * VerticalBlockFloats + j]);
-                                        var sample = Vector256.LoadUnsafe(ref scratch[sourceBase + j]);
-                                        (partial + sample * weight).StoreUnsafe(ref strip[t * VerticalBlockFloats + j]);
-                                    }
-                                }
-                            }
-
-                            for (var t = 0; t < rowCount; t++)
-                            for (var j = 0; j < vectorLength; j += 8)
-                                Vector256.LoadUnsafe(ref strip[t * VerticalBlockFloats + j])
-                                    .StoreUnsafe(ref outputRows[t * stride + block + j]);
-                        }
-
-                        // Scalar twin for the tail of the last strip; same ascending-k order.
-                        for (var j = vectorLength; j < length; j++)
-                        for (var t = 0; t < rowCount; t++)
-                        {
-                            var sum = 0f;
-                            for (var k = 0; k < kernel.Length; k++)
-                                sum += scratch[tileOffsets[t * kernel.Length + k] + block + j] * kernel[k];
-                            outputRows[t * stride + block + j] = sum;
-                        }
-                    }
-                }
-                else
-                {
-                    for (var t = 0; t < rowCount; t++)
-                    {
-                        var target = outputRows.AsSpan(t * stride, stride);
-                        for (var i = 0; i < stride; i++)
-                        {
-                            var sum = 0f;
-                            for (var k = 0; k < kernel.Length; k++)
-                                sum += scratch[tileOffsets[t * kernel.Length + k] + i] * kernel[k];
-                            target[i] = sum;
-                        }
-                    }
-                }
-
-                for (var t = 0; t < rowCount; t++)
-                    Pixels.WriteRowUnpremultiplied(outputRows.AsSpan(t * stride, stride), width,
-                        source.Format, view.Row(y0 + t));
+                    offsets[k] = (Math.Clamp(y + k - radius, 0, height - 1) + coordinateOffset) % ringRows * stride;
+                VerticalRing(scratch, offsets, kernel, row.AsSpan(0, samples));
+                Pixels.WriteRowUnpremultiplied(row.AsSpan(0, samples),
+                    outputWidth, source.Format, destination.Row(destinationY + y - sourceRowOffset)
+                        .Slice(outputByteOffset, outputWidth * pixelBytes));
             }
-            }
-            finally
-            {
-                FloatScratch.Return(planes);
-            }
+            if (state is not null) state.FilledThrough = filledThrough;
         }
 
-        // One scratch set per worker, reused across the bands that worker owns. Bands write disjoint
-        // output rows and only read shared source rows, so the worker count cannot change the bytes.
-        RowParallel.ForBands(bandCount, (start, end) =>
+        if (state is not null)
         {
-            var ringRows = Math.Min(height, radius * 2 + VerticalTileRows);
-            var scratch = FloatScratch.Rent(ringRows * stride);
-            var row = FloatScratch.Rent(stride);
-            var outputRows = FloatScratch.Rent(stride * VerticalTileRows);
+            var row = FloatScratch.Rent(checked(width * 4));
             try
             {
-                for (var b = start; b < end; b++)
-                {
-                    var bandTop = b * bandRows;
-                    RunBand(bandTop, Math.Min(bandTop + bandRows, height), ringRows, scratch, row, outputRows);
-                }
+                RunBand(0, width, firstOutput, outputColumns, sourceRowOffset, sourceRowOffset + rows,
+                    state.RingRows, state.Ring, row);
             }
-            finally
-            {
-                FloatScratch.Return(scratch);
-                FloatScratch.Return(row);
-                FloatScratch.Return(outputRows);
-            }
-        });
+            finally { FloatScratch.Return(row); }
+            return;
+        }
 
-        return destination;
+        // Each worker reuses one column-sized ring for all its bands and strips. The input strip extends
+        // by the horizontal support; only its central output columns are committed. Clamping therefore
+        // still occurs at the image edge, and every pixel accumulates the original taps in the same order.
+        RowParallel.ForBands(bandCount, (start, end) =>
+        {
+            var ringRows = RingHeight(height, radius);
+            var stripStride = SeparableStripWidth(width, radius) * 4;
+            var scratch = FloatScratch.Rent(checked(ringRows * RingStride(Math.Min(SeparableColumnPixels, width))));
+            try
+            {
+                var row = FloatScratch.Rent(stripStride);
+                try
+                {
+                    for (var x = 0; x < width; x += SeparableColumnPixels)
+                    {
+                        var outputWidth = Math.Min(SeparableColumnPixels, width - x);
+                        var left = Math.Max(0, x - radius);
+                        var right = (int)Math.Min(width, (long)x + outputWidth + radius);
+                        RunBand(left, right - left, x, outputWidth, sourceRowOffset + start * bandRows,
+                            sourceRowOffset + (int)Math.Min(rows, (long)end * bandRows), ringRows, scratch, row);
+                    }
+                }
+                finally { FloatScratch.Return(row); }
+            }
+            finally { FloatScratch.Return(scratch); }
+        });
     }
 
+    private static void VerticalRing(float[] ring, ReadOnlySpan<int> offsets, float[] kernel, Span<float> output)
+    {
+        var x = 0;
+        if (Vector256.IsHardwareAccelerated)
+        {
+            ref var first = ref MemoryMarshal.GetArrayDataReference(ring);
+            for (; x <= output.Length - 32; x += 32)
+            {
+                var a = Vector256<float>.Zero;
+                var b = Vector256<float>.Zero;
+                var c = Vector256<float>.Zero;
+                var d = Vector256<float>.Zero;
+                for (var k = 0; k < kernel.Length; k++)
+                {
+                    var weight = Vector256.Create(kernel[k]);
+                    ref var row = ref Unsafe.Add(ref first, offsets[k] + x);
+                    a += Vector256.LoadUnsafe(ref row) * weight;
+                    b += Vector256.LoadUnsafe(ref row, 8) * weight;
+                    c += Vector256.LoadUnsafe(ref row, 16) * weight;
+                    d += Vector256.LoadUnsafe(ref row, 24) * weight;
+                }
+                a.StoreUnsafe(ref output[x]);
+                b.StoreUnsafe(ref output[x + 8]);
+                c.StoreUnsafe(ref output[x + 16]);
+                d.StoreUnsafe(ref output[x + 24]);
+            }
+            for (; x <= output.Length - 8; x += 8)
+            {
+                var sum = Vector256<float>.Zero;
+                for (var k = 0; k < kernel.Length; k++)
+                    sum += Vector256.LoadUnsafe(ref Unsafe.Add(ref first, offsets[k] + x)) * Vector256.Create(kernel[k]);
+                sum.StoreUnsafe(ref output[x]);
+            }
+        }
+        for (; x < output.Length; x++)
+        {
+            var sum = 0f;
+            for (var k = 0; k < kernel.Length; k++) sum += ring[offsets[k] + x] * kernel[k];
+            output[x] = sum;
+        }
+    }
 
     /// <summary>
     /// A 3×3 median per channel (alpha included). Edges replicate. The median is an order statistic, so this

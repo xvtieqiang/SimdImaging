@@ -4,9 +4,13 @@
   SimdImaging.Abstractions.AlphaSemantics.Premultiplied = 2
   SimdImaging.Abstractions.AlphaSemantics.Straight = 1
   SimdImaging.Abstractions.ArrayPixelPool.#ctor(System.Buffers.ArrayPool<System.Byte>? pool)
+  SimdImaging.Abstractions.ArrayPixelPool.DefaultRetainedBytes : System.Int64
   SimdImaging.Abstractions.ArrayPixelPool.ExactThreshold : System.Int32
   SimdImaging.Abstractions.ArrayPixelPool.MaxPerSize : System.Int32
   SimdImaging.Abstractions.ArrayPixelPool.Rent(System.Int32 length) -> System.Buffers.IMemoryOwner<System.Byte>
+  SimdImaging.Abstractions.ArrayPixelPool.RetainedBytes : System.Int64 { get; }
+  SimdImaging.Abstractions.ArrayPixelPool.RetainedBytesLimit : System.Int64 { get; }
+  SimdImaging.Abstractions.ArrayPixelPool.SetRetainedBytesLimit(System.Int64 bytes) -> System.Void
   SimdImaging.Abstractions.ArrayPixelPool.Shared : SimdImaging.Abstractions.ArrayPixelPool { get; }
   SimdImaging.Abstractions.ArrayPixelPool.Trim() -> System.Void
   SimdImaging.Abstractions.BitAlignment.LeastSignificant = 0
@@ -1267,9 +1271,11 @@
   SimdImaging.Processing.Color.YuvLayout.#ctor(System.Int32 width, System.Int32 height, System.Int32 chromaWidth, System.Int32 chromaHeight, System.Int32 chromaSubsamplingX, System.Int32 chromaSubsamplingY, System.Int32 bitDepth, SimdImaging.Abstractions.MediaMatrixCoefficients matrix, System.Boolean fullRange, SimdImaging.Abstractions.MediaChromaLocation chroma)
   SimdImaging.Processing.Color.YuvLayout.#ctor(System.Int32 width, System.Int32 height, System.Int32 chromaWidth, System.Int32 chromaHeight, System.Int32 chromaSubsamplingX, System.Int32 chromaSubsamplingY, System.Int32 bitDepth, SimdImaging.Abstractions.MediaMatrixCoefficients matrix, System.Boolean fullRange, SimdImaging.Abstractions.MediaChromaLocation chroma, System.Int32 lumaRowStride, System.Int32 chromaRowStride)
   SimdImaging.Processing.Color.YuvLayout.#ctor(System.Int32 width, System.Int32 height, System.Int32 chromaWidth, System.Int32 chromaHeight, System.Int32 chromaSubsamplingX, System.Int32 chromaSubsamplingY, System.Int32 bitDepth, SimdImaging.Abstractions.MediaMatrixCoefficients matrix, System.Boolean fullRange, SimdImaging.Abstractions.MediaChromaLocation chroma, System.Int32 lumaRowStride, System.Int32 chromaRowStride, System.Int32 chromaComponentStride, System.Int32 cbOffset, System.Int32 crOffset)
-  SimdImaging.Processing.Color.YuvLayout.#ctor(System.Int32 width, System.Int32 height, System.Int32 chromaWidth, System.Int32 chromaHeight, System.Int32 chromaSubsamplingX, System.Int32 chromaSubsamplingY, System.Int32 bitDepth, SimdImaging.Abstractions.MediaMatrixCoefficients matrix, System.Boolean fullRange, SimdImaging.Abstractions.MediaChromaLocation chroma, System.Int32 lumaRowStride, System.Int32 chromaRowStride, System.Int32 chromaComponentStride, System.Int32 cbOffset, System.Int32 crOffset, System.Int32 lumaComponentStride, System.Int32 lumaOffset)
+  SimdImaging.Processing.Color.YuvLayout.#ctor(System.Int32 width, System.Int32 height, System.Int32 chromaWidth, System.Int32 chromaHeight, System.Int32 chromaSubsamplingX, System.Int32 chromaSubsamplingY, System.Int32 bitDepth, SimdImaging.Abstractions.MediaMatrixCoefficients matrix, System.Boolean fullRange, SimdImaging.Abstractions.MediaChromaLocation chroma, System.Int32 lumaRowStride, System.Int32 chromaRowStride, System.Int32 chromaComponentStride, System.Int32 cbOffset, System.Int32 crOffset, System.Int32 lumaComponentStride, System.Int32 lumaOffset, System.Int32 cbRowStride, System.Int32 crRowStride, SimdImaging.Abstractions.BitAlignment alignment, SimdImaging.Abstractions.SampleEndianness endianness, System.Int32 containerBits)
+  SimdImaging.Processing.Color.YuvLayout.Alignment : SimdImaging.Abstractions.BitAlignment { get; }
   SimdImaging.Processing.Color.YuvLayout.BitDepth : System.Int32 { get; }
   SimdImaging.Processing.Color.YuvLayout.CbOffset : System.Int32 { get; }
+  SimdImaging.Processing.Color.YuvLayout.CbRowStride : System.Int32 { get; }
   SimdImaging.Processing.Color.YuvLayout.Chroma : SimdImaging.Abstractions.MediaChromaLocation { get; }
   SimdImaging.Processing.Color.YuvLayout.ChromaComponentStride : System.Int32 { get; }
   SimdImaging.Processing.Color.YuvLayout.ChromaHeight : System.Int32 { get; }
@@ -1277,7 +1283,10 @@
   SimdImaging.Processing.Color.YuvLayout.ChromaSubsamplingX : System.Int32 { get; }
   SimdImaging.Processing.Color.YuvLayout.ChromaSubsamplingY : System.Int32 { get; }
   SimdImaging.Processing.Color.YuvLayout.ChromaWidth : System.Int32 { get; }
+  SimdImaging.Processing.Color.YuvLayout.ContainerBits : System.Int32 { get; }
   SimdImaging.Processing.Color.YuvLayout.CrOffset : System.Int32 { get; }
+  SimdImaging.Processing.Color.YuvLayout.CrRowStride : System.Int32 { get; }
+  SimdImaging.Processing.Color.YuvLayout.Endianness : SimdImaging.Abstractions.SampleEndianness { get; }
   SimdImaging.Processing.Color.YuvLayout.FullRange : System.Boolean { get; }
   SimdImaging.Processing.Color.YuvLayout.Height : System.Int32 { get; }
   SimdImaging.Processing.Color.YuvLayout.IsSubsampled : System.Boolean { get; }
@@ -1599,14 +1608,20 @@
   SimdImaging.Processing.LocalLaplacianOps.LocalLaplacian(SimdImaging.Abstractions.PixelView source, System.Int32 levels, System.Int32 samples, System.Single alpha, System.Single beta, System.Single sigmaR, SimdImaging.Abstractions.IPixelPool? pool) -> SimdImaging.Abstractions.WorkingBuffer
   SimdImaging.Processing.LocalLaplacianOps.MaxScratchBytes : System.Int64
   SimdImaging.Processing.LocalLaplacianOps.ScratchBytes(System.Int32 width, System.Int32 height, System.Int32 levels, System.Int32 samples) -> System.Int64
-  SimdImaging.Processing.MemoryBudget.SetLimits(System.Int64? scratchRetainedBytes, System.Int64? scratchBufferBytes, System.Int64? weightCacheBytes, System.Int32? weightCacheEntries) -> System.Void
+  SimdImaging.Processing.MemoryBudget.SetExecutionScratchLimit(System.Int64 retainedBytes) -> System.Void
+  SimdImaging.Processing.MemoryBudget.SetLimits(System.Int64? scratchRetainedBytes, System.Int64? scratchBufferBytes, System.Int64? weightCacheBytes, System.Int32? weightCacheEntries, System.Int64? pixelPoolRetainedBytes) -> System.Void
   SimdImaging.Processing.MemoryBudget.Snapshot() -> SimdImaging.Processing.MemoryBudgetSnapshot
   SimdImaging.Processing.MemoryBudget.Trim() -> System.Void
   SimdImaging.Processing.MemoryBudgetSnapshot.#ctor(SimdImaging.Processing.Internal.ScratchStatistics Scratch, SimdImaging.Processing.Geometry.WeightCacheStatistics WeightCache)
   SimdImaging.Processing.MemoryBudgetSnapshot.Deconstruct(SimdImaging.Processing.Internal.ScratchStatistics& Scratch, SimdImaging.Processing.Geometry.WeightCacheStatistics& WeightCache) -> System.Void
   SimdImaging.Processing.MemoryBudgetSnapshot.Equals(SimdImaging.Processing.MemoryBudgetSnapshot? other) -> System.Boolean
   SimdImaging.Processing.MemoryBudgetSnapshot.Equals(System.Object? obj) -> System.Boolean
+  SimdImaging.Processing.MemoryBudgetSnapshot.ExecutionScratchActiveLeases : System.Int32 { get; set; }
+  SimdImaging.Processing.MemoryBudgetSnapshot.ExecutionScratchRetainedBytes : System.Int64 { get; set; }
+  SimdImaging.Processing.MemoryBudgetSnapshot.ExecutionScratchRetainedBytesLimit : System.Int64 { get; set; }
   SimdImaging.Processing.MemoryBudgetSnapshot.GetHashCode() -> System.Int32
+  SimdImaging.Processing.MemoryBudgetSnapshot.PixelPoolRetainedBytes : System.Int64 { get; set; }
+  SimdImaging.Processing.MemoryBudgetSnapshot.PixelPoolRetainedBytesLimit : System.Int64 { get; set; }
   SimdImaging.Processing.MemoryBudgetSnapshot.Scratch : SimdImaging.Processing.Internal.ScratchStatistics { get; set; }
   SimdImaging.Processing.MemoryBudgetSnapshot.ToString() -> System.String
   SimdImaging.Processing.MemoryBudgetSnapshot.WeightCache : SimdImaging.Processing.Geometry.WeightCacheStatistics { get; set; }

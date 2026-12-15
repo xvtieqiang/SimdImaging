@@ -141,7 +141,7 @@ internal sealed record ExecutionDecision(
             Message = cause?.Message,
             PredictedWorkingBytes = predicted,
             OutputStrategy = output,
-            Steps = Plan?.Sections.Select(section => $"{section.Kind} x{section.StepCount}").ToArray() ?? [],
+            Steps = Plan?.Sections.Select(section => $"{section.Kind} x{Math.Max(1, section.PhysicalStepCount)}").ToArray() ?? [],
             Passes = passes,
             SourceReads = sourceReads,
             ReplayRequired = replayRequired,

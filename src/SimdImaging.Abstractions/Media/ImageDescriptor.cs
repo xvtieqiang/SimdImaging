@@ -66,7 +66,9 @@ public sealed class ImageDescriptor
         Height = height;
         Layout = layout;
         PrimaryFormat = primaryFormat;
-        Planes = copy;
+        // IReadOnlyList is a view contract, not an immutability guarantee. Keep the validated array private so a
+        // caller cannot replace a plane after PixelSurface has built its views from the original descriptor.
+        Planes = Array.AsReadOnly(copy);
         Color = color;
         VisibleRegion = visible;
         Orientation = orientation;

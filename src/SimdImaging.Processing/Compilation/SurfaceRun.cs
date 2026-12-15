@@ -3,7 +3,8 @@ using SimdImaging.Abstractions;
 namespace SimdImaging.Processing.Compilation;
 
 /// <summary>One step of the surface run: what to run, what it produces, and how many bytes that takes.</summary>
-internal readonly record struct SurfaceStepPlan(SurfaceStep Step, ImageDescriptor Descriptor, long Length);
+internal readonly record struct SurfaceStepPlan(SurfaceStep Step, ImageDescriptor Descriptor, long Length,
+    long ScratchBytes);
 
 /// <summary>
 /// The plan's native-surface prefix: the steps that run on the decoder's surface before the first pixel read,

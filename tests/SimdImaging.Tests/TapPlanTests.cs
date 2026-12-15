@@ -12,10 +12,10 @@ namespace SimdImaging.Tests;
 public class TapPlanTests
 {
     [Theory]
-    [InlineData(Resampler.Bilinear, 1.0, 1.0, 4)]   // radius 1 → ceil(2)+2
-    [InlineData(Resampler.Bicubic, 1.0, 2.0, 6)]    // radius 2 → ceil(4)+2
-    [InlineData(Resampler.Lanczos3, 1.0, 3.0, 8)]   // radius 3 → ceil(6)+2
-    [InlineData(Resampler.Nearest, 1.0, 0.5, 3)]    // radius 0.5 → ceil(1)+2
+    [InlineData(Resampler.Bilinear, 1.0, 1.0, 2)]   // zero-valued support boundary is excluded
+    [InlineData(Resampler.Bicubic, 1.0, 2.0, 4)]
+    [InlineData(Resampler.Lanczos3, 1.0, 3.0, 6)]
+    [InlineData(Resampler.Nearest, 1.0, 0.5, 1)]
     public void Parameters_UpscaleKeepsTheKernelAndCountsTaps(Resampler resampler,
         double expectedScale, double expectedRadius, int expectedTaps)
     {
@@ -86,12 +86,24 @@ public class TapPlanTests
     }
 
     [Fact]
+    public void FillAt_MinimalNearestWindowMovesToTheFallbackTapAtATie()
+    {
+        Span<double> buffer = stackalloc double[1];
+        var (_, _, radius, taps, kernel) = TapPlanBuilder.Parameters(10, 5, Resampler.Nearest);
+        var start = TapPlanBuilder.FillAt(buffer, 1.0, 10, 1.0, radius, kernel);
+
+        taps.ShouldBe(1);
+        start.ShouldBe(1);
+        buffer[0].ShouldBe(1.0);
+    }
+
+    [Fact]
     public void ForPoint_TruncatesWeightsToFloatWithoutChangingTheirSum()
     {
         var plan = TapPlanBuilder.ForPoint(2.37, 10, Resampler.Bilinear);
 
         plan.Start.ShouldBe(1);
-        plan.Count.ShouldBe(4);
+        plan.Count.ShouldBe(2);
         var sum = 0.0;
         foreach (var w in plan.Weights)
         {

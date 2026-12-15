@@ -3,6 +3,7 @@ using SimdImaging.Processing;
 using SimdImaging.Processing.Compilation;
 using SimdImaging.Processing.Contracts;
 using SimdImaging.Processing.Internal;
+using SimdImaging.Processing.Fusion;
 
 namespace SimdImaging.Tests;
 
@@ -91,19 +92,12 @@ public sealed class WorkspaceScopeTests
         var perWorkerPlan = Compile(perWorker);
         var wholeImagePlan = Compile(wholeImage);
         perWorkerPlan.Backend.ShouldBe(ExecutionBackend.Stream);
-        perWorkerPlan.Workspace.Terms.Single(term => term.Kind == WorkspaceTermKind.OperatorScratchPeak).Bytes
-            .ShouldBe(1024 * 2);
-        wholeImagePlan.Workspace.Terms.Single(term => term.Kind == WorkspaceTermKind.OperatorScratchPeak).Bytes
-            .ShouldBe(1024);
-
-        // The stream and region executors measure through WorkingSetBudget, which must apply the same rule.
-        var perWorkerBudget = WorkingSetBudget.Measure([new PlanStep(perWorker)], options, 1024, 256, 1024, 64,
-            WorkingFormat.Rgba8, windows: 2, out _);
-        var wholeImageBudget = WorkingSetBudget.Measure([new PlanStep(wholeImage)], options, 1024, 256, 1024, 64,
-            WorkingFormat.Rgba8, windows: 2, out _);
-
-        (perWorkerBudget - wholeImageBudget).ShouldBe((1024 * 2) - 1024,
-            "the scope must change the multiplier on every path, not only in MemoryEstimator");
+        var perWorkerLayout=RowChainGroup.Plan(1024,256,WorkingFormat.Rgba8,[new PlanStep(perWorker)],0,1,64,4,pumped:true);
+        var wholeLayout=RowChainGroup.Plan(1024,256,WorkingFormat.Rgba8,[new PlanStep(wholeImage)],0,1,64,4,pumped:true);
+        perWorkerPlan.Workspace.Terms.Single(term=>term.Kind==WorkspaceTermKind.OperatorScratchPeak).Bytes
+            .ShouldBe(1024*perWorkerLayout.Owners);
+        wholeImagePlan.Workspace.Terms.Single(term=>term.Kind==WorkspaceTermKind.OperatorScratchPeak).Bytes.ShouldBe(1024);
+        (perWorkerLayout.ScratchBytes-wholeLayout.ScratchBytes).ShouldBe(1024L*(perWorkerLayout.Owners-1));
     }
 
     [Fact]
@@ -126,14 +120,12 @@ public sealed class WorkspaceScopeTests
         estimate.OperatorScratchBytes.ShouldBe((1024 * 4) + 2048);
 
         var execute = new ExecuteOptions { MaxDegreeOfParallelism = 4 };
-        var workingSet = WorkingSetBudget.Measure([new PlanStep(op)], execute, 1024, 256,
-            1024, 256, WorkingFormat.Rgba8, windows: 2, out var undeclared);
-        undeclared.ShouldBe(0);
-        (workingSet - (2L * 1024 * 256 * 4)).ShouldBe((1024 * 4) + 2048);
+        var scratch=WorkingSetBudget.BindScratch(new PlanStep(op),1024,256,256,WorkingFormat.Rgba8,4,true).PeakBytes;
+        scratch.ShouldBe((1024*4)+2048);
     }
 
     [Fact]
-    public void GlobalPerCallScratch_IsCountedOnceAndKeepsItsReturnedFrame()
+    public void GlobalPerCallScratch_IsCountedOnceAndExcludesTheAdoptedOutput()
     {
         const int width = 80;
         const int height = 40;
@@ -141,11 +133,10 @@ public sealed class WorkspaceScopeTests
         var workspace = op.Contract.Workspace;
 
         workspace.PerCallEstimate.ShouldNotBeNull();
-        workspace.HasWholeImageEstimate.ShouldBeTrue();
+        workspace.HasWholeImageEstimate.ShouldBeFalse();
         workspace.HasPerWorkerEstimate.ShouldBeFalse();
 
-        var wholeImageBytes = ((long)width * height * WorkingFormat.Rgba8.BytesPerPixel())
-            + (64L * width);
+        var wholeImageBytes = 64L * width;
         workspace.EstimateWholeImage(width, height, WorkingFormat.Rgba8).ShouldBe(wholeImageBytes);
 
         var estimate = MemoryEstimator.Estimate(width, height, WorkingFormat.Rgba8,
@@ -176,10 +167,8 @@ public sealed class WorkspaceScopeTests
         estimate.OperatorScratchPeakBytes.ShouldBe((4L * 1024) + 2048 + 512);
 
         var options = new ExecuteOptions { MaxDegreeOfParallelism = 4 };
-        var measured = WorkingSetBudget.Measure([new PlanStep(op)], options, width, height,
-            width, height, WorkingFormat.Rgba8, windows: 2, out var undeclared);
-        undeclared.ShouldBe(0);
-        (measured - (2L * width * height * WorkingFormat.Rgba8.BytesPerPixel()))
+        var measured=WorkingSetBudget.BindScratch(new PlanStep(op),width,height,height,WorkingFormat.Rgba8,4,true).PeakBytes;
+        measured
             .ShouldBe((4L * 1024) + 2048 + 512);
 
         var compiled = PipelineCompiler.Compile(
@@ -200,7 +189,7 @@ public sealed class WorkspaceScopeTests
         workspace.HasPerWorkerEstimate.ShouldBeTrue();
         workspace.HasWholeImageEstimate.ShouldBeTrue();
         workspace.EstimateWholeImage(width, height, format)
-            .ShouldBeGreaterThanOrEqualTo(3L * frameBytes);
+            .ShouldBeGreaterThanOrEqualTo(2L * frameBytes);
         workspace.EstimatePerWorker(width, height, height, format)
             .ShouldBeGreaterThan(0);
     }
@@ -217,22 +206,20 @@ public sealed class WorkspaceScopeTests
         equalize.EstimatePerWorker(width, height, height, WorkingFormat.Rgba8)
             .ShouldBe(rgba8LocalHistogramBytes);
         equalize.EstimateWholeImage(width, height, WorkingFormat.Rgba8)
-            .ShouldBeGreaterThan((long)width * height * WorkingFormat.Rgba8.BytesPerPixel());
+            .ShouldBe(8192L);
 
         var adaptive = PlanOps.AdaptiveThreshold(radius: 4).Contract.Workspace;
         adaptive.HasPerWorkerEstimate.ShouldBeFalse();
         adaptive.HasWholeImageEstimate.ShouldBeTrue();
         var windowRows = 9L;
         var expectedAdaptiveScratch = windowRows * width * sizeof(float)
-            + (52L * width) + (2L * sizeof(double))
-            + ((long)width * height * WorkingFormat.Rgba8.BytesPerPixel());
+            + (52L * width) + (2L * sizeof(double));
         adaptive.EstimateWholeImage(width, height, WorkingFormat.Rgba8).ShouldBe(expectedAdaptiveScratch);
 
         var clahe = PlanOps.Clahe(tilesX: 4, tilesY: 3).Contract.Workspace;
         clahe.EstimatePerWorker(width, height, height, WorkingFormat.Rgba8).ShouldBe(16L * width);
         clahe.EstimateWholeImage(width, height, WorkingFormat.Rgba8)
-            .ShouldBe(2L * 4 * 3 * 3 * 256 * sizeof(float)
-                + ((long)width * height * WorkingFormat.Rgba8.BytesPerPixel()));
+            .ShouldBe(2L * 4 * 3 * 3 * 256 * sizeof(float));
     }
 
     private static ImageOp MixedGlobalPerCallOp()

@@ -156,14 +156,16 @@ public static class LocalLaplacianOps
 
                 for (var l = 0; l < effectiveLevels; l++)
                 {
+                    // The coarsest level is the original residual already copied into the Laplacian pyramid.
+                    // No coefficient is written there, so its downsample/upsample pair is dead work.
+                    if (l == effectiveLevels - 1)
+                        continue;
+
                     Ensure(ref scratch, Math.Max(widths[l + 1] * heights[l], widths[l] * heights[l + 1]));
                     for (var c = 0; c < 3; c++)
                     {
                         Pyramid.Downsample(current[c], widths[l], heights[l], next[c], widths[l + 1], heights[l + 1], scratch);
                         Pyramid.Upsample(next[c], widths[l + 1], heights[l + 1], upsampled[c], widths[l], heights[l], scratch);
-
-                        if (l == effectiveLevels - 1)
-                            continue; // the base band is the original residual, set before the sample loop
 
                         var coefficient = laplacian[c][l];
                         if (assignments is null)

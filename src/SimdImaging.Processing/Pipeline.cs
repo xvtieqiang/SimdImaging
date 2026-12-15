@@ -1,4 +1,5 @@
 using SimdImaging.Abstractions;
+using SimdImaging.Processing.Compilation;
 
 namespace SimdImaging.Processing;
 
@@ -18,6 +19,9 @@ internal sealed class PipelineTransferBuffer : IDisposable
         Rows = rows;
     }
 
+    internal PipelineTransferBuffer(PlanRowSource output) => Borrowed = output;
+
+    internal PlanRowSource? Borrowed { get; }
     internal int Rows { get; }
 
     internal PixelView View =>
@@ -54,14 +58,17 @@ internal static class Pipeline
         ArgumentNullException.ThrowIfNull(source);
         options ??= new ExecuteOptions();
 
-        var rows = Math.Min(TransferRows, source.Height);
+        var compiled = source as CompiledPlanExecutor.OwnedRowChain;
+        if (compiled?.PackedOutput is { } output) return new PipelineTransferBuffer(output);
+        var rows = compiled?.TransferRows ?? Math.Min(TransferRows, source.Height);
         var bytes = checked((long)source.Width * rows * source.Format.BytesPerPixel());
         if (options.MaxWorkingBytes > 0 && bytes > options.MaxWorkingBytes)
             throw new InvalidOperationException(
                 $"The pipeline transfer buffer needs {bytes} bytes, above " +
                 $"ExecuteOptions.MaxWorkingBytes = {options.MaxWorkingBytes}.");
 
-        var lease = options.Workspace?.Reserve(bytes, "pipeline transfer buffer");
+        var lease = ReferenceEquals(compiled?.ReservedAccount, options.Workspace)
+            ? null : options.Workspace?.Reserve(bytes, "pipeline transfer buffer");
         WorkingBuffer? buffer = null;
         try
         {
@@ -94,6 +101,21 @@ internal static class Pipeline
         ArgumentNullException.ThrowIfNull(sink);
         ArgumentNullException.ThrowIfNull(transfer);
 
+        if (transfer.Borrowed is { } output)
+        {
+            if (source is not CompiledPlanExecutor.OwnedRowChain compiled || !ReferenceEquals(output, compiled.PackedOutput))
+                throw new ArgumentException("The borrowed output belongs to a different row source.", nameof(transfer));
+            var written = 0;
+            while (written < source.Height)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!output.TryBorrow(TransferRows, out var block))
+                    throw new InvalidDataException($"The row source ended after {written} of {source.Height} rows.");
+                sink.WriteRows(block.Span, block.Stride, block.Height);
+                written += block.Height;
+            }
+            return written;
+        }
         var bandRows = transfer.Rows;
         var view = transfer.View;
         if (view.Width != source.Width || view.Format != source.Format ||
@@ -107,7 +129,7 @@ internal static class Pipeline
             var want = Math.Min(bandRows, source.Height - copied);
             var slice = view.Slice(new ImageRect(0, 0, source.Width, want));
             var read = source.ReadRows(slice.Span, slice.Stride, want);
-            if (read <= 0)
+            if (read <= 0 || read > want)
             {
                 // A source that stopped because the caller cancelled must surface as a cancellation, not as a
                 // truncated stream.

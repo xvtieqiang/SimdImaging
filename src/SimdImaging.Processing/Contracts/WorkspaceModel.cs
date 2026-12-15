@@ -118,24 +118,42 @@ internal sealed class WorkspaceModel
         checked((WholeImageEstimate?.Invoke(width, height, height, format) ?? 0L)
             + (PerCallEstimate?.Invoke(width, height, height, format) ?? 0L));
 
-}/// <summary>The kernels an operator offers. The contract describes; these run.</summary>
+}
+
+/// <summary>The kernels an operator offers. The contract describes; these run.</summary>
 internal sealed class KernelImplementations
 {
     internal KernelImplementations(OpKernel planKernel,
         Func<PixelView, WorkingBuffer>? wholeImage = null,
         IntoKernel? into = null,
         OpKernel2? secondKernel = null,
-        Func<PixelView, PixelView, WorkingBuffer>? wholeImageSecond = null)
+        Func<PixelView, PixelView, WorkingBuffer>? wholeImageSecond = null,
+        Func<PixelView, IPixelPool?, WorkingBuffer>? ownedResult = null,
+        Action<WorkingFormat>? prepare = null, Lazy<float[]>? separableKernel = null, Lazy<byte[]>? byteTable = null,
+        long tablePreparationBytes = 0)
     {
         PlanKernel = planKernel ?? throw new ArgumentNullException(nameof(planKernel));
-        WholeImage = wholeImage;
+        WholeImage = wholeImage ?? (ownedResult is null ? null : source => ownedResult(source, null));
         Into = into;
         SecondKernel = secondKernel;
         WholeImageSecond = wholeImageSecond;
+        OwnedResult = ownedResult;
+        Prepare = prepare;
+        SeparableKernel = separableKernel;
+        ByteTable = byteTable;
+        TablePreparationBytes = tablePreparationBytes;
     }
 
     /// <summary>The band kernel every plan step uses.</summary>
     internal OpKernel PlanKernel { get; }
+
+    internal Action<WorkingFormat>? Prepare { get; }
+
+    internal Lazy<float[]>? SeparableKernel { get; }
+
+    /// <summary>Only certified independent channel transforms expose a byte-domain table.</summary>
+    internal Lazy<byte[]>? ByteTable { get; }
+    internal long TablePreparationBytes { get; }
 
     /// <summary>The whole-image form, used by the single-step fast path.</summary>
     internal Func<PixelView, WorkingBuffer>? WholeImage { get; }
@@ -149,4 +167,8 @@ internal sealed class KernelImplementations
     /// <summary>The whole-image second-input form: a format-changing composite whose output leaves the plan's
     /// working format, so it can only run as a compiled format section.</summary>
     internal Func<PixelView, PixelView, WorkingBuffer>? WholeImageSecond { get; }
+
+    /// <summary>A whole-image result whose ownership is transferred directly to the executor. The destination
+    /// is the returned buffer, and its bytes are counted as output rather than as operator scratch.</summary>
+    internal Func<PixelView, IPixelPool?, WorkingBuffer>? OwnedResult { get; }
 }

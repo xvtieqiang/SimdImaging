@@ -10,44 +10,20 @@ namespace SimdImaging.Processing.Internal;
 /// </summary>
 internal static class WorkingSetBudget
 {
-    /// <summary>
-    /// The bytes the executor holds: its structural windows plus the largest simultaneously-live declared scratch
-    /// peak of one sequential operator call. A target buffer is not part of this measurement — it belongs to whoever
-    /// rents it, and <see cref="TargetBuffer"/> reserves it before the rent.
-    /// </summary>
-    internal static long Measure(IReadOnlyList<PlanStep> steps, ExecuteOptions options, int width, int height,
-        int windowCols, int windowRows, WorkingFormat format, int windows, out int undeclared)
+    /// <summary>All fields refer to the same invocation. The shared and private maxima may come from
+    /// different stages, so their sum cannot be used to reconstruct the active peak.</summary>
+    internal readonly record struct Scratch(long PeakBytes, long PerWorker, long Shared, int Undeclared);
+
+    internal static Scratch BindScratch(PlanStep step, int width, int height, int rows, WorkingFormat format,
+        int workers, bool whole)
     {
-        var estimate = (long)windows * windowCols * windowRows * format.BytesPerPixel();
-        undeclared = 0;
-        var workers = RowParallel.ResolveWorkers(windowCols, windowRows, options.MaxDegreeOfParallelism);
-        var operatorScratchPeak = 0L;
-        for (var i = 0; i < steps.Count; i++)
-        {
-            var workspace = steps[i].Definition.Contract.Workspace;
-            if (!workspace.IsDeclared)
-            {
-                undeclared++;
-                continue;
-            }
-
-            var wholeImageInvocation =
-                steps[i].Definition.Contract.Requirements.RequiresWholeImageInvocation;
-            var wholeImage = workspace.HasWholeImageEstimate ||
-                             (wholeImageInvocation && workspace.PerCallEstimate is not null)
-                ? workspace.EstimateWholeImage(width, height, format)
-                : 0L;
-            var perWorker = workspace.HasPerWorkerEstimate ||
-                            (!wholeImageInvocation && workspace.PerCallEstimate is not null)
-                ? wholeImageInvocation
-                    ? workspace.EstimatePerWorkerScratch(windowCols, height, windowRows, format)
-                    : workspace.EstimatePerWorker(windowCols, height, windowRows, format)
-                : 0L;
-            var stepScratchPeak = checked(wholeImage + checked(perWorker * workers));
-            operatorScratchPeak = Math.Max(operatorScratchPeak, stepScratchPeak);
-        }
-
-        return checked(estimate + operatorScratchPeak);
+        var workspace = step.Definition.Contract.Workspace;
+        if (!workspace.IsDeclared) return new(0, 0, 0, 1);
+        var shared = whole ? workspace.EstimateWholeImage(width, height, format)
+            : workspace.WholeImageEstimate?.Invoke(width, height, height, format) ?? 0L;
+        var local = whole ? workspace.EstimatePerWorkerScratch(width, height, rows, format)
+            : workspace.EstimatePerWorker(width, rows, rows, format);
+        return new(checked(shared + local * workers), local, shared, 0);
     }
 
     /// <summary>Checks a measurement against <see cref="ExecuteOptions.MaxWorkingBytes"/>.</summary>
@@ -65,7 +41,7 @@ internal static class WorkingSetBudget
 
         if (estimate > options.MaxWorkingBytes)
             throw new InvalidOperationException(
-                $"{pathName} would need an estimated {estimate} bytes of working set, above the "
+                $"{pathName} would need an estimated peak of {estimate} bytes of working set, above the "
                 + $"{options.MaxWorkingBytes}-byte ceiling in ExecuteOptions.MaxWorkingBytes.");
     }
 }

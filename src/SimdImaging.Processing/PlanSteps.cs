@@ -74,26 +74,40 @@ internal static class PlanSteps
                 return;
             }
 
-            var lut = table.Value;
+            ApplyTable(source,destination,rect.X,rect.X,rect.Width,rect.Y,rect.Y,rect.Height,table.Value);
+        };
+    }
 
-            // The executor has already split the image into bands and runs them in parallel, so this uses a bare loop:
-            // a nested RowParallel.For would run inline anyway and would overwrite LastWorkerCount with 1.
-            for (var y = rect.Y; y < rect.Y + rect.Height; y++)
+    internal static IntoKernel PointTableInto(Lazy<byte[]> table,OpKernel fallback)=>
+        (source,destination,destinationY,rows,offset)=>
+        {
+            if(source.Format==WorkingFormat.Rgba8)
+                ApplyTable(source,destination,0,0,source.Width,offset,destinationY,rows,table.Value);
+            else
             {
-                var from = source.Row(y);
-                var to = destination.Row(y);
-                var start = rect.X * 4;
-                var end = start + (rect.Width * 4);
-
-                for (var i = start; i < end; i += 4)
-                {
-                    to[i] = lut[from[i]];
-                    to[i + 1] = lut[256 + from[i + 1]];
-                    to[i + 2] = lut[512 + from[i + 2]];
-                    to[i + 3] = lut[768 + from[i + 3]];
-                }
+                var input=source.Slice(new ImageRect(0,offset,source.Width,rows));
+                var output=destination.Slice(new ImageRect(0,destinationY,source.Width,rows));
+                var rect=new ImageRect(0,0,source.Width,rows);
+                fallback(input,output,rect,rect);
             }
         };
+
+    internal static void ApplyTable(PixelView source, PixelView destination, int sourceX, int destinationX,
+        int width, int sourceY, int destinationY, int rows, byte[] lut)
+    {
+        var bytes = width * 4;
+        for (var y = 0; y < rows; y++)
+        {
+            var from = source.Row(sourceY + y).Slice(sourceX * 4, bytes);
+            var to = destination.Row(destinationY + y).Slice(destinationX * 4, bytes);
+            for (var i = 0; i < bytes; i += 4)
+            {
+                to[i] = lut[from[i]];
+                to[i + 1] = lut[256 + from[i + 1]];
+                to[i + 2] = lut[512 + from[i + 2]];
+                to[i + 3] = lut[768 + from[i + 3]];
+            }
+        }
     }
 
     /// <summary>Adapts a neighbourhood operator, keeping only the inner rectangle of its answer.</summary>
@@ -263,7 +277,6 @@ internal static class PlanSteps
 
     private static void CopyRows(PixelView from, int fromRow, PixelView to, int toRow, int rows)
     {
-        for (var y = 0; y < rows; y++)
-            from.Row(fromRow + y).CopyTo(to.Row(toRow + y));
+        Fusion.RowChain.CopyRows(from, fromRow, to, toRow, rows);
     }
 }

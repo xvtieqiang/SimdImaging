@@ -1,4 +1,6 @@
 using SimdImaging.Abstractions;
+using SimdImaging.Processing.Geometry;
+
 namespace SimdImaging.Processing.Compilation;
 
 /// <summary>Which executor the compiler chose.</summary>
@@ -37,19 +39,17 @@ internal enum CompiledSectionKind : byte
 /// </summary>
 internal readonly record struct CompiledSection(CompiledSectionKind Kind, int FirstStep, int StepCount, int RecipeIndex)
 {
-    /// <summary>Whether the operator run should execute fused. Always false for a geometry section.</summary>
-    internal bool Fused { get; init; }
+    /// <summary>Logical indices remain stable even when several tables compose into one lookup.</summary>
+    internal int PhysicalStepCount { get; init; } = StepCount;
+    internal int DispatchCount { get; init; } = 1;
+    internal bool Fused => Kind == CompiledSectionKind.OperatorRun && PhysicalStepCount > DispatchCount;
 }
 
 
 /// <summary>One section's geometry at the moment it runs: what it reads and what it produces.</summary>
 internal readonly record struct SectionState(CompiledSectionKind Kind, int FirstStep, int StepCount, int RecipeIndex,
     int InputWidth, int InputHeight, int OutputWidth, int OutputHeight, WorkingFormat InputFormat,
-    WorkingFormat OutputFormat)
-{
-    /// <summary>Whether the operator run was fused, which changes its window count.</summary>
-    internal bool Fused { get; init; }
-}
+    WorkingFormat OutputFormat, ResizeLayout? Sampling = null);
 
 /// <summary>Why a tile request was refused. No sink advertises random region writes yet, so most requests stop at
 /// <see cref="NoRegionSink"/>; the other values exist so the reason survives once one does.</summary>
@@ -97,6 +97,7 @@ internal sealed class CompiledExecutionPlan
         int height,
         bool sizeKnown,
         int bandRows,
+        PhysicalPlan physical,
         WorkspacePlan workspace,
         IReadOnlyList<CompiledStepInfo> stepInfo,
         RegionCost regionCost,
@@ -120,36 +121,14 @@ internal sealed class CompiledExecutionPlan
         Explanation = Array.AsReadOnly(explanation.ToArray());
         Surface = surface ?? SurfaceRun.None;
 
-        // A compiled plan is built once and executed many times. Keep each operator section's nested plan here
-        // so the section's ExecutionShapeFor cache (folded steps + segment split) survives across runs. Building
-        // them on every Execute was the last per-call allocation the shape cache could not remove: the compiler
-        // had already segmented the run, but the executor re-derived the shape from scratch every time.
-        _sectionPlans = new ProcessingPlan?[Sections.Count];
-        for (var i = 0; i < Sections.Count; i++)
-        {
-            var section = Sections[i];
-            if (section.Kind != CompiledSectionKind.OperatorRun)
-                continue;
-
-            var planSteps = new PlanStep[section.StepCount];
-            for (var j = 0; j < section.StepCount; j++)
-                planSteps[j] = Steps[section.FirstStep + j];
-            _sectionPlans[i] = ProcessingPlan.FromCompiled(planSteps, bandRows);
-        }
-
-        // The tile and region executors run the whole step list in one nested plan. It is a different shape from
-        // any section, so it gets its own cached instance rather than reusing a section's.
-        _wholePlan = ProcessingPlan.FromCompiled(Steps, bandRows);
+        Physical = physical;
     }
 
-    private readonly ProcessingPlan?[] _sectionPlans;
-    private readonly ProcessingPlan _wholePlan;
-
-    /// <summary>The nested plan for one operator section; null for a geometry or format section.</summary>
-    internal ProcessingPlan? SectionPlan(int index) => _sectionPlans[index];
-
-    /// <summary>The whole step list, for the tile and region executors.</summary>
-    internal ProcessingPlan WholePlan => _wholePlan;
+    internal PhysicalPlan Physical { get; }
+    internal ProcessingPlan? SectionPlan(int index) => Sections[index].Kind != CompiledSectionKind.OperatorRun
+        ? null : Physical.Region is not null ? WholePlan
+        : Physical.Sections[index - (Surface.Steps.Count > 0 ? 1 : 0)].Operators;
+    internal ProcessingPlan WholePlan => Physical.WholePlan;
 
     internal PipelineRecipe Recipe { get; }
 
@@ -180,7 +159,7 @@ internal sealed class CompiledExecutionPlan
     /// <summary>Rows per band the sections will run with.</summary>
     internal int BandRows { get; }
 
-    /// <summary>What the plan is predicted to hold, and what the engine cannot see. Report only.</summary>
+    /// <summary>The bound used for both admission and reporting, including declared exclusions.</summary>
     internal WorkspacePlan Workspace { get; }
 
     /// <summary>Per-step output geometry and source regions, derived backwards from the requested output.</summary>

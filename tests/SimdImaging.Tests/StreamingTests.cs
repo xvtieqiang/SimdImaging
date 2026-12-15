@@ -163,8 +163,8 @@ public class StreamingTests
     }
 
     /// <summary>
-    /// A chain whose halo cannot be fused is cut into single-step sections; the stream entry runs those stages, each
-    /// with its own halo window, so the report's six sections are six stages rather than one whole-chain window.
+    /// A local chain stays in one section even when its accumulated halo exceeds the former fusion cutoff.
+    /// The report must name the shared row chain that actually runs.
     /// </summary>
     [Fact]
     public void ReportedSections_AreTheStagesThatRun()
@@ -182,9 +182,10 @@ public class StreamingTests
         var result = plan.TryExecuteTo(new ViewRowSource(image[0].Pixels.View), sink);
 
         result.Succeeded.ShouldBeTrue();
-        result.Execution!.Steps.Count.ShouldBe(6,
-            "Σhalo = 384 is past the fusion budget, so six sections run and six must be reported");
-        using var whole = plan.Execute(image[0].Pixels.View);
+        result.Execution!.Steps.Count.ShouldBe(1,
+            "the accumulated halo no longer splits a local row chain");
+        using var whole = plan.ExecuteWithOptions(image[0].Pixels.View,
+            new ExecuteOptions { AllowFusion = false });
         sink.Bytes.ShouldBe(whole.View.Span.ToArray());
     }
 

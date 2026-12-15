@@ -78,7 +78,10 @@ public static class PointOps
     /// <param name="amount">0..1 (and beyond, to oversaturate).</param>
     /// <param name="bt709">True uses BT.709 luma weights, false BT.601.</param>
     /// <param name="pool">Where the destination is rented.</param>
-    public static WorkingBuffer Saturation(PixelView source, float amount, bool bt709 = false, IPixelPool? pool = null)
+    public static WorkingBuffer Saturation(PixelView source, float amount, bool bt709 = false, IPixelPool? pool = null) =>
+        ColorMatrixCore(source, SaturationCoefficients(amount, bt709), pool);
+
+    internal static float[] SaturationCoefficients(float amount, bool bt709)
     {
         RequireFinite(amount, nameof(amount));
         var (lr, lg, lb) = bt709 ? (0.2126f, 0.7152f, 0.0722f) : (0.299f, 0.587f, 0.114f);
@@ -89,26 +92,27 @@ public static class PointOps
         // do; the old loop measured 0.67 ms against the oracle's 0.18 at 640x480. At amount = 0 the matrix is
         // exactly Grayscale's, so the two stay byte-identical (Saturation_ZeroEqualsGrayscale).
         var k = 1f - amount;
-        Span<float> matrix = stackalloc float[12]
-        {
+        return
+        [
             amount + k * lr, k * lg, k * lb, 0f,
             k * lr, amount + k * lg, k * lb, 0f,
             k * lr, k * lg, amount + k * lb, 0f,
-        };
-        return ColorMatrixCore(source, matrix, pool);
+        ];
     }
 
     /// <summary>Replaces colour with its luma (BT.601 or BT.709); alpha is preserved.</summary>
-    public static WorkingBuffer Grayscale(PixelView source, bool bt709 = false, IPixelPool? pool = null)
+    public static WorkingBuffer Grayscale(PixelView source, bool bt709 = false, IPixelPool? pool = null) =>
+        ColorMatrixCore(source, GrayscaleCoefficients(bt709), pool);
+
+    internal static float[] GrayscaleCoefficients(bool bt709)
     {
         var (lr, lg, lb) = bt709 ? (0.2126f, 0.7152f, 0.0722f) : (0.299f, 0.587f, 0.114f);
-        Span<float> matrix = stackalloc float[12]
-        {
+        return
+        [
             lr, lg, lb, 0f,
             lr, lg, lb, 0f,
             lr, lg, lb, 0f,
-        };
-        return ColorMatrixCore(source, matrix, pool);
+        ];
     }
 
     /// <summary>Applies the sRGB-style power curve <c>v^(1/gamma)</c> to the colour channels.</summary>
@@ -340,22 +344,49 @@ public static class PointOps
 
     private static WorkingBuffer ColorMatrixCore(PixelView source, ReadOnlySpan<float> matrix, IPixelPool? pool)
     {
-        if (source.Format == WorkingFormat.Rgba8 && !ForceScalarPoint)
-            return PointLut.ApplyMatrixRgba8(source, pool, matrix);
-
-        // Copy out of the span: the row lambda captures it.
-        var coefficients = matrix.ToArray();
-        return Apply(source, pool, (row, width) =>
+        var output = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
+        try
         {
-            for (var i = 0; i < width * 4; i += 4)
+            ColorMatrixInto(source, matrix, output.View, 0, source.Height, 0);
+            return output;
+        }
+        catch
+        {
+            output.Dispose();
+            throw;
+        }
+    }
+
+    internal static void ColorMatrixInto(PixelView source, ReadOnlySpan<float> matrix, PixelView destination,
+        int destinationY, int rows, int sourceOffset)
+    {
+        if (source.Format == WorkingFormat.Rgba8 && !ForceScalarPoint)
+        {
+            PointLut.ApplyMatrixRgba8Into(source, matrix, destination, destinationY, rows, sourceOffset);
+            return;
+        }
+        var coefficients = matrix.ToArray();
+        RowParallel.For(source.Width, rows, (start, end) =>
+        {
+            var row = FloatScratch.Rent(source.Width * 4);
+            try
             {
-                var r = row[i];
-                var g = row[i + 1];
-                var b = row[i + 2];
-                row[i] = coefficients[0] * r + coefficients[1] * g + coefficients[2] * b + coefficients[3];
-                row[i + 1] = coefficients[4] * r + coefficients[5] * g + coefficients[6] * b + coefficients[7];
-                row[i + 2] = coefficients[8] * r + coefficients[9] * g + coefficients[10] * b + coefficients[11];
+                for (var y = start; y < end; y++)
+                {
+                    Pixels.ReadRowRaw(source.Row(sourceOffset + y), source.Width, source.Format, row);
+                    for (var i = 0; i < source.Width * 4; i += 4)
+                    {
+                        var r = row[i];
+                        var g = row[i + 1];
+                        var b = row[i + 2];
+                        row[i] = coefficients[0] * r + coefficients[1] * g + coefficients[2] * b + coefficients[3];
+                        row[i + 1] = coefficients[4] * r + coefficients[5] * g + coefficients[6] * b + coefficients[7];
+                        row[i + 2] = coefficients[8] * r + coefficients[9] * g + coefficients[10] * b + coefficients[11];
+                    }
+                    Pixels.WriteRowRaw(row, source.Width, source.Format, destination.Row(destinationY + y));
+                }
             }
+            finally { FloatScratch.Return(row); }
         });
     }
 
@@ -378,7 +409,10 @@ public static class PointOps
     }
 
     /// <summary>Blends towards a sepia tone; <paramref name="amount"/> 0 is identity, 1 is full sepia.</summary>
-    public static WorkingBuffer Sepia(PixelView source, float amount = 1f, IPixelPool? pool = null)
+    public static WorkingBuffer Sepia(PixelView source, float amount = 1f, IPixelPool? pool = null) =>
+        ColorMatrixCore(source, SepiaCoefficients(amount), pool);
+
+    internal static float[] SepiaCoefficients(float amount)
     {
         RequireFinite(amount, nameof(amount));
 
@@ -390,14 +424,12 @@ public static class PointOps
         var a = amount;
         var inverse = 1f - a;
 
-        Span<float> matrix = stackalloc float[12]
-        {
+        return
+        [
             inverse + 0.393f * a, 0.769f * a, 0.189f * a, 0f,
             0.349f * a, inverse + 0.686f * a, 0.168f * a, 0f,
             0.272f * a, 0.534f * a, inverse + 0.131f * a, 0f,
-        };
-
-        return ColorMatrix(source, matrix, pool);
+        ];
     }
 
     /// <summary>

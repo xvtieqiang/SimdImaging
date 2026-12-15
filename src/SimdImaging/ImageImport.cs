@@ -480,7 +480,11 @@ public static class ImageImporter
                 descriptor.Width, descriptor.Height, chromaPlane.Width, chromaPlane.Height,
                 chromaPlane.SubsamplingX, chromaPlane.SubsamplingY, descriptor.PrimaryFormat.ValidBits,
                 descriptor.Color.Matrix, descriptor.Color.FullRange, descriptor.Color.Chroma,
-                lumaStride, chromaPairStride, 2, cbFirst ? 0 : 1, cbFirst ? 1 : 0);
+                lumaStride, chromaPairStride, 2, cbFirst ? 0 : 1, cbFirst ? 1 : 0,
+                lumaComponentStride: 1, lumaOffset: 0,
+                alignment: descriptor.PrimaryFormat.Alignment,
+                endianness: descriptor.PrimaryFormat.Endianness,
+                containerBits: descriptor.PrimaryFormat.ContainerBits);
 
             var buffer = WorkingBuffer.Rent(descriptor.Width, descriptor.Height, format, pool);
             try
@@ -656,7 +660,14 @@ public static class ImageImporter
                 descriptor.Width, descriptor.Height, chromaPlane.Width, chromaPlane.Height,
                 chromaPlane.SubsamplingX, chromaPlane.SubsamplingY, descriptor.PrimaryFormat.ValidBits,
                 descriptor.Color.Matrix, descriptor.Color.FullRange, descriptor.Color.Chroma,
-                lumaRowStride: lumaStride, chromaRowStride: chromaStride);
+                 lumaRowStride: lumaStride, chromaRowStride: chromaStride,
+                chromaComponentStride: 1, cbOffset: 0, crOffset: 0,
+                lumaComponentStride: 1, lumaOffset: 0,
+                 cbRowStride: chromaPlane.RowStride / componentBytes,
+                crRowStride: crPlane.RowStride / componentBytes,
+                alignment: descriptor.PrimaryFormat.Alignment,
+                endianness: descriptor.PrimaryFormat.Endianness,
+                containerBits: descriptor.PrimaryFormat.ContainerBits);
 
             var buffer = WorkingBuffer.Rent(descriptor.Width, descriptor.Height, format, pool);
             try

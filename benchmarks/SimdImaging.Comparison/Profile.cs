@@ -700,7 +700,8 @@ internal static class Profile
             new Runner("公开 API Sepia()", () => { using var r = image.Pipe().Sepia().ToImage(); GC.KeepAlive(r); }),
             new Runner("裸内核 ApplyMatrixRgba8", () =>
             {
-                using var r = PointLut.ApplyMatrixRgba8(view, null, matrix);
+                using var r = WorkingBuffer.Rent(view.Width, view.Height, view.Format);
+                PointLut.ApplyMatrixRgba8Into(view, matrix, r.View, 0, view.Height, 0);
             }),
         };
 

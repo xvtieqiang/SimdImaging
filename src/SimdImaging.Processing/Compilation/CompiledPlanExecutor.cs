@@ -20,166 +20,83 @@ internal static class CompiledPlanExecutor
         ExecuteOptions? options = null, PlanObserver? observe = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
-        options ??= new ExecuteOptions();
+        if (plan.Backend != ExecutionBackend.Frame)
+            throw new InvalidOperationException($"Cannot run {plan.Backend} as a frame plan.");
+        var physical = plan.Physical;
+        options ??= physical.Defaults;
+        physical.RequireSource(source.Width, source.Height, source.Format);
+        options.CancellationToken.ThrowIfCancellationRequested();
+        if (physical.Sections.Count == 0)
+        {
+            var bytes = checked((long)source.Width * source.Height * source.Format.BytesPerPixel());
+            CheckBudget(options, checked(2 * bytes), "the empty frame plan copy");
+            using var copy = options.Workspace?.Reserve(bytes, "empty frame plan destination");
+            return Transforms.Copy(source, pool);
+        }
 
+        // A cached binding has no execution-owned state. A different degree or an observer needs a fresh
+        // binding, while a different account or cancellation token can reuse the existing layout.
+        if (physical.RequiresBinding(options, observe is not null))
+            physical = physical.Rebind(plan, options, observe is not null);
+        var budget = physical == plan.Physical ? plan.Workspace : WorkspacePlanner.Estimate(physical,
+            ExecutionBackend.Frame, plan.Width, plan.Height,
+            new SurfacePrefix(plan.Surface.Steps, plan.Surface.SourceLength, plan.Surface.ImportTarget is not null));
+        budget.Ensure(plan.Recipe, options);
+        using var reservation = options.Workspace?.Reserve(budget.BoundedBytes, "compiled frame");
+        var inner = options.Workspace is null && options.MaxWorkingBytes == 0 ? options
+            : options with { Workspace = null, MaxWorkingBytes = 0 };
         var current = source;
         var sourceBytes = checked((long)source.Width * source.Height * source.Format.BytesPerPixel());
         WorkingBuffer? owned = null;
-        IDisposable? retainedSourceLease = null;
-        var retainedSourceReserved = false;
-        var hasCompletedSection = false;
         try
         {
-            for (var sectionIndex = 0; sectionIndex < plan.Sections.Count; sectionIndex++)
+            foreach (var bound in physical.Sections)
             {
-                var section = plan.Sections[sectionIndex];
-                // The caller's original source remains live after the first section has produced an owned frame.
-                // Keep that baseline in the shared account while later sections operate on their own intermediates.
-                if (hasCompletedSection && !retainedSourceReserved)
+                options.CancellationToken.ThrowIfCancellationRequested();
+                var section = bound;
+                var state = bound.State;
+                var step = plan.Recipe.Steps[state.RecipeIndex];
+                if (current.Width != state.InputWidth || current.Height != state.InputHeight)
                 {
-                    retainedSourceLease = options.Workspace?.Reserve(sourceBytes, "compiled frame retained source");
-                    retainedSourceReserved = true;
-                    if (options.MaxWorkingBytes > 0 && sourceBytes >= options.MaxWorkingBytes)
-                        throw new InvalidOperationException(
-                            $"The retained source needs {sourceBytes} bytes, leaving no budget for the next frame section.");
+                    // Only a content-derived boundary can change the geometry after compilation.
+                    var (width, height) = step.Geometry.Map(current.Width, current.Height);
+                    state = state with { InputWidth = current.Width, InputHeight = current.Height,
+                        OutputWidth = width, OutputHeight = height, Sampling = null };
+                    section = PhysicalSection.Bind(state, step, bound.Operators, ExecutionBackend.Frame, inner,
+                        physical.Observe);
                 }
-
-                // A surface section runs in the entry, on the decoder's surface, before the source view exists —
-                // which is exactly why it cannot be part of this loop. Skipping it here is not an approximation:
-                // the view this executor was handed is already its output.
-                if (section.Kind == CompiledSectionKind.Surface)
-                    continue;
-
+                var bytes = checked(section.FrameBytes + (owned is null ? 0 : sourceBytes));
+                CheckBudget(options, bytes, step.Name);
+                using var extra = bytes > budget.BoundedBytes
+                    ? options.Workspace?.Reserve(bytes - budget.BoundedBytes, "content-dependent frame") : null;
                 WorkingBuffer next;
-                if (section.Kind == CompiledSectionKind.OperatorRun)
+                if (section.Run is { } run)
                 {
-                    var sectionObserver = observe is null
-                        ? null
-                        : new PlanObserver((index, name, view) => observe(section.FirstStep + index, name, view));
-                    var sectionOptions = options;
-                    if (hasCompletedSection && options.MaxWorkingBytes > 0)
-                        sectionOptions = options with
-                        {
-                            MaxWorkingBytes = options.MaxWorkingBytes - sourceBytes,
-                        };
-
-                    // The compiler already decided this run. Force the nested plan to make the same decision:
-                    // without this the section flag was dead metadata and the runtime re-decided from scratch,
-                    // so a compiled plan and a direct plan could fuse different runs.
-                    sectionOptions = sectionOptions with
-                    {
-                        AllowFusion = options.AllowFusion && section.Fused,
-                        ForceFusion = options.ForceFusion || section.Fused,
-                    };
-                    next = plan.SectionPlan(sectionIndex)!
-                        .ExecuteWithOptions(current, sectionOptions, pool, sectionObserver);
+                    PlanObserver? observer = observe is null ? null :
+                        (index, name, view) => observe(state.FirstStep + index, name, view);
+                    next = ProcessingPlan.ExecuteBound(run, current, inner, out _, pool, observer);
                 }
-                else if (section.Kind == CompiledSectionKind.Format)
-                {
-                    // The whole-image form is the only one that can allocate a buffer in another format. The
-                    // contract guarantees it exists for a step that declares an output format.
-                    var formatStep = (OperatorStep)plan.Recipe.Steps[section.RecipeIndex];
-                    var output = formatStep.Operator.Contract.Output.Format!.Value;
-                    var formatOld = (long)current.Width * current.Height * current.Format.BytesPerPixel();
-                    var formatNew = (long)current.Width * current.Height * output.BytesPerPixel();
-                    var formatWorkspace = formatStep.Operator.Contract.Workspace;
-                    var formatScratch = 0L;
-                    if (formatWorkspace.HasWholeImageEstimate ||
-                        formatWorkspace.PerCallEstimate is not null)
-                        formatScratch = checked(formatScratch
-                            + formatWorkspace.EstimateWholeImage(current.Width, current.Height, current.Format));
-                    if (formatWorkspace.HasPerWorkerEstimate)
-                    {
-                        var workers = formatStep.Operator.Contract.Requirements.Threading == ThreadSafety.SingleThread
-                            ? 1
-                            : Math.Min(RowParallel.ResolveDegree(options.MaxDegreeOfParallelism), current.Height);
-                        formatScratch = checked(formatScratch + checked(formatWorkspace.EstimatePerWorkerScratch(
-                            current.Width, current.Height, current.Height, current.Format) * workers));
-                    }
-                    var formatWorkingSet = checked(formatOld + formatNew + formatScratch);
-                    var totalFormatWorkingSet = checked(formatWorkingSet
-                        + (hasCompletedSection ? sourceBytes : 0L));
-                    CheckBudget(options, totalFormatWorkingSet, $"the format step '{formatStep.Name}'");
-                    using (options.Workspace?.Reserve(formatWorkingSet, "format transition"))
-                    {
-                        var degree = formatStep.Operator.Contract.Requirements.Threading == ThreadSafety.SingleThread
-                            ? 1
-                            : options.MaxDegreeOfParallelism;
-                        using var topLevel = RowParallel.EnterTopLevel(degree);
-                        next = formatStep.Second is { } second &&
-                               formatStep.Operator.Kernels.WholeImageSecond is { } two
-                            ? two(current, second)
-                            : formatStep.Operator.Kernels.WholeImage!(current);
-                    }
-                }
+                else if (section.FrameResize is { } resize)
+                    next = Resample.ExecuteBound(current, resize, pool, options.CancellationToken);
                 else
                 {
-                    var geometry = (GeometryStep)plan.Recipe.Steps[section.RecipeIndex];
-                    var oldBytes = (long)current.Width * current.Height * current.Format.BytesPerPixel();
-
-                    // Map is the exact output size when the step knows it and an upper bound when it does not (the
-                    // content-derived rules this build ships only crop). The declaration adds the step's own
-                    // scratch, so the ceiling is checked against everything the reshape can allocate — before the
-                    // allocation, not after it.
-                    var (width, height) = geometry.Geometry.Map(current.Width, current.Height);
-                    var geometryWorkspace = geometry.Descriptor.WorkspaceModel;
-                    var scratch = 0L;
-                    if (geometryWorkspace.HasWholeImageEstimate ||
-                        geometryWorkspace.PerCallEstimate is not null)
-                        scratch = checked(scratch
-                            + geometryWorkspace.EstimateWholeImage(width, height, current.Format));
-                    if (geometryWorkspace.HasPerWorkerEstimate)
+                    using var topLevel = RowParallel.EnterTopLevel(section.Degree);
+                    if (step is GeometryStep geometry) next = geometry.Reshape(current, pool);
+                    else
                     {
-                        var workers = geometry.Descriptor.Requirements.Threading == ThreadSafety.SingleThread
-                            ? 1
-                            : Math.Min(RowParallel.ResolveDegree(options.MaxDegreeOfParallelism), height);
-                        scratch = checked(scratch + checked(geometryWorkspace.EstimatePerWorkerScratch(
-                            width, height, height, current.Format) * workers));
-                    }
-                    var bytes = checked(oldBytes
-                        + ((long)width * height * current.Format.BytesPerPixel()) + scratch);
-                    var totalBytes = checked(bytes + (hasCompletedSection ? sourceBytes : 0L));
-                    CheckBudget(options, totalBytes, $"the geometry step '{geometry.Name}'");
-                    using (options.Workspace?.Reserve(bytes, "geometry transition"))
-                    {
-                        var degree = geometry.Descriptor.Requirements.Threading == ThreadSafety.SingleThread
-                            ? 1
-                            : options.MaxDegreeOfParallelism;
-                        using var topLevel = RowParallel.EnterTopLevel(degree);
-                        next = geometry.Reshape(current, pool);
+                        var format = (OperatorStep)step;
+                        var kernels = format.Operator.Kernels;
+                        next = format.Second is { } second && kernels.WholeImageSecond is { } two
+                            ? two(current, second) : kernels.WholeImage!(current);
                     }
                 }
-
                 owned?.Dispose();
                 owned = next;
                 current = next.View;
-                hasCompletedSection = true;
             }
+            return owned!;
         }
-        catch
-        {
-            try
-            {
-                owned?.Dispose();
-            }
-            finally
-            {
-                retainedSourceLease?.Dispose();
-            }
-            throw;
-        }
-
-        retainedSourceLease?.Dispose();
-
-        // An empty plan is still a request for a picture of the caller's own. Reserve the copy destination
-        // before renting it, just as the non-empty paths reserve their output before execution.
-        if (owned is not null)
-            return owned;
-
-        var copyBytes = checked((long)source.Width * source.Height * source.Format.BytesPerPixel());
-        CheckBudget(options, checked(sourceBytes + copyBytes), "the empty frame plan copy");
-        using (options.Workspace?.Reserve(copyBytes, "empty frame plan destination"))
-            return Transforms.Copy(source, pool);
+        catch { owned?.Dispose(); throw; }
     }
 
     /// <summary>
@@ -196,7 +113,11 @@ internal static class CompiledPlanExecutor
             throw new InvalidOperationException(
                 $"The compiler chose {plan.Backend}, so there is no tile walk to run ({plan.TileRefusal}).");
 
-        TileExecutor.Execute(plan.WholePlan, source, sink, tileWidth, tileHeight, options, pool);
+        var physical = plan.Physical;
+        physical.RequireSource(source.Width, source.Height, source.Format);
+        options ??= physical.Defaults;
+        TileExecutor.Execute(plan.WholePlan, source, sink, tileWidth, tileHeight, options, pool,
+            physical.RequiresBinding(options, false) ? null : physical.Region);
     }
 
     /// <summary>
@@ -210,50 +131,40 @@ internal static class CompiledPlanExecutor
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(source);
-        options ??= new ExecuteOptions();
-
         if (plan.Backend != ExecutionBackend.Stream)
-            throw new InvalidOperationException(
-                $"The compiler chose {plan.Backend}, so there is no stream chain to build " +
-                $"({plan.StreamRefusal}).");
-
-        var owned = new List<IDisposable>();
+            throw new InvalidOperationException($"Cannot build a pull chain for {plan.Backend} ({plan.StreamRefusal}).");
+        var physical = plan.Physical;
+        options ??= physical.Defaults;
+        physical.RequireSource(source.Width, source.Height, source.Format);
+        if (physical.RequiresBinding(options, false)) physical = physical.Rebind(plan, options, false);
+        var budget = physical == plan.Physical ? plan.Workspace : WorkspacePlanner.Estimate(physical,
+            ExecutionBackend.Stream, plan.Width, plan.Height, SurfacePrefix.None);
+        budget.Ensure(plan.Recipe, options);
+        options.CancellationToken.ThrowIfCancellationRequested();
+        var owned = new List<IDisposable>(physical.Sections.Count + 1);
         IRowSource current = source;
         try
         {
-            for (var sectionIndex = 0; sectionIndex < plan.Sections.Count; sectionIndex++)
+            // The pull chain and its transfer buffer overlap. Reserve their sum before constructing any stage.
+            var account = options.Workspace;
+            if (account is not null) owned.Add(account.Reserve(budget.BoundedBytes, "compiled stream"));
+            var inner = options with { Workspace = null, MaxWorkingBytes = 0 };
+            foreach (var section in physical.Sections)
             {
-                var section = plan.Sections[sectionIndex];
-                if (section.Kind == CompiledSectionKind.Format)
-                    throw new InvalidOperationException(
-                        "A format-changing section has no row form; the compiler must not choose Stream for it.");
-                if (section.Kind == CompiledSectionKind.Surface)
-                    throw new InvalidOperationException(
-                        "A surface section has no row form; the compiler must not choose Stream for it.");
-
-                if (section.Kind == CompiledSectionKind.OperatorRun)
-                {
-                    // The caller's pool reaches the stream windows too: a stage that silently fell back to the shared
-                    // pool would be invisible to a counting or limiting pool the caller passed in for exactly this.
-                    var stage = new PlanRowSource(plan.SectionPlan(sectionIndex)!, current, options, pool);
-                    owned.Add(stage);
-                    current = stage;
-                    continue;
-                }
-
-                var geometry = (GeometryStep)plan.Recipe.Steps[section.RecipeIndex];
-                var next = geometry.Wrap!(current, pool, options);
-                if (next is IDisposable disposable)
-                    owned.Add(disposable);
+                var state = section.State;
+                if (current.Width != state.InputWidth || current.Height != state.InputHeight || current.Format != state.InputFormat)
+                    throw new InvalidOperationException("A row stage returned a different shape from its contract.");
+                var next = section.Rows is { } rows ? new PlanRowSource(rows, current, inner, pool)
+                    : section.Sampling is { } sampling ? new ResizeRowSource(current, sampling, inner, section.StreamResize, pool)
+                    : ((GeometryStep)plan.Recipe.Steps[state.RecipeIndex]).Wrap!(current, pool, inner);
+                if (next is IDisposable disposable && !ReferenceEquals(next, current)) owned.Add(disposable);
                 current = next;
             }
-
-            return new OwnedRowChain(current, owned);
+            return new OwnedRowChain(current, owned, account, physical.TransferRows);
         }
         catch
         {
-            for (var i = owned.Count - 1; i >= 0; i--)
-                owned[i].Dispose();
+            ReleaseStages(owned);
             throw;
         }
     }
@@ -271,7 +182,25 @@ internal static class CompiledPlanExecutor
             throw new InvalidOperationException(
                 $"The compiler chose {plan.Backend}, so there is no region run ({plan.RegionRefusal}).");
 
-        return RegionExecutor.Execute(plan.WholePlan, source, region, destination, options, pool);
+        var physical = plan.Physical;
+        physical.RequireSource(source.Width, source.Height, source.Format);
+        options ??= physical.Defaults;
+        var bound = physical.Region!;
+        if (bound.Target != region || physical.RequiresBinding(options, false))
+            bound = PhysicalRows.Bind(plan.WholePlan, source.Width, source.Height, source.Format, options, region);
+        return RegionExecutor.Execute(plan.WholePlan, source, region, destination, options, pool, bound);
+    }
+
+    // The account is first in the list and must be returned even if an upstream pool throws on disposal.
+    private static void ReleaseStages(List<IDisposable> owned)
+    {
+        Exception? failure = null;
+        for (var i = owned.Count - 1; i >= 0; i--)
+        {
+            try { owned[i].Dispose(); }
+            catch (Exception error) { failure ??= error; }
+        }
+        if (failure is not null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
     }
 
     private static void CheckBudget(ExecuteOptions options, long bytes, string what)
@@ -286,8 +215,12 @@ internal static class CompiledPlanExecutor
     /// the <see cref="IRowSource"/> it was given. An empty plan has no stages, and that is the case this wrapper used
     /// to skip — which made "dispose what BuildChain returned" mean "dispose the caller's decoder".
     /// </summary>
-    internal sealed class OwnedRowChain(IRowSource inner, List<IDisposable> owned) : IRowSource, IDisposable
+    internal sealed class OwnedRowChain(IRowSource inner, List<IDisposable> owned, WorkspaceManager? account,
+        int transferRows) : IRowSource, IDisposable
     {
+        internal WorkspaceManager? ReservedAccount => account;
+        internal int TransferRows => transferRows;
+        internal PlanRowSource? PackedOutput => transferRows == 0 ? (PlanRowSource)inner : null;
         public int Width => inner.Width;
         public int Height => inner.Height;
         public WorkingFormat Format => inner.Format;
@@ -302,8 +235,8 @@ internal static class CompiledPlanExecutor
                 var bands = 0;
                 foreach (var stage in owned)
                 {
-                    if (stage is PlanRowSource rows && rows.Bands > bands)
-                        bands = rows.Bands;
+                    if (stage is PlanRowSource rows) bands = Math.Max(bands, rows.Bands);
+                    if (stage is ResizeRowSource resize) bands = Math.Max(bands, resize.Batches);
                 }
 
                 return bands;
@@ -317,8 +250,7 @@ internal static class CompiledPlanExecutor
             if (_disposed)
                 return;
             _disposed = true;
-            for (var i = owned.Count - 1; i >= 0; i--)
-                owned[i].Dispose();
+            ReleaseStages(owned);
         }
     }
 }

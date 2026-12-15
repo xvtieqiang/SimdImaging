@@ -47,14 +47,14 @@ Not in scope: codecs (SimdCodecs owns them), video codecs, text rendering, GPU b
   both namespaces. The names differ, so no alias directives and no qualification noise.
 - No shipped package uses another's internals; shared code is source-shared under `src/Shared`.
 - File-level streaming is a **source/sink seam, not a second executor**: `IRowSource` / `IRowSink` live in
-  Abstractions, and `FusedExecutor.RunWindow` serves both the whole-image and the band-pump path, which is why the
-  two are byte-identical. A plan that cannot stream is refused by `ProcessingPlan.CanStream` and reported, never
-  approximated — `Global`, `Composite`, steps whose kernel reads the whole image (Mirror / Wrap convolution) and
-  steps declaring per-call or source-order state are the four refusals that exist today.
-- **The same window loop serves three sources**: whole image, forward rows (`IRowSource`), and rectangles
-  (`IRegionSource`). A region run hands each window to `FusedExecutor.RunWindow` as a standalone image
-  (`band 0`, `bandRows = window height`), so no kernel knows the difference — and a plan that cannot stream cannot
-  run over a region either. A region target is refused, never materialised: the whole-file path is `Load`.
+  Abstractions. `RowChainGroup` / `RowChain` serve frames, forward rows and regions; source adapters only supply
+  rows. A plan that cannot stream is refused by `ProcessingPlan.CanStream` and reported, never approximated ?
+  `Global`, `Composite`, whole-source kernels (Mirror / Wrap convolution), and per-call or source-order state
+  remain semantic boundaries.
+- **The same row state machine serves three sources**: whole image, forward rows (`IRowSource`), and rectangles
+  (`IRegionSource`). Regions retain the original image height and source coordinates, so clamping happens at
+  real image edges. A plan that cannot stream cannot run over a region either. A region target is refused,
+  never materialised: the whole-file path is `Load`.
 - **Operator methods have one declaration.** `ImageOpPipeline<TSelf>` holds every operator that compiles to a plan
   step, and both `ImagePipeline` and `ImageTranscode` inherit it; adding an operator means adding it there once. The
   geometry and composite operators stay on `ImagePipeline` because they are not same-size plan steps.
@@ -100,6 +100,9 @@ Not in scope: codecs (SimdCodecs owns them), video codecs, text rendering, GPU b
   `Avx2.PermuteVar8x32`, `1.20×`) — that is quoting a term, not mixing languages.
 
 ## Build and test
+
+Keep temporary verification files and logs inside the repository's ignored `obj/` or the existing test artifact
+directories. Point `TMPDIR`, `TEMP` and `TMP` there when running gates; do not write task artifacts to the C: drive.
 
 ```bash
 bash benchmarks/gates.sh                          # all gates: build + tests + public-API snapshot (~1 min)
@@ -188,8 +191,10 @@ bash tests/SimdImaging.AotSmoke/run.sh            # needs the C++ workload (see 
 - Integer pipelines are byte-exact across SIMD tiers and platforms. Float pipelines freeze the operation
   order and use single-rounding FMA; no reassociation, no `Vector.Sum` for pixel values.
 - Never regenerate a golden to make a test pass.
-- Resident memory is budgeted, never unbounded: the thread-local float scratch keeps at most 64 MB idle
-  (32 MB per buffer) and the weight-table cache 8 MB, both reported by `MemoryBudget.Snapshot()`. Limits
+- Resident memory is budgeted, never unbounded: execution-owned float scratch shares a global 64 MB idle
+  budget across released worker leases (`SetExecutionScratchLimit`). Direct-call thread-local scratch keeps
+  at most 64 MB per thread (32 MB per buffer); the weight-table cache keeps 8 MB. `MemoryBudget.Snapshot()`
+  reports these scopes separately, and `Trim()` clears idle execution leases as well as caller-local scratch. Limits
   bound what is **kept**, never what is handed out — an 8K scratch is allocated and then dropped, not
   refused. Any operator that allocates more than a row buffer must say so through `PlanStep.Scratch`, or
   `MemoryEstimator` reports a working set that is short by exactly that much.
@@ -202,14 +207,15 @@ bash tests/SimdImaging.AotSmoke/run.sh            # needs the C++ workload (see 
 
 ## Execution model rules
 
-Consecutive band-able steps are **fused** by default: each segment runs through band windows (two per worker)
-with the halo accumulated along the chain, and the output is byte-identical to the step-by-step path —
-`ExecuteOptions.AllowFusion = false` restores it, and a `PlanObserver` forces it because the observer has to see
-every full-size intermediate. Consecutive `AddPointLut` steps fold into a single 4×256 table and run in one
-pass (Rgba8 only). Band-safety is per operator and not guessable: `Vignette` derives its falloff from the centre
-of the view it is given, so slicing it into bands yields one ellipse per band. It has to run `Global` — and an
-operator that reads its own view's height is not bandable at all, which is why the fused executor hands every
-step a view anchored at the same `winTop`.
+Consecutive band-able steps are **fused** by default through the common row chain: every step keeps only
+its own `2*HaloY` input tail, and the chain reuses two bulk windows. A single owner produces each intermediate
+output row once; column boundaries still repeat horizontal support. `RowChainGroup.Plan` supplies the same
+layout to execution and estimation. Whole-image owners dispatch once; forward and region inputs publish one
+source block and synchronise once per block. A cumulative halo over 32 no longer splits the chain.
+`ExecuteOptions.AllowFusion = false` restores stepwise execution, and `PlanObserver` forces it to see every
+full-size intermediate. Consecutive `AddPointLut` steps fold into a single 4?256 table and run in one pass
+(Rgba8 only). Band-safety is per operator: `Vignette` reads its view's centre and stays `Global`. A kernel
+whose output depends on its supplied view's dimensions cannot be declared local without an explicit context.
 
 **A step's declared halo must equal the operator's real support.** Fusion changes the failure mode of an
 understated halo from "seam at the band edge" to "the neighbouring real rows are read instead of clamped
@@ -268,7 +274,7 @@ same operator is 1.20× at 1080p and 0.77× at 640×480 — that is not arithmet
 (same-process, interleaved) and **0.24×** under `cores` (subprocess-isolated, min of 21 rounds). Say which
 protocol a number came from, or the number means nothing.
 
-**NativeAOT is verified on both tiers** (`run.sh`: 88 hash entries, 59 of them required). `run.sh` publishes twice — `-p:IlcInstructionSet=avx2` and the default
+**NativeAOT is verified on both tiers** (`run.sh` checks required operator names before comparing hashes). `run.sh` publishes twice — `-p:IlcInstructionSet=avx2` and the default
 SSE2 baseline — and both binaries produce byte-identical PNG/JPEG output **and** byte-identical geometry
 output (crop, bicubic/Lanczos3 resize, 16-bit resize, rotate, flip, pad, composite) to the JIT run. The tier
 line proves it: the AVX2 publish reports `avx2=True`, the default one `avx2=False`, both `dynamic-code=False`.
@@ -284,4 +290,3 @@ measurement. M5 is the precedent: two of its seven criteria are recorded as not 
 **Status never lives in this file.** Milestones are `docs/architecture.md` §11, phases (P0–P6) are §13, and
 what is missing or deliberately not done is `docs/known-gaps.md`. A progress table here would be a second copy
 of the same facts, and the copy in the file nobody re-reads is the one that goes stale.
-

@@ -56,11 +56,8 @@ public sealed record ExecuteOptions
     /// Fuse regardless of what the plan would decide for itself.
     /// </summary>
     /// <remarks>
-    /// The executor picks per plan: a segment containing a small kernel fuses, and a chain of expensive steps fuses
-    /// only when the intermediates it avoids are large (see <c>ProcessingPlan.ShouldFuse</c>, which lists the
-    /// measurements). This switch exists because that decision is a heuristic and the fused path still needs to be
-    /// reachable on demand — the equivalence tests use it to hold the two paths byte-identical on inputs the
-    /// heuristic would otherwise route stepwise.
+    /// Keep each legal run together even when the estimated overlap and dispatch costs favour a cut.
+    /// This still respects semantic boundaries, observers, disabled fusion and working-set admission.
     /// </remarks>
     public bool ForceFusion { get; init; }
 

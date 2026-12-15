@@ -3,6 +3,7 @@ using SimdImaging.Abstractions;
 using SimdImaging.Processing;
 using SimdImaging.Processing.Compilation;
 using SimdImaging.Processing.Geometry;
+using SimdImaging.Processing.Internal;
 
 namespace SimdImaging;
 
@@ -111,6 +112,8 @@ public sealed class ImageBatch : ImageOpPipeline<ImageBatch>, IDisposable
         ObjectDisposedException.ThrowIf(_finished, this);
         _finished = true;
         options ??= new BatchOptions();
+        ArgumentOutOfRangeException.ThrowIfNegative(options.BandRows);
+        var parallelism = RowParallel.BatchDegrees(_sources.Count, options.MaxDegreeOfParallelism);
 
         var first = _sources[0];
         var workspace = options.Workspace ?? new WorkspaceManager(options.MaxWorkingBytes);
@@ -129,7 +132,7 @@ public sealed class ImageBatch : ImageOpPipeline<ImageBatch>, IDisposable
             {
                 Workspace = workspace,
                 MaxWorkingBytes = options.MaxWorkingBytes,
-                MaxDegreeOfParallelism = 0, // the batch bounds its own outer parallelism; each frame stays scalar
+                MaxDegreeOfParallelism = parallelism.Rows,
                 CancellationToken = options.CancellationToken,
             },
         };
@@ -137,61 +140,62 @@ public sealed class ImageBatch : ImageOpPipeline<ImageBatch>, IDisposable
         // An empty chain is an identity batch: each result is a clone of its source, still a distinct image.
         CompiledExecutionPlan? compiled = null;
         if (!_recipe.IsEmpty)
+        {
+            using var planningDegree = RowParallel.LimitDegree(parallelism.Rows);
             compiled = PipelineCompiler.Compile(_recipe.Build(), compileOptions);
+        }
 
         var results = new Image?[_sources.Count];
         var errors = new Exception?[_sources.Count];
-        var degree = options.MaxDegreeOfParallelism;
-
-        Parallel.For(0, _sources.Count,
-            new ParallelOptions
-            {
-                CancellationToken = options.CancellationToken,
-                MaxDegreeOfParallelism = degree > 0 ? degree : -1,
-            },
-            i =>
-            {
-                try
+        try
+        {
+            Parallel.For(0, _sources.Count,
+                new ParallelOptions
                 {
-                    var source = _sources[i];
-                    if (compiled is null)
+                    CancellationToken = options.CancellationToken,
+                    MaxDegreeOfParallelism = parallelism.Images,
+                },
+                i =>
+                {
+                    using var frameDegree = RowParallel.LimitDegree(parallelism.Rows);
+                    try
                     {
-                        results[i] = source.Clone(_pool);
-                        return;
-                    }
+                        var source = _sources[i];
+                        if (compiled is null)
+                        {
+                            var bytes = source.Surface?.Length
+                                ?? checked((long)source.Width * source.Height * source.Format.BytesPerPixel());
+                            using var reservation = workspace.Reserve(bytes, "identity batch result");
+                            results[i] = source.Clone(_pool);
+                            return;
+                        }
 
-                    // The plan's surface run happens before the executor, on this source's own planes: a surface
-                    // section has no frame form, so the executor skips it and the view it is handed is that run's
-                    // output. Skipping the run here would drop the geometry the plan names.
-                    var working = source.RunSurfacePrefix(compiled, _pool);
-                    if (compiled.Recipe.Count > 0 && compiled.Surface.Steps.Count == compiled.Recipe.Count)
+                        results[i] = source.ExecuteCompiledImage(compiled, compileOptions.Execute, _pool);
+                    }
+                    catch (OperationCanceledException) when (options.CancellationToken.IsCancellationRequested)
                     {
-                        results[i] = working;
-                        return;
+                        // Swallowing this turns a cancel into a BatchFailure and lets the remaining items keep
+                        // running until Parallel.For notices the same token; the caller asked to stop, so stop.
+                        throw;
                     }
-
-                    var buffer = CompiledPlanExecutor.ExecuteFrame(
-                        compiled, working[0].Pixels.View, _pool, compileOptions.Execute);
-                    results[i] = working.ReplaceBuffer(buffer);
-                    if (!ReferenceEquals(working, source))
-                        working.Dispose();
-                }
-                catch (OperationCanceledException) when (options.CancellationToken.IsCancellationRequested)
-                {
-                    // Swallowing this turns a cancel into a BatchFailure and lets the remaining items keep
-                    // running until Parallel.For notices the same token; the caller asked to stop, so stop.
-                    throw;
-                }
-                catch (OutOfMemoryException)
-                {
-                    // The next source allocates the same buffers and fails the same way.
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    errors[i] = ex;
-                }
-            });
+                    catch (OutOfMemoryException)
+                    {
+                        // The next source allocates the same buffers and fails the same way.
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        errors[i] = ex;
+                    }
+                });
+        }
+        catch
+        {
+            // Completed outputs belong to this call until BatchResult transfers them. Cancellation or a fatal
+            // worker error cannot leave those already-produced frames waiting for a finalizer.
+            foreach (var result in results) result?.Dispose();
+            throw;
+        }
 
         var images = new List<Image>(_sources.Count);
         var failures = new List<BatchFailure>();
@@ -213,7 +217,8 @@ public sealed class ImageBatch : ImageOpPipeline<ImageBatch>, IDisposable
 /// <summary>Knobs for one <see cref="ImageBatch.Run"/> call.</summary>
 public sealed record BatchOptions
 {
-    /// <summary>Maximum images processed at once. 0 lets the runtime size the pool.</summary>
+    /// <summary>Maximum images processed at once. 0 uses the available row degree. That degree is divided
+    /// between concurrent images and each image's row workers, so they share one parallel budget.</summary>
     public int MaxDegreeOfParallelism { get; init; }
 
     /// <summary>

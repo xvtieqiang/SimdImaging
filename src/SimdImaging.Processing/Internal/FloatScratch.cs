@@ -20,7 +20,7 @@ namespace SimdImaging.Processing.Internal;
 /// which is exactly what the thread-local design exists to avoid.
 /// </para>
 /// </summary>
-internal static class FloatScratch
+internal static partial class FloatScratch
 {
     /// <summary>Idle bytes one thread may keep.</summary>
     /// <remarks>
@@ -36,8 +36,15 @@ internal static class FloatScratch
 
     private const int MaxRetained = 8;
 
-    internal static long RetainedBytesLimit = DefaultRetainedBytes;
-    internal static long BufferBytesLimit = DefaultBufferBytes;
+    [ThreadStatic] private static (long Retained, long Buffer)? _limits;
+    internal static long RetainedBytesLimit => _limits?.Retained ?? DefaultRetainedBytes;
+    internal static long BufferBytesLimit => _limits?.Buffer ?? DefaultBufferBytes;
+
+    internal static void SetLimits(long retained, long buffer)
+    {
+        _limits = (retained, buffer);
+        Trim();
+    }
 
     [ThreadStatic]
     private static List<float[]>? _free;
@@ -133,7 +140,7 @@ internal static class FloatScratch
 
         // Too large to keep: the caller takes the reallocating path rather than pinning a buffer the size
         // of the image for the life of the process.
-        if (bytes > BufferBytesLimit)
+        if (bytes > BufferBytesLimit || bytes > RetainedBytesLimit)
         {
             _evictions++;
             return;
@@ -169,8 +176,7 @@ internal static class FloatScratch
     internal static void ResetForTests()
     {
         Trim();
-        RetainedBytesLimit = DefaultRetainedBytes;
-        BufferBytesLimit = DefaultBufferBytes;
+        _limits = null;
         _hits = 0;
         _misses = 0;
         _allocations = 0;

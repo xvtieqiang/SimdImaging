@@ -75,23 +75,20 @@ public sealed class WorkspacePlanTests
     [Fact]
     public void CompileTimePredictionUsesTheBandTheExecutorWillPick()
     {
-        // 512×4000: the policy band is 250 rows, and a zero-halo fused section is smaller still (the cache band, 16
-        // rows at 512 wide). A prediction built on a literal 128 is neither the band the executor picks nor an upper
-        // bound on it; the compiler passes BandRows through and lets the estimator resolve the same rule.
-        const int width = 512;
-        const int height = 4000;
-        var plan = PipelineCompiler.Compile(Recipe(PlanOps.Invert(), PlanOps.Contrast(1.1f)),
-            FrameOptions(width, height));
-        var fused = plan.Sections[0].Fused;
-
-        var resolved = MemoryEstimator.Estimate(width, height, WorkingFormat.Rgba8, plan.Steps,
-            new ExecuteOptions { AllowFusion = fused }, bandRows: 0);
-        var literal128 = MemoryEstimator.Estimate(width, height, WorkingFormat.Rgba8, plan.Steps,
-            new ExecuteOptions { AllowFusion = fused }, ProcessingPlan.DefaultBandRows);
-
+        const int width = 512, height = 4000;
+        var options = new ExecuteOptions { MaxDegreeOfParallelism = 4 };
+        var plan = PipelineCompiler.Compile(Recipe(PlanOps.Invert(), PlanOps.Grayscale()),
+            FrameOptions(width, height) with { Execute = options });
+        plan.Sections[0].Fused.ShouldBeTrue();
+        var resolved = MemoryEstimator.Estimate(width, height, WorkingFormat.Rgba8, plan.Steps, options);
+        var literal128 = MemoryEstimator.Estimate(width, height, WorkingFormat.Rgba8, plan.Steps, options,
+            ProcessingPlan.DefaultBandRows);
         plan.Workspace.BoundedBytes.ShouldBe(resolved.PeakBytes);
-        resolved.PeakBytes.ShouldBeLessThan(literal128.PeakBytes,
-            "the resolved band is 16 rows here, so charging 128 describes a window nothing will rent");
+        resolved.PlanScratchBytes.ShouldBeLessThan(literal128.PlanScratchBytes);
+        using var source = WorkingBuffer.Rent(width, height, WorkingFormat.Rgba8);
+        var pool = new SimdImaging.Processing.Fusion.CountingPool(ArrayPixelPool.Shared);
+        using var actual = CompiledPlanExecutor.ExecuteFrame(plan, source.View, pool, options);
+        pool.PeakBytes.ShouldBe(resolved.OutputBytes + resolved.PlanScratchBytes);
     }
 
     [Fact]
@@ -234,9 +231,14 @@ public sealed class WorkspacePlanTests
             .Sum(term => term.Bytes);
 
         var source = new EmptySource(128, 96);
-        using var rows = new ResizeRowSource(source, 64, 40, Resampler.Bicubic, new ExecuteOptions());
-
+        var producer = plan.Physical.Sections[0].Rows!;
+        var resize = plan.Physical.Sections[1];
+        using var upstream = new PlanRowSource(producer, source, new ExecuteOptions(), null);
+        using var rows = new ResizeRowSource(upstream, resize.Sampling!.Value, new ExecuteOptions(), resize.StreamResize);
+        using var standalone = new ResizeRowSource(source, 64, 40, Resampler.Bicubic, new ExecuteOptions());
         reported.ShouldBe(rows.ResidentBytes);
+        reported.ShouldBeLessThan(standalone.ResidentBytes);
+        plan.Workspace.Terms.ShouldNotContain(term => term.Kind == WorkspaceTermKind.ResizeStaging);
         plan.Workspace.Unmanaged.ShouldNotBeEmpty();
     }
 
@@ -321,13 +323,8 @@ public sealed class WorkspacePlanTests
         regionPlan.Backend.ShouldBe(ExecutionBackend.Region);
         regionPlan.Workspace.Terms.Single(term => term.Kind == WorkspaceTermKind.OperatorScratchPeak)
             .Bytes.ShouldBe(2048);
-        // Two steps: source window, output window and one intermediate. The second ping-pong slot exists only from
-        // three steps on, and neither the estimate nor the executor rents it before then.
-        var runtimeRegionBytes = WorkingSetBudget.Measure(regionPlan.Steps,
-            new ExecuteOptions { MaxDegreeOfParallelism = 1 }, 64, 40, 32, 20,
-            WorkingFormat.Rgba8, windows: 3, out var undeclared);
-        runtimeRegionBytes.ShouldBe((long)3 * 32 * 20 * WorkingFormat.Rgba8.BytesPerPixel() + 2048);
-        undeclared.ShouldBe(0);
+        // The default point block is one quarter of the 20-row target, capped by the row budget.
+        var runtimeRegionBytes=(long)2*32*5*WorkingFormat.Rgba8.BytesPerPixel()+2048;
         var targetBytes = (long)32 * 20 * WorkingFormat.Rgba8.BytesPerPixel();
         regionPlan.Workspace.BoundedBytes.ShouldBe(targetBytes + runtimeRegionBytes);
 
@@ -342,7 +339,7 @@ public sealed class WorkspacePlanTests
         tilePlan.Backend.ShouldBe(ExecutionBackend.Tile);
         tilePlan.Workspace.Terms.Single(term => term.Kind == WorkspaceTermKind.OperatorScratchPeak)
             .Bytes.ShouldBe(2048);
-        var runtimeTileWindows = (long)3 * 32 * 20 * WorkingFormat.Rgba8.BytesPerPixel();
+        var runtimeTileWindows = (long)2 * 32 * 5 * WorkingFormat.Rgba8.BytesPerPixel();
         tilePlan.Workspace.BoundedBytes.ShouldBe(targetBytes + runtimeTileWindows + 2048);
     }
 
