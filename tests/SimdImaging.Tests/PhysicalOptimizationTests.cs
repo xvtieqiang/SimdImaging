@@ -24,7 +24,24 @@ public sealed class PhysicalOptimizationTests
         layout.Horizontal.Visits.ShouldBe(1534 * 9);
         layout.Vertical.Visits.ShouldBe(1534 * 9);
         layout.Horizontal.Uniform.ShouldBe(0);
-        if (System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated) layout.Horizontal.Paired.ShouldBeGreaterThan(0);
+        // Pair-broadcast coefficients require two RGBA pixels in a 256-bit vector. The 128-bit
+        // kernel uses independent indexed phases; the scalar tier keeps every visit in Single.
+        if (System.Runtime.Intrinsics.Vector256.IsHardwareAccelerated)
+        {
+            layout.Horizontal.Paired.ShouldBeGreaterThan(0);
+            layout.Horizontal.Indexed.ShouldBe(0);
+        }
+        else
+        {
+            layout.Horizontal.Paired.ShouldBe(0);
+            if (System.Runtime.Intrinsics.Vector128.IsHardwareAccelerated)
+                layout.Horizontal.Indexed.ShouldBeGreaterThan(0);
+            else
+            {
+                layout.Horizontal.Indexed.ShouldBe(0);
+                layout.Horizontal.Single.ShouldBe(layout.Horizontal.Visits);
+            }
+        }
         var legacy = new ScheduleMachine(2, rates.Teams!.Select(t => t with { Kernels = null }).ToArray());
         legacy.Price(layout.Horizontal, 0, 0, 4, 1).ShouldBe(legacy.Price(layout.Horizontal.Visits, 0, 0, 4, 1));
     }

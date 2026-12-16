@@ -645,6 +645,20 @@ foreach (var format in new[] { WorkingFormat.Rgba8, WorkingFormat.Rgba16, Workin
     using var compact = stripInput.Pipe().Invert().Brightness(0.125f).Contrast(1.25f).Gamma(1.1f).Posterize(11)
         .GaussianBlur(3f).BoxBlur(3).Resize(stripInput.Width / 2, 23, Resampler.Bicubic).ToImage();
     Console.WriteLine($"plan.compact.{format} sha={Hash(compact.WritablePixels)}");
+    // A certified point chain runs in place without an intermediate pixel window. Its tables and
+    // matrix kernels are shared by every tier and ILC; the odd width keeps the AVX2 tail overlap.
+    var pointPlan = new ProcessingPlan { BandRows = 7 }
+        .Add(PlanOps.Saturation(1.6f)).Add(PlanOps.Grayscale()).Add(PlanOps.Invert())
+        .Add(PlanOps.Brightness(0.05f)).Add(PlanOps.Sepia(0.7f));
+    using (var pointFused = stripInput.ApplyWithOptions(pointPlan,
+        new ExecuteOptions { ForceFusion = true, MaxDegreeOfParallelism = 4 }))
+    using (var pointSteps = stripInput.ApplyWithOptions(pointPlan,
+        new ExecuteOptions { AllowFusion = false, MaxDegreeOfParallelism = 1 }))
+    {
+        if (!pointFused.WritablePixels.SequenceEqual(pointSteps.WritablePixels))
+            throw new InvalidOperationException("The in-place point chain changed bytes.");
+        Console.WriteLine($"point.inplace.{format} sha={Hash(pointFused.WritablePixels)}");
+    }
     var costed = new ProcessingPlan().Add(PlanOps.GaussianBlur(4)).Add(PlanOps.BoxBlur(18))
         .Add(PlanOps.GaussianBlur(3)).Add(PlanOps.BoxBlur(12));
     using var partitioned = stripInput.ApplyWithOptions(costed, new ExecuteOptions { MaxDegreeOfParallelism = 5 });
@@ -878,6 +892,27 @@ using (var rlm = image.Pipe().RichardsonLucyMotion(7, 30f, 2).ToImage())
 
 using (var sharpened = image.Pipe().Sharpen(0.6f, 1f).ToImage())
     Console.WriteLine($"sharpen sha={Hash(sharpened.WritablePixels)}");
+
+// Above the 64K-pixel combine-table floor: the single call takes the table path through
+// TwoInputLut.Applies, and a fused banded chain prepares the table in RowChainGroup and writes
+// rows through SharpenInto/RowInto. Both must keep the same bytes under every tier and ILC.
+using (var largeSharpen = Image.Create(320, 240, WorkingFormat.Rgba8))
+{
+    var largePixels = largeSharpen.WritablePixels;
+    for (var i = 0; i < largePixels.Length; i++) largePixels[i] = (byte)((i * 37 + i / 17) & 0xFF);
+    using var sharpLarge = largeSharpen.Pipe().Sharpen(0.6f, 1f).ToImage();
+    Console.WriteLine($"sharpen.large sha={Hash(sharpLarge.WritablePixels)}");
+
+    var sharpPlan = new ProcessingPlan { BandRows = 32 }
+        .Add(PlanOps.Invert()).Add(PlanOps.Sharpen(0.5f, 1f)).Add(PlanOps.Contrast(1.2f));
+    using var fusedSharp = largeSharpen.ApplyWithOptions(sharpPlan,
+        new ExecuteOptions { ForceFusion = true, MaxDegreeOfParallelism = 4 });
+    using var stepSharp = largeSharpen.ApplyWithOptions(sharpPlan,
+        new ExecuteOptions { AllowFusion = false, MaxDegreeOfParallelism = 1 });
+    if (!fusedSharp.WritablePixels.SequenceEqual(stepSharp.WritablePixels))
+        throw new InvalidOperationException("The fused sharpen chain changed bytes.");
+    Console.WriteLine($"sharpen.fused sha={Hash(fusedSharp.WritablePixels)}");
+}
 
 // Channel-at-a-time deconvolution writes each working format directly; an 8-bit hash alone cannot cover
 // the ushort and float writers or their preservation of alpha.

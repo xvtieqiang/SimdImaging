@@ -13,6 +13,7 @@ internal sealed class RowChainGroup : IDisposable, RowChain.IRowInput
     {
         internal long ScratchBytes => Scratch.PeakBytes;
         internal bool BorrowSource { get; init; }
+        internal bool InPlace { get; init; }
         internal int Undeclared => Scratch.Undeclared;
     }
     private readonly Layout _layout;
@@ -45,15 +46,18 @@ internal sealed class RowChainGroup : IDisposable, RowChain.IRowInput
         if (!pumped && hx == 0 && hy == 0)
         {
             var blocks = 1 + (height - 1) / block;
-            var windowBytes = checked((long)width * block * pixelBytes);
-            var maximum = Math.Min(Math.Min(resolved, blocks), (int)Math.Max(1, (32L << 20) / windowBytes));
+            var inPlace = RowChain.AllInPlace(steps, first, count);
+            var windowBytes = inPlace ? 0L : checked((long)width * block * pixelBytes);
+            var maximum = Math.Min(resolved, blocks);
+            if (!inPlace)
+                maximum = Math.Min(maximum, (int)Math.Max(1, (32L << 20) / windowBytes));
             Layout chosen = default;
             var score = double.PositiveInfinity;
             for (var workers = maximum; workers >= 1; workers = workers > 16 ? workers / 2 : workers - 1)
             {
                 var temporary = RowChain.BindScratch(steps, first, count, width, height, block, format, workers, width);
-                var layout = new Layout(true, workers, width, width, block, 0, 0, block,
-                    checked(windowBytes * workers), temporary, default);
+                var layout = new Layout(true, workers, width, width, inPlace ? 0 : block, 0, 0, block,
+                    checked(windowBytes * workers), temporary, default) { InPlace = inPlace };
                 if (workers > 1 && checked(layout.WindowBytes + temporary.PeakBytes) > available) continue;
                 var price = ScheduleCost.Columns(steps, first, count, width, targetHeight, format, layout, pumped, bounds);
                 visit?.Invoke(layout, price);
@@ -112,7 +116,7 @@ internal sealed class RowChainGroup : IDisposable, RowChain.IRowInput
     }
 
     private static bool CanShareInput(int owners, int haloY, int width, int capacity, RowChain.Storage storage) =>
-        owners == 1 && haloY == 0 && width <= capacity && !storage.BorrowFirst;
+        owners == 1 && haloY == 0 && width <= capacity && (storage.Windows > 0 || !storage.BorrowFirst);
 
     internal RowChainGroup(RowChain.IRowInput input,PixelView? frame,IReadOnlyList<PlanStep> steps,
         int first,int count,WorkingFormat format,Layout layout,int left,int top,int width,
@@ -148,7 +152,7 @@ internal sealed class RowChainGroup : IDisposable, RowChain.IRowInput
                 }
                 _readers=new RowChain.WindowInput[layout.Owners];
             }
-            for(var i=first;i<first+count;i++) steps[i].Definition.Kernels.Prepare?.Invoke(format);
+            for(var i=first;i<first+count;i++) steps[i].Definition.Kernels.Prepare?.Invoke(input.Width, input.Height, format);
             for(var owner=0;owner<layout.Owners;owner++)
             {
                 var x = left + (layout.ByRows ? 0 : (int)((long)owner * width / layout.Owners));
@@ -163,7 +167,7 @@ internal sealed class RowChainGroup : IDisposable, RowChain.IRowInput
                 if(frame is {} image) reader=new RowChain.ViewInput(image,from,cols);
                 else reader=_readers![owner]=new RowChain.WindowInput(cols,input.Height,from);
                 _chains[owner]=new RowChain(reader,steps,first,count,layout.BlockRows,
-                    arena,top,cancellation,x-from,core,layout.ByRows,layout.Storage);
+                    arena,top,cancellation,x-from,core,layout.ByRows,layout.Storage,layout.InPlace);
             }
         }
         catch {foreach(var chain in _chains) chain?.Dispose();_sourceWindow?.Dispose();_borrowWindow?.Dispose();_workspace?.Dispose();throw;}

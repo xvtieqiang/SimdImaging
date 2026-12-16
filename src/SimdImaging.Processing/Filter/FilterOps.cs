@@ -212,6 +212,28 @@ public static class FilterOps
         var radius = kernel.Length / 2;
         var width = sourceWidth == 0 ? source.Width : sourceWidth;
         var height = sourceHeight == 0 ? source.Height : sourceHeight;
+        if (state is not null)
+        {
+            var row = FloatScratch.Rent(checked(width * 4));
+            try
+            {
+                RunBand(source, destination, kernel, radius, 0, width, firstOutput, outputColumns,
+                    sourceRowOffset, sourceRowOffset + rows, state.RingRows, state.Ring, row,
+                    sourceX, sourceY, sourceTop, retainedRows, height, destinationY, sourceRowOffset,
+                    destinationX, state);
+            }
+            finally { FloatScratch.Return(row); }
+            return;
+        }
+        SeparableBandsInto(source, kernel, destination, destinationY, rows, sourceRowOffset, sourceTop,
+            retainedRows, sourceX, sourceY, width, height, firstOutput, outputColumns, destinationX);
+    }
+
+    private static void SeparableBandsInto(PixelView source, float[] kernel, PixelView destination,
+        int destinationY, int rows, int sourceRowOffset, int sourceTop, int retainedRows,
+        int sourceX, int sourceY, int width, int height, int firstOutput, int outputColumns, int destinationX)
+    {
+        var radius = kernel.Length / 2;
 
         // Band height decides the worker count: 128 rows gave only 4 bands on a 480-row image, so a 16-core
         // machine ran box-blur on 3.8 cores while the oracle used 8.9 (cores 640x480). Scale the band with the
@@ -231,63 +253,12 @@ public static class FilterOps
                     Math.Min(Math.Max(128, radius * 8), MaxBandRowsForWork(width)));
         var bandCount = (rows + bandRows - 1) / bandRows;
 
-        void RunBand(int inputX, int inputWidth, int outputX, int outputWidth,
-            int bandTop, int bandBottom, int ringRows, float[] scratch, float[] row)
+        if (RowParallel.IsInlineBands(bandCount))
         {
-            var width = inputWidth;
-            var stride = RingStride(outputWidth);
-            var samples = outputWidth * 4;
-            var pixelBytes = source.Format.BytesPerPixel();
-            var inputByteOffset = (sourceX + inputX) * pixelBytes;
-            var outputByteOffset = (state is null ? outputX : destinationX) * pixelBytes;
-            var top = Math.Max(0, bandTop - radius);
-
-            var coordinateOffset = state is null ? 0 : sourceTop;
-            var filledThrough = Math.Max(top + coordinateOffset - 1, state?.FilledThrough ?? -1);
-
-            void EnsureRow(int absoluteRow)
-            {
-                var through = absoluteRow + coordinateOffset;
-                for (var current = filledThrough + 1; current <= through; current++)
-                    FillRow(Math.Clamp(current - coordinateOffset, 0, height - 1));
-                filledThrough = Math.Max(filledThrough, through);
-            }
-
-            void FillRow(int absoluteRow)
-            {
-                Pixels.ReadRowPremultiplied(source.Row(sourceY + absoluteRow - retainedRows).Slice(inputByteOffset, width * pixelBytes),
-                    width, source.Format, row);
-                // The row stencil accepts the packed channel stride directly. This removes the
-                // planar round trip and its eight width-sized scratch planes.
-                RowConvolve.Horizontal(row, 0, width, scratch, (absoluteRow + coordinateOffset) % ringRows * stride,
-                    kernel, radius, channels: 4, firstPixel: outputX - inputX, pixelCount: outputWidth);
-            }
-
-            // Once the last new horizontal row has been consumed the same scratch row
-            // can hold the vertical result. Only the current tap rows survive a block boundary.
-            Span<int> offsets = stackalloc int[kernel.Length];
-            for (var y = bandTop; y < bandBottom; y++)
-            {
-                EnsureRow(Math.Min(y + radius, height - 1));
-                for (var k = 0; k < kernel.Length; k++)
-                    offsets[k] = (Math.Clamp(y + k - radius, 0, height - 1) + coordinateOffset) % ringRows * stride;
-                VerticalRing(scratch, offsets, kernel, row.AsSpan(0, samples));
-                Pixels.WriteRowUnpremultiplied(row.AsSpan(0, samples),
-                    outputWidth, source.Format, destination.Row(destinationY + y - sourceRowOffset)
-                        .Slice(outputByteOffset, outputWidth * pixelBytes));
-            }
-            if (state is not null) state.FilledThrough = filledThrough;
-        }
-
-        if (state is not null)
-        {
-            var row = FloatScratch.Rent(checked(width * 4));
-            try
-            {
-                RunBand(0, width, firstOutput, outputColumns, sourceRowOffset, sourceRowOffset + rows,
-                    state.RingRows, state.Ring, row);
-            }
-            finally { FloatScratch.Return(row); }
+            // ForBands records one worker on its inline path, nested or not.
+            RowParallel.LastWorkerCount = 1;
+            SeparableWorker(source, destination, kernel, radius, width, height, rows, bandRows,
+                destinationY, sourceRowOffset, sourceTop, retainedRows, sourceX, sourceY, destinationX, 0, bandCount);
             return;
         }
 
@@ -295,28 +266,89 @@ public static class FilterOps
         // by the horizontal support; only its central output columns are committed. Clamping therefore
         // still occurs at the image edge, and every pixel accumulates the original taps in the same order.
         RowParallel.ForBands(bandCount, (start, end) =>
+            SeparableWorker(source, destination, kernel, radius, width, height, rows, bandRows,
+                destinationY, sourceRowOffset, sourceTop, retainedRows, sourceX, sourceY, destinationX, start, end));
+    }
+
+    private static void SeparableWorker(PixelView source, PixelView destination, float[] kernel, int radius,
+        int width, int height, int rows, int bandRows, int destinationY, int sourceRowOffset, int sourceTop,
+        int retainedRows, int sourceX, int sourceY, int destinationX, int start, int end)
+    {
+        var ringRows = RingHeight(height, radius);
+        var stripStride = SeparableStripWidth(width, radius) * 4;
+        var scratch = FloatScratch.Rent(checked(ringRows * RingStride(Math.Min(SeparableColumnPixels, width))));
+        try
         {
-            var ringRows = RingHeight(height, radius);
-            var stripStride = SeparableStripWidth(width, radius) * 4;
-            var scratch = FloatScratch.Rent(checked(ringRows * RingStride(Math.Min(SeparableColumnPixels, width))));
+            var row = FloatScratch.Rent(stripStride);
             try
             {
-                var row = FloatScratch.Rent(stripStride);
-                try
+                for (var x = 0; x < width; x += SeparableColumnPixels)
                 {
-                    for (var x = 0; x < width; x += SeparableColumnPixels)
-                    {
-                        var outputWidth = Math.Min(SeparableColumnPixels, width - x);
-                        var left = Math.Max(0, x - radius);
-                        var right = (int)Math.Min(width, (long)x + outputWidth + radius);
-                        RunBand(left, right - left, x, outputWidth, sourceRowOffset + start * bandRows,
-                            sourceRowOffset + (int)Math.Min(rows, (long)end * bandRows), ringRows, scratch, row);
-                    }
+                    var outputWidth = Math.Min(SeparableColumnPixels, width - x);
+                    var left = Math.Max(0, x - radius);
+                    var right = (int)Math.Min(width, (long)x + outputWidth + radius);
+                    RunBand(source, destination, kernel, radius, left, right - left, x, outputWidth,
+                        sourceRowOffset + start * bandRows,
+                        sourceRowOffset + (int)Math.Min(rows, (long)end * bandRows),
+                        ringRows, scratch, row, sourceX, sourceY, sourceTop, retainedRows, height,
+                        destinationY, sourceRowOffset, destinationX, null);
                 }
-                finally { FloatScratch.Return(row); }
             }
-            finally { FloatScratch.Return(scratch); }
-        });
+            finally { FloatScratch.Return(row); }
+        }
+        finally { FloatScratch.Return(scratch); }
+    }
+
+    private static void RunBand(PixelView source, PixelView destination, float[] kernel, int radius,
+        int inputX, int inputWidth, int outputX, int outputWidth, int bandTop, int bandBottom,
+        int ringRows, float[] scratch, float[] row, int sourceX, int sourceY, int sourceTop,
+        int retainedRows, int height, int destinationY, int sourceRowOffset, int destinationX,
+        SeparableRowState? state)
+    {
+        var width = inputWidth;
+        var stride = RingStride(outputWidth);
+        var samples = outputWidth * 4;
+        var pixelBytes = source.Format.BytesPerPixel();
+        var inputByteOffset = (sourceX + inputX) * pixelBytes;
+        var outputByteOffset = (state is null ? outputX : destinationX) * pixelBytes;
+        var top = Math.Max(0, bandTop - radius);
+
+        var coordinateOffset = state is null ? 0 : sourceTop;
+        var filledThrough = Math.Max(top + coordinateOffset - 1, state?.FilledThrough ?? -1);
+
+        // Once the last new horizontal row has been consumed the same scratch row
+        // can hold the vertical result. Only the current tap rows survive a block boundary.
+        Span<int> offsets = stackalloc int[kernel.Length];
+        for (var y = bandTop; y < bandBottom; y++)
+        {
+            var through = Math.Min(y + radius, height - 1) + coordinateOffset;
+            for (var current = filledThrough + 1; current <= through; current++)
+            {
+                FillRow(source, row, scratch, kernel, radius, inputX, outputX, width, outputWidth,
+                    pixelBytes, inputByteOffset, sourceY, retainedRows, coordinateOffset, ringRows, stride,
+                    height, Math.Clamp(current - coordinateOffset, 0, height - 1));
+            }
+            filledThrough = Math.Max(filledThrough, through);
+            for (var k = 0; k < kernel.Length; k++)
+                offsets[k] = (Math.Clamp(y + k - radius, 0, height - 1) + coordinateOffset) % ringRows * stride;
+            VerticalRing(scratch, offsets, kernel, row.AsSpan(0, samples));
+            Pixels.WriteRowUnpremultiplied(row.AsSpan(0, samples),
+                outputWidth, source.Format, destination.Row(destinationY + y - sourceRowOffset)
+                    .Slice(outputByteOffset, outputWidth * pixelBytes));
+        }
+        if (state is not null) state.FilledThrough = filledThrough;
+    }
+
+    private static void FillRow(PixelView source, float[] row, float[] scratch, float[] kernel, int radius,
+        int inputX, int outputX, int inputWidth, int outputWidth, int pixelBytes, int inputByteOffset,
+        int sourceY, int retainedRows, int coordinateOffset, int ringRows, int stride, int height, int absoluteRow)
+    {
+        Pixels.ReadRowPremultiplied(source.Row(sourceY + absoluteRow - retainedRows).Slice(inputByteOffset, inputWidth * pixelBytes),
+            inputWidth, source.Format, row);
+        // The row stencil accepts the packed channel stride directly. This removes the
+        // planar round trip and its eight width-sized scratch planes.
+        RowConvolve.Horizontal(row, 0, inputWidth, scratch, (absoluteRow + coordinateOffset) % ringRows * stride,
+            kernel, radius, channels: 4, firstPixel: outputX - inputX, pixelCount: outputWidth);
     }
 
     private static void VerticalRing(float[] ring, ReadOnlySpan<int> offsets, float[] kernel, Span<float> output)
@@ -2423,28 +2455,62 @@ public static class FilterOps
 
         // Rows are independent, so this loop is the whole cost left after the blur: at 1920x1080 the combine ran
         // on one thread for 100 ms while the blur took 26.
-        RowParallel.For(width, height, (start, end) =>
+        if (RowParallel.IsInline(width, height))
         {
+            RowParallel.NoteInline();
+            SharpenRows(source, destination.View, amount, 0, height);
+            return destination;
+        }
+        RowParallel.For(width, height,
+            (start, end) => SharpenRows(source, destination.View, amount, start, end));
+
+        return destination;
+    }
+
+    /// <summary>Writes sharpen's output rows straight into the destination: blur the window rows into the
+    /// destination, then combine with the original source rows in place. The blur uses the execution lease's
+    /// float scratch instead of a band-sized temporary buffer, and the 64 KiB combine table is used when it was
+    /// prepared for a large image even if a narrow owner window is below the table floor.</summary>
+    internal static void SharpenInto(PixelView source, PixelView destination, int destinationY, int rows,
+        int sourceOffset, float amount, Lazy<byte[]> table, float[] kernel)
+    {
+        if (rows == 0) return;
+        SeparableInto(source, kernel, destination, destinationY, rows, sourceOffset);
+        var src = source.Slice(new ImageRect(0, sourceOffset, source.Width, rows));
+        var dst = destination.Slice(new ImageRect(0, destinationY, source.Width, rows));
+        if (source.Format == WorkingFormat.Rgba8 && destination.Format == WorkingFormat.Rgba8 &&
+            (table.IsValueCreated || (long)source.Width * source.Height >= TwoInputLut.PixelFloor))
+        {
+            TwoInputLut.Apply(table.Value, src, dst, dst);
+            return;
+        }
+        SharpenRows(src, dst, amount, 0, rows);
+    }
+
+    private static void SharpenRows(PixelView source, PixelView blurred, float amount, int start, int end)
+    {
+        var width = source.Width;
+        var stride = width * 4;
         var sourceRow = FloatScratch.Rent(stride);
         var blurredRow = FloatScratch.Rent(stride);
         var output = FloatScratch.Rent(stride);
         try
         {
-        for (var y = start; y < end; y++)
-        {
-            Pixels.ReadRowRaw(source.Row(y), width, source.Format, sourceRow);
-            Pixels.ReadRowRaw(destination.View.Row(y), width, source.Format, blurredRow);
-
-            for (var i = 0; i < stride; i += 4)
+            for (var y = start; y < end; y++)
             {
-                output[i] = sourceRow[i] + amount * (sourceRow[i] - blurredRow[i]);
-                output[i + 1] = sourceRow[i + 1] + amount * (sourceRow[i + 1] - blurredRow[i + 1]);
-                output[i + 2] = sourceRow[i + 2] + amount * (sourceRow[i + 2] - blurredRow[i + 2]);
-                output[i + 3] = sourceRow[i + 3];
-            }
+                Pixels.ReadRowRaw(source.Row(y), width, source.Format, sourceRow);
+                Pixels.ReadRowRaw(blurred.Row(y), width, source.Format, blurredRow);
 
-            Pixels.WriteRowRaw(output, width, source.Format, destination.View.Row(y));
-        }
+                for (var i = 0; i < stride; i += 4)
+                {
+                    output[i] = sourceRow[i] + amount * (sourceRow[i] - blurredRow[i]);
+                    output[i + 1] = sourceRow[i + 1] + amount * (sourceRow[i + 1] - blurredRow[i + 1]);
+                    output[i + 2] = sourceRow[i + 2] + amount * (sourceRow[i + 2] - blurredRow[i + 2]);
+                    output[i + 3] = sourceRow[i + 3];
+                }
+
+                Pixels.WriteRowRaw(output, width, source.Format, blurred.Row(y));
+            }
         }
         finally
         {
@@ -2452,9 +2518,6 @@ public static class FilterOps
             FloatScratch.Return(blurredRow);
             FloatScratch.Return(output);
         }
-        });
-
-        return destination;
     }
 
     /// <summary>

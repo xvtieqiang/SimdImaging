@@ -94,24 +94,33 @@ internal static class PointLut
 
         var destination = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
         var view = destination.View;
-        RowParallel.For(source.Width, source.Height, (start, end) =>
+        if (RowParallel.IsInline(source.Width, source.Height))
         {
-            for (var y = start; y < end; y++)
-            {
-                var from = MemoryMarshal.Cast<byte, ushort>(source.Row(y));
-                var to = MemoryMarshal.Cast<byte, ushort>(view.Row(y));
-                var length = source.Width * 4;
-                for (var i = 0; i < length; i += 4)
-                {
-                    to[i] = lut[from[i]];
-                    to[i + 1] = lut[65536 + from[i + 1]];
-                    to[i + 2] = lut[131072 + from[i + 2]];
-                    to[i + 3] = lut[196608 + from[i + 3]];
-                }
-            }
-        });
+            RowParallel.NoteInline();
+            ApplyRgba16Rows(lut, source, view, 0, source.Height);
+            return destination;
+        }
+        RowParallel.For(source.Width, source.Height,
+            (start, end) => ApplyRgba16Rows(lut, source, view, start, end));
 
         return destination;
+    }
+
+    private static void ApplyRgba16Rows(ushort[] lut, PixelView source, PixelView view, int start, int end)
+    {
+        for (var y = start; y < end; y++)
+        {
+            var from = MemoryMarshal.Cast<byte, ushort>(source.Row(y));
+            var to = MemoryMarshal.Cast<byte, ushort>(view.Row(y));
+            var length = source.Width * 4;
+            for (var i = 0; i < length; i += 4)
+            {
+                to[i] = lut[from[i]];
+                to[i + 1] = lut[65536 + from[i + 1]];
+                to[i + 2] = lut[131072 + from[i + 2]];
+                to[i + 3] = lut[196608 + from[i + 3]];
+            }
+        }
     }
 
     internal static WorkingBuffer ApplyRgba8(PixelView source, IPixelPool? pool, PointOps.RowTransform transform)
@@ -137,25 +146,34 @@ internal static class PointLut
 
         var destination = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
         var view = destination.View;
-        RowParallel.For(source.Width, source.Height, (start, end) =>
+        if (RowParallel.IsInline(source.Width, source.Height))
         {
-            for (var y = start; y < end; y++)
-            {
-                var from = source.Row(y);
-                var to = view.Row(y);
-                var length = source.Width * 4;
-
-                for (var i = 0; i < length; i += 4)
-                {
-                    to[i] = lut[from[i]];
-                    to[i + 1] = lut[256 + from[i + 1]];
-                    to[i + 2] = lut[512 + from[i + 2]];
-                    to[i + 3] = lut[768 + from[i + 3]];
-                }
-            }
-        });
+            RowParallel.NoteInline();
+            ApplyRgba8Rows(lut, source, view, 0, source.Height);
+            return destination;
+        }
+        RowParallel.For(source.Width, source.Height,
+            (start, end) => ApplyRgba8Rows(lut, source, view, start, end));
 
         return destination;
+    }
+
+    private static void ApplyRgba8Rows(byte[] lut, PixelView source, PixelView view, int start, int end)
+    {
+        for (var y = start; y < end; y++)
+        {
+            var from = source.Row(y);
+            var to = view.Row(y);
+            var length = source.Width * 4;
+
+            for (var i = 0; i < length; i += 4)
+            {
+                to[i] = lut[from[i]];
+                to[i + 1] = lut[256 + from[i + 1]];
+                to[i + 2] = lut[512 + from[i + 2]];
+                to[i + 3] = lut[768 + from[i + 3]];
+            }
+        }
     }
 
     /// <summary>
@@ -177,7 +195,12 @@ internal static class PointLut
             ApplyMatrix256(source, m, destination, destinationY, rows, sourceOffset);
             return;
         }
+        ApplyMatrixRgba8Fallback(source, m, destination, destinationY, rows, sourceOffset);
+    }
 
+    private static void ApplyMatrixRgba8Fallback(PixelView source, ReadOnlySpan<float> m, PixelView destination,
+        int destinationY, int rows, int sourceOffset)
+    {
         var records = _matrixRecords ??= new float[3 * 256 * 4];
         const float scale = 1f / 255f;
         for (var input = 0; input < 3; input++)
@@ -199,57 +222,72 @@ internal static class PointLut
 
         var offsets = Vector128.Create(m[3], m[7], m[11], 0f);
 
-        // Grayscale builds three identical matrix rows; the record lanes are then identical too, so the
-        // general path already produces the same byte three times. That used to be a separate scalar
-        // branch — it is now just the vector path, which is why it no longer needs special-casing.
-        RowParallel.For(source.Width, rows, (start, end) =>
+        if (RowParallel.IsInline(source.Width, rows))
         {
-            var useVector = Vector128.IsHardwareAccelerated && !ForceScalarMatrixPack;
-            var scaleVector = Vector128.Create(255f);
-            var halfVector = Vector128.Create(0.5f);
-            var maxVector = Vector128.Create(255f);
-            var zeroVector = Vector128<float>.Zero;
+            RowParallel.NoteInline();
+            ApplyMatrixRgba8Rows(source, destination, destinationY, sourceOffset, records, offsets, 0, rows);
+            return;
+        }
+        ApplyMatrixRgba8Parallel(source, destination, destinationY, rows, sourceOffset, records, offsets);
+    }
 
-            for (var y = start; y < end; y++)
+    private static void ApplyMatrixRgba8Parallel(PixelView source, PixelView destination, int destinationY, int rows,
+        int sourceOffset, float[] records, Vector128<float> offsets)
+    {
+        RowParallel.For(source.Width, rows, (start, end) =>
+            ApplyMatrixRgba8Rows(source, destination, destinationY, sourceOffset, records, offsets, start, end));
+    }
+
+    // Grayscale builds three identical matrix rows; the record lanes are then identical too, so the
+    // general path already produces the same byte three times. That used to be a separate scalar
+    // branch — it is now just the vector path, which is why it no longer needs special-casing.
+    private static void ApplyMatrixRgba8Rows(PixelView source, PixelView destination, int destinationY,
+        int sourceOffset, float[] records, Vector128<float> offsets, int start, int end)
+    {
+        var useVector = Vector128.IsHardwareAccelerated && !ForceScalarMatrixPack;
+        var scaleVector = Vector128.Create(255f);
+        var halfVector = Vector128.Create(0.5f);
+        var maxVector = Vector128.Create(255f);
+        var zeroVector = Vector128<float>.Zero;
+
+        for (var y = start; y < end; y++)
+        {
+            var from = source.Row(sourceOffset + y);
+            var to = destination.Row(destinationY + y);
+            var length = source.Width * 4;
+            var i = 0;
+            var vectorEnd = useVector ? length - length % 16 : 0;
+            for (; i < vectorEnd; i += 16)
             {
-                var from = source.Row(sourceOffset + y);
-                var to = destination.Row(destinationY + y);
-                var length = source.Width * 4;
-                var i = 0;
-                var vectorEnd = useVector ? length - length % 16 : 0;
-                for (; i < vectorEnd; i += 16)
-                {
-                    var q0 = ClampBytes(Contribution(from, i, records, offsets),
-                        scaleVector, halfVector, maxVector, zeroVector);
-                    var q1 = ClampBytes(Contribution(from, i + 4, records, offsets),
-                        scaleVector, halfVector, maxVector, zeroVector);
-                    var q2 = ClampBytes(Contribution(from, i + 8, records, offsets),
-                        scaleVector, halfVector, maxVector, zeroVector);
-                    var q3 = ClampBytes(Contribution(from, i + 12, records, offsets),
-                        scaleVector, halfVector, maxVector, zeroVector);
+                var q0 = ClampBytes(Contribution(from, i, records, offsets),
+                    scaleVector, halfVector, maxVector, zeroVector);
+                var q1 = ClampBytes(Contribution(from, i + 4, records, offsets),
+                    scaleVector, halfVector, maxVector, zeroVector);
+                var q2 = ClampBytes(Contribution(from, i + 8, records, offsets),
+                    scaleVector, halfVector, maxVector, zeroVector);
+                var q3 = ClampBytes(Contribution(from, i + 12, records, offsets),
+                    scaleVector, halfVector, maxVector, zeroVector);
 
-                    var low = Vector128.Narrow(q0.AsUInt32(), q1.AsUInt32());
-                    var high = Vector128.Narrow(q2.AsUInt32(), q3.AsUInt32());
-                    var packed = Vector128.Narrow(low, high);
+                var low = Vector128.Narrow(q0.AsUInt32(), q1.AsUInt32());
+                var high = Vector128.Narrow(q2.AsUInt32(), q3.AsUInt32());
+                var packed = Vector128.Narrow(low, high);
 
-                    // The record padding lane is zero, so alpha comes back with one mask-and-or instead of
-                    // four byte stores.
-                    var alpha = Vector128.LoadUnsafe(ref from[i]) & AlphaLanes;
-                    (packed | alpha).StoreUnsafe(ref to[i]);
-                }
-
-                // Scalar twin: tails shorter than 4 pixels, and the non-vector fallback.
-                for (; i < length; i += 4)
-                {
-                    var value = Contribution(from, i, records, offsets);
-                    to[i] = Pixels.ToByte(value.GetElement(0));
-                    to[i + 1] = Pixels.ToByte(value.GetElement(1));
-                    to[i + 2] = Pixels.ToByte(value.GetElement(2));
-                    to[i + 3] = from[i + 3];
-                }
+                // The record padding lane is zero, so alpha comes back with one mask-and-or instead of
+                // four byte stores.
+                var alpha = Vector128.LoadUnsafe(ref from[i]) & AlphaLanes;
+                (packed | alpha).StoreUnsafe(ref to[i]);
             }
-        });
 
+            // Scalar twin: tails shorter than 4 pixels, and the non-vector fallback.
+            for (; i < length; i += 4)
+            {
+                var value = Contribution(from, i, records, offsets);
+                to[i] = Pixels.ToByte(value.GetElement(0));
+                to[i + 1] = Pixels.ToByte(value.GetElement(1));
+                to[i + 2] = Pixels.ToByte(value.GetElement(2));
+                to[i + 3] = from[i + 3];
+            }
+        }
     }
 
     // One lane per packed pixel. The three channels share the same normalized input and
@@ -261,33 +299,60 @@ internal static class PointLut
         var green = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(matrix), 4);
         var blue = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(matrix), 8);
         var monochrome = red == green && green == blue;
-        RowParallel.For(source.Width, rows, (start, end) =>
+        if (RowParallel.IsInline(source.Width, rows))
         {
-            var scale = Vector256.Create(1f / 255f);
-            var mask = Vector256.Create(255);
-            for (var y = start; y < end; y++)
-            {
-                var from = source.Row(sourceOffset + y);
-                var to = destination.Row(destinationY + y);
-                // These are disjoint views. A short tail can reuse the final complete group.
-                var last = from.Length - Vector256<byte>.Count;
-                for (var at = 0; ; at = Math.Min(last, at + Vector256<byte>.Count))
-                {
-                    var rgba = Vector256.LoadUnsafe(ref from[at]).AsInt32();
-                    var r = Avx.ConvertToVector256Single(rgba & mask) * scale;
-                    var g = Avx.ConvertToVector256Single((rgba >>> 8) & mask) * scale;
-                    var b = Avx.ConvertToVector256Single((rgba >>> 16) & mask) * scale;
-                    var c0 = MatrixChannel(red, r, g, b);
-                    var c1 = monochrome ? c0 : MatrixChannel(green, r, g, b);
-                    var c2 = monochrome ? c0 : MatrixChannel(blue, r, g, b);
-                    var result = c0 | (c1 << 8) | (c2 << 16) | (rgba & Vector256.Create(unchecked((int)0xff000000)));
-                    result.AsByte().StoreUnsafe(ref to[at]);
-                    if (at == last) break;
-                }
-            }
-        });
+            RowParallel.NoteInline();
+            ApplyMatrix256Rows(source, destination, destinationY, sourceOffset, red, green, blue, monochrome, 0, rows);
+            return;
+        }
+        ApplyMatrix256Parallel(source, destination, destinationY, rows, sourceOffset, red, green, blue, monochrome);
     }
 
+    private static void ApplyMatrix256Parallel(PixelView source, PixelView destination, int destinationY, int rows,
+        int sourceOffset, Vector128<float> red, Vector128<float> green, Vector128<float> blue, bool monochrome)
+    {
+        RowParallel.For(source.Width, rows, (start, end) =>
+            ApplyMatrix256Rows(source, destination, destinationY, sourceOffset, red, green, blue, monochrome, start, end));
+    }
+
+    private static void ApplyMatrix256Rows(PixelView source, PixelView destination, int destinationY, int sourceOffset,
+        Vector128<float> red, Vector128<float> green, Vector128<float> blue, bool monochrome, int start, int end)
+    {
+        var scale = Vector256.Create(1f / 255f);
+        var mask = Vector256.Create(255);
+        for (var y = start; y < end; y++)
+        {
+            var from = source.Row(sourceOffset + y);
+            var to = destination.Row(destinationY + y);
+            var length = from.Length;
+            var full = length - (length % Vector256<byte>.Count);
+            // The tail reuses the final complete group. Compute it before writing anything: when the
+            // source and destination are the same row that overlapping window must still hold the
+            // original pixels, or the overlap would be transformed twice.
+            var hasTail = full < length;
+            var tail = default(Vector256<byte>);
+            if (hasTail)
+                tail = Matrix256Group(from, length - Vector256<byte>.Count, red, green, blue, mask, scale, monochrome).AsByte();
+            for (var at = 0; at < full; at += Vector256<byte>.Count)
+                Matrix256Group(from, at, red, green, blue, mask, scale, monochrome).AsByte().StoreUnsafe(ref to[at]);
+            if (hasTail)
+                tail.StoreUnsafe(ref to[length - Vector256<byte>.Count]);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<int> Matrix256Group(Span<byte> from, int at, Vector128<float> red,
+        Vector128<float> green, Vector128<float> blue, Vector256<int> mask, Vector256<float> scale, bool monochrome)
+    {
+        var rgba = Vector256.LoadUnsafe(ref from[at]).AsInt32();
+        var r = Avx.ConvertToVector256Single(rgba & mask) * scale;
+        var g = Avx.ConvertToVector256Single((rgba >>> 8) & mask) * scale;
+        var b = Avx.ConvertToVector256Single((rgba >>> 16) & mask) * scale;
+        var c0 = MatrixChannel(red, r, g, b);
+        var c1 = monochrome ? c0 : MatrixChannel(green, r, g, b);
+        var c2 = monochrome ? c0 : MatrixChannel(blue, r, g, b);
+        return c0 | (c1 << 8) | (c2 << 16) | (rgba & Vector256.Create(unchecked((int)0xff000000)));
+    }
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Vector256<int> MatrixChannel(Vector128<float> coefficients,
         Vector256<float> r, Vector256<float> g, Vector256<float> b)

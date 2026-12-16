@@ -137,6 +137,22 @@ internal static class RowParallel
     /// </remarks>
     internal static bool IsNested => _nesting > 0;
 
+    /// <summary>True when <see cref="For(int, int, Action{int, int})"/> with this geometry runs its body inline on
+    /// the calling thread. Callers use it to run a static row loop directly instead of allocating a capturing lambda
+    /// that the inline path would immediately discard.</summary>
+    internal static bool IsInline(int width, int height) => ResolveWorkers(width, height, 0) <= 1;
+
+    /// <summary>True when <see cref="ForBands(int, Action{int, int})"/> runs the whole range as one inline body.</summary>
+    internal static bool IsInlineBands(int count) => count <= 1 || ResolveDegree(DegreeOverride) <= 1;
+
+    /// <summary>Records the worker count an inline <see cref="For(int, int, Action{int, int})"/> call reports;
+    /// a nested loop leaves the outer split's count untouched.</summary>
+    internal static void NoteInline()
+    {
+        if (_nesting == 0)
+            LastWorkerCount = 1;
+    }
+
     /// <summary>One resolution rule for execution and every workspace estimate. Zero means inherit the active
     /// pump/test override, then fall back to the machine; nested row loops always execute inline.</summary>
     internal static int ResolveDegree(int degreeOverride)

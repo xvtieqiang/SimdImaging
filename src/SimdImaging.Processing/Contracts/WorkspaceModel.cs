@@ -129,12 +129,15 @@ internal sealed class KernelImplementations
         OpKernel2? secondKernel = null,
         Func<PixelView, PixelView, WorkingBuffer>? wholeImageSecond = null,
         Func<PixelView, IPixelPool?, WorkingBuffer>? ownedResult = null,
-        Action<WorkingFormat>? prepare = null, Lazy<float[]>? separableKernel = null, Lazy<byte[]>? byteTable = null,
-        long tablePreparationBytes = 0)
+        Action<int, int, WorkingFormat>? prepare = null, Lazy<float[]>? separableKernel = null,
+        Lazy<byte[]>? byteTable = null, long tablePreparationBytes = 0, IntoKernel? rowInto = null,
+        bool inPlace = false)
     {
         PlanKernel = planKernel ?? throw new ArgumentNullException(nameof(planKernel));
         WholeImage = wholeImage ?? (ownedResult is null ? null : source => ownedResult(source, null));
         Into = into;
+        RowInto = rowInto;
+        InPlace = inPlace;
         SecondKernel = secondKernel;
         WholeImageSecond = wholeImageSecond;
         OwnedResult = ownedResult;
@@ -147,7 +150,7 @@ internal sealed class KernelImplementations
     /// <summary>The band kernel every plan step uses.</summary>
     internal OpKernel PlanKernel { get; }
 
-    internal Action<WorkingFormat>? Prepare { get; }
+    internal Action<int, int, WorkingFormat>? Prepare { get; }
 
     internal Lazy<float[]>? SeparableKernel { get; }
 
@@ -160,6 +163,15 @@ internal sealed class KernelImplementations
 
     /// <summary>"Write these rows into that destination", when the operator has that form.</summary>
     internal IntoKernel? Into { get; }
+
+    /// <summary>True when <see cref="Into"/>/<see cref="PlanKernel"/> may read and write the same view
+    /// (source and destination alias). Only point steps whose kernels are proven per-pixel or row-buffered
+    /// carry this certificate; an ad-hoc step defaults to false and keeps disjoint storage.</summary>
+    internal bool InPlace { get; }
+
+    /// <summary>An offset-writing form the row chain can call directly without changing the cost model's
+    /// bandability or restart accounting. Used by operators that have the form but still declare a halo floor.</summary>
+    internal IntoKernel? RowInto { get; }
 
     /// <summary>The second-input form: the overlay comes from the plan's recorded view.</summary>
     internal OpKernel2? SecondKernel { get; }

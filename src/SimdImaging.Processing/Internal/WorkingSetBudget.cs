@@ -22,7 +22,7 @@ internal static class WorkingSetBudget
         var shared = whole ? workspace.EstimateWholeImage(width, height, format)
             : workspace.WholeImageEstimate?.Invoke(width, height, height, format) ?? 0L;
         var local = whole ? workspace.EstimatePerWorkerScratch(width, height, rows, format)
-            : workspace.EstimatePerWorker(width, rows, rows, format);
+            : workspace.EstimatePerWorker(width, height, rows, format);
         return new(checked(shared + local * workers), local, shared, 0);
     }
 

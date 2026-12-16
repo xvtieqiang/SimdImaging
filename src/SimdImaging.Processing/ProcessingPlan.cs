@@ -201,9 +201,19 @@ public sealed class ProcessingPlan
     /// <summary>Bumped on every <c>Add</c>; the execution cache below is keyed on it.</summary>
     private int _version;
 
+    internal int Version => Volatile.Read(ref _version);
+
     // A single immutable binding is safe to publish to concurrent readers. The version and geometry
     // travel with its result so a cache hit cannot combine fields from two different executions.
     private PhysicalRun? _bound;
+
+    internal static void ValidateInputs(IReadOnlyList<PlanStep> steps)
+    {
+        foreach (var step in steps)
+            if (step.SecondaryOwner is { IsDisposed: true })
+                throw new ObjectDisposedException(nameof(WorkingBuffer),
+                    $"The second input of step '{step.Name}' was disposed; it must stay rented until the plan finishes.");
+    }
 
     internal PhysicalRun Bind(int width, int height, WorkingFormat format, ExecuteOptions options, bool observe = false)
     {
@@ -681,12 +691,7 @@ public sealed class ProcessingPlan
         // workers at a point where a returned buffer holds some other band's pixels: check here, once, rather than
         // let a wrong image through. Only Add(operator, WorkingBuffer) can be checked at all — a bare view has no
         // owner to ask.
-        foreach (var step in execution)
-        {
-            if (step.SecondaryOwner is { IsDisposed: true })
-                throw new ObjectDisposedException(nameof(WorkingBuffer),
-                    $"The second input of step '{step.Name}' was disposed; it must stay rented until the plan finishes.");
-        }
+        ValidateInputs(execution);
 
         var width = source.Width;
         var height = source.Height;
@@ -731,7 +736,7 @@ public sealed class ProcessingPlan
                 {
                     var step = execution[first];
                     // Initialise a folded table once on the caller after admission, before launching workers.
-                    if (run.OriginalCount[first] > 1) step.Definition.Kernels.Prepare?.Invoke(current.Format);
+                    if (run.OriginalCount[first] > 1) step.Definition.Kernels.Prepare?.Invoke(current.Width, current.Height, current.Format);
                     var whole = new ImageRect(0, 0, width, height);
 
                     var requirements = step.Definition.Contract.Requirements;

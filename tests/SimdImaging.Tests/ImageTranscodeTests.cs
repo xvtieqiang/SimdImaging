@@ -229,10 +229,10 @@ public class ImageTranscodeTests
 
             // A caller-supplied WorkspaceManager can be tighter than MaxWorkingBytes. The operator windows fit,
             // but the additional Pipeline.Copy buffer does not; that refusal must still happen before encoding.
-            var manager = new WorkspaceManager(limitBytes: 30_000);
+            var manager = new WorkspaceManager(limitBytes: 15_000);
             using var secondSource = File.OpenRead(sourcePath);
             using var secondDestination = new MemoryStream();
-            Should.Throw<InvalidOperationException>(() => ImageTranscode.From(secondSource).Invert()
+            Should.Throw<InvalidOperationException>(() => ImageTranscode.From(secondSource).Invert().FlipHorizontal()
                 .WithOptions(new TranscodeOptions
                 {
                     Execute = new ExecuteOptions { Workspace = manager },

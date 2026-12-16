@@ -135,6 +135,7 @@ public sealed class ImageBatch : ImageOpPipeline<ImageBatch>, IDisposable
                 MaxDegreeOfParallelism = parallelism.Rows,
                 CancellationToken = options.CancellationToken,
             },
+            Explain = false,
         };
 
         // An empty chain is an identity batch: each result is a clone of its source, still a distinct image.

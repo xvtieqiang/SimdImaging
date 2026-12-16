@@ -215,6 +215,7 @@ public sealed partial class Image
             BandRows = plan.BandRows,
             Region = region,
             Execute = options.Execute ?? new ExecuteOptions(),
+            Explain = false,
         });
 
         predictedBytes = compiled.Workspace.BoundedBytes;

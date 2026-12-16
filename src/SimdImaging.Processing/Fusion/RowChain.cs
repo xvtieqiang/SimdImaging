@@ -23,7 +23,15 @@ internal sealed class RowChain : IDisposable
         }
     }
 
+    internal static bool AllInPlace(IReadOnlyList<PlanStep> steps, int first, int count)
+    {
+        for (var i = first; i < first + count; i++)
+            if (!steps[i].Definition.Kernels.InPlace) return false;
+        return true;
+    }
+
     private readonly Storage _storage;
+    private readonly bool _inPlace;
     private readonly IWindow _input;
     private readonly IReadOnlyList<PlanStep> _steps;
     private readonly int _first;
@@ -37,9 +45,11 @@ internal sealed class RowChain : IDisposable
     private bool _disposed;
 
     internal RowChain(IWindow input,IReadOnlyList<PlanStep> steps,int first,int count,int blockRows,
-        PixelView workspace,int top,CancellationToken cancellation,int coreLeft,int coreWidth, bool byRows, Storage storage)
+        PixelView workspace,int top,CancellationToken cancellation,int coreLeft,int coreWidth, bool byRows, Storage storage,
+        bool inPlace)
     {
         _storage = storage;
+        _inPlace = inPlace;
         _input=input;_steps=steps;_first=first;_blockRows=blockRows;_next=top;_cancellation=cancellation;
         if (byRows)
         {
@@ -101,6 +111,17 @@ internal sealed class RowChain : IDisposable
             var band = new ImageRect(0, y, frame.Width, rows);
             var input = frame.Slice(band);
             var result = destination.Slice(band);
+            if (_inPlace)
+            {
+                // Certified point stages read and write the destination directly: no intermediate
+                // window and no source copy, and every byte is still produced once per stage.
+                for (var i = 0; i < _independentCount; i++)
+                {
+                    _cancellation.ThrowIfCancellationRequested();
+                    InvokeLocal(_steps[_first + i], i == 0 ? input : result, result, rows, 0);
+                }
+                continue;
+            }
             var window = _a.Slice(new ImageRect(0, 0, frame.Width, rows));
             for (var i = 0; i < _independentCount; i++)
             {
@@ -117,6 +138,11 @@ internal sealed class RowChain : IDisposable
         if (step.Definition.Into is { } into)
         {
             into(source, target, 0, rows, offset);
+            return;
+        }
+        if (step.Definition.RowInto is { } rowInto)
+        {
+            rowInto(source, target, 0, rows, offset);
             return;
         }
         var rect = new ImageRect(0, offset, source.Width, rows);

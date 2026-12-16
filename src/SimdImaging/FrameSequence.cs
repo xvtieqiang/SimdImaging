@@ -294,6 +294,7 @@ public sealed class FrameSequence : ImageOpPipeline<FrameSequence>, IDisposable
                          SourceCapabilities.StableContent,
                 BandRows = runOptions.BandRows,
                 Execute = executeOptions,
+                Explain = false,
             };
             return PipelineCompiler.Compile(_recipe.Build(), compileOptions);
         }

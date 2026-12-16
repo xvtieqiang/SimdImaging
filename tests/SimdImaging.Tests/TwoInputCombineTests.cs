@@ -66,6 +66,53 @@ public sealed class TwoInputCombineTests
             + $"one table per band would be {oneTable} bytes per band");
     }
 
+    /// <summary>
+    /// Above the table floor a fused chain reaches the row-writing <c>SharpenInto</c> with a prepared table while
+    /// the stepwise path takes the whole-image table branch. Both must agree byte for byte in every format.
+    /// </summary>
+    [Theory]
+    [InlineData(WorkingFormat.Rgba8)]
+    [InlineData(WorkingFormat.Rgba16)]
+    [InlineData(WorkingFormat.Rgba32F)]
+    public void Sharpen_FusedChainMatchesStepwiseAboveTheTableFloor(WorkingFormat format)
+    {
+        using var image = Pattern(320, 240, format);
+        var plan = new ProcessingPlan { BandRows = 32 }
+            .Add(PlanOps.Invert()).Add(PlanOps.Sharpen(0.6f, 1f)).Add(PlanOps.Contrast(1.2f));
+        using var fused = image.ApplyWithOptions(plan,
+            new ExecuteOptions { ForceFusion = true, MaxDegreeOfParallelism = 4 });
+        using var stepwise = image.ApplyWithOptions(plan,
+            new ExecuteOptions { AllowFusion = false, MaxDegreeOfParallelism = 1 });
+
+        fused.WritablePixels.SequenceEqual(stepwise.WritablePixels)
+            .ShouldBeTrue($"{format}: fused sharpen must match the stepwise chain byte for byte");
+    }
+
+    private static Image Pattern(int width, int height, WorkingFormat format)
+    {
+        var image = Image.Create(width, height, format);
+        var pixels = image.WritablePixels;
+        switch (format)
+        {
+            case WorkingFormat.Rgba8:
+                for (var i = 0; i < pixels.Length; i++)
+                    pixels[i] = (byte)((i * 31 + (i >> 7) * 17) & 0xFF);
+                break;
+            case WorkingFormat.Rgba16:
+                var samples = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>(pixels);
+                for (var i = 0; i < samples.Length; i++)
+                    samples[i] = (ushort)((i * 7919 + 3) & 0xFFFF);
+                break;
+            default:
+                var values = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, float>(pixels);
+                for (var i = 0; i < values.Length; i++)
+                    values[i] = (i * 7919 % 1000) / 1000f;
+                break;
+        }
+
+        return image;
+    }
+
     private static long Allocated(ProcessingPlan plan, int width, int height)
     {
         using var image = Ramp(width, height);

@@ -556,6 +556,7 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
                      SourceCapabilities.StableContent,
             Sink = SinkCapabilities.None,
             BandRows = _bandRows,
+            Explain = false,
         };
 
         var compiled = PipelineCompiler.Compile(recipe, options);

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Runtime.CompilerServices;
 using Sdcb.SimdCodecs.Abstractions;
 using SimdImaging.Abstractions;
 using SimdImaging.Processing;
@@ -55,7 +56,7 @@ public sealed partial class Image
     {
         ArgumentNullException.ThrowIfNull(plan);
         ThrowIfMultiFrame();
-        return ApplyCompiled(plan, new ExecuteOptions(), pool, observe);
+        return ApplyCompiled(plan, ApplyDefaults, pool, observe);
     }
 
     /// <summary>
@@ -121,23 +122,51 @@ public sealed partial class Image
     /// </summary>
     private Image ApplyCompiled(ProcessingPlan plan, ExecuteOptions options, IPixelPool? pool, PlanObserver? observe)
     {
-        ArgumentOutOfRangeException.ThrowIfNegative(plan.BandRows);
-        var compiled = PipelineCompiler.Compile(BuildRecipe(plan), new CompileOptions
+        options.CancellationToken.ThrowIfCancellationRequested();
+        ProcessingPlan.ValidateInputs(plan.Steps);
+        var binding = PhysicalRun.BindKey(plan.Version, Width, Height, Format, plan.BandRows, options,
+            observe is not null);
+        var descriptor = Surface?.Descriptor;
+        var cache = ApplyCompilations.GetValue(plan, static _ => new ApplyCompilation());
+        var entry = Volatile.Read(ref cache.Entry);
+        if (entry is null || entry.Binding != binding || entry.Observe != (observe is not null) ||
+            !ReferenceEquals(entry.Surface, descriptor))
         {
-            SourceWidth = Width,
-            SourceHeight = Height,
-            SourceFormat = Format,
-            SourceSurface = Surface?.Descriptor,
-            Sink = SinkCapabilities.None,
-            BandRows = plan.BandRows,
-            Execute = options,
-            ObserveSteps = observe is not null,
-        });
+            var compiled = PipelineCompiler.Compile(BuildRecipe(plan), new CompileOptions
+            {
+                SourceWidth = Width,
+                SourceHeight = Height,
+                SourceFormat = Format,
+                SourceSurface = descriptor,
+                Sink = SinkCapabilities.None,
+                BandRows = plan.BandRows,
+                Execute = options,
+                ObserveSteps = observe is not null,
+                Explain = false,
+            });
+            entry = new(binding, observe is not null, descriptor, compiled);
+            Volatile.Write(ref cache.Entry, entry);
+        }
+        entry.Plan.Workspace.Ensure(entry.Plan.Recipe, options);
 
         // The plan decides how much of the chain runs on the surface. Running that part first means the import
         // converts only what the remaining steps read, and a plan that is entirely surface work never converts.
-        return ExecuteCompiledImage(compiled, options, pool, observe);
+        return ExecuteCompiledImage(entry.Plan, options, pool, observe);
     }
+
+    private static readonly ExecuteOptions ApplyDefaults = new();
+
+    // One layout per live caller plan. Weak keys and single-entry replacement bound retention across both
+    // discarded plans and changing image shapes. Entries contain no image, account, token or worker lease.
+    private static readonly ConditionalWeakTable<ProcessingPlan, ApplyCompilation> ApplyCompilations = new();
+
+    private sealed class ApplyCompilation
+    {
+        internal ApplyCompilationEntry? Entry;
+    }
+
+    private sealed record ApplyCompilationEntry(PhysicalRun.Key Binding, bool Observe, ImageDescriptor? Surface,
+        CompiledExecutionPlan Plan);
 
     internal Image ExecuteCompiledImage(CompiledExecutionPlan compiled, ExecuteOptions options, IPixelPool? pool,
         PlanObserver? observe = null, ImageOrientation? orientation = null)

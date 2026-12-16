@@ -34,7 +34,9 @@ internal static partial class FloatScratch
     /// <summary>The largest single buffer a thread keeps idle; bigger ones are used and then dropped.</summary>
     public const long DefaultBufferBytes = 32L << 20;
 
-    private const int MaxRetained = 8;
+    // A row chain can hold rings for every separable stage plus the temporary rings a sharpen stage rents per
+    // block; eight evicted them every execution and reallocated ~360 KiB across sixteen owners.
+    private const int MaxRetained = 16;
 
     [ThreadStatic] private static (long Retained, long Buffer)? _limits;
     internal static long RetainedBytesLimit => _limits?.Retained ?? DefaultRetainedBytes;

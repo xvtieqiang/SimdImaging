@@ -62,4 +62,8 @@ internal sealed record CompileOptions
 
     /// <summary>Refuses a region run whose source read is more than this multiple of the output; 0 disables.</summary>
     internal double MaxRegionReadAmplification { get; init; }
+
+    /// <summary>Builds the human-readable explanation and per-step region report. Off for execution paths that
+    /// only consume the compiled plan; <c>Explain</c> and compiler tests keep the default.</summary>
+    internal bool Explain { get; init; } = true;
 }

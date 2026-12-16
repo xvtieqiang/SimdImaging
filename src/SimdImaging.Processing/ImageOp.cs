@@ -81,6 +81,10 @@ public sealed class ImageOp
     /// </remarks>
     internal IntoKernel? Into => Kernels.Into;
 
+    /// <summary>An offset-writing form the row chain calls directly, while <see cref="Into"/> stays null so the
+    /// cost model keeps charging the operator's halo restarts.</summary>
+    internal IntoKernel? RowInto => Kernels.RowInto;
+
     /// <summary>
     /// The operator as one whole-image call, when it has one.
     /// </summary>
@@ -126,8 +130,8 @@ public sealed class ImageOp
         return new(OperatorContract.Create(name, OpCategory.Point, WorkingFormatMask.Rgba8,
                 IdentityFootprint.Instance, scratch, semantics: PixelSemantics.EncodedInteger),
             new KernelImplementations(kernel, into: PlanSteps.PointTableInto(table, kernel),
-                prepare: format => { if (format == WorkingFormat.Rgba8) _ = table.Value; }, byteTable: table,
-                tablePreparationBytes: preparationBytes));
+                prepare: (_, _, format) => { if (format == WorkingFormat.Rgba8) _ = table.Value; }, byteTable: table,
+                tablePreparationBytes: preparationBytes, inPlace: true));
     }
 
     /// <summary>

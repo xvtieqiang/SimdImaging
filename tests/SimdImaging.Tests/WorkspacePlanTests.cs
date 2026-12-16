@@ -75,9 +75,9 @@ public sealed class WorkspacePlanTests
     [Fact]
     public void CompileTimePredictionUsesTheBandTheExecutorWillPick()
     {
-        const int width = 512, height = 4000;
+        const int width = 1024, height = 400;
         var options = new ExecuteOptions { MaxDegreeOfParallelism = 4 };
-        var plan = PipelineCompiler.Compile(Recipe(PlanOps.Invert(), PlanOps.Grayscale()),
+        var plan = PipelineCompiler.Compile(Recipe(PlanOps.Invert(), PlanOps.GaussianBlur(1f)),
             FrameOptions(width, height) with { Execute = options });
         plan.Sections[0].Fused.ShouldBeTrue();
         var resolved = MemoryEstimator.Estimate(width, height, WorkingFormat.Rgba8, plan.Steps, options);

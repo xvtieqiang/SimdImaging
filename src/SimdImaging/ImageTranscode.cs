@@ -770,6 +770,7 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
             Sink = SinkCapabilities.RowWritable,
             // Compiled for the pump it is about to build: a section boundary here is a stage, not a frame.
             Execute = _options.Execute,
+            Explain = false,
         });
 
         if (compiled.Backend != ExecutionBackend.Stream)
@@ -813,6 +814,7 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
                 Source = SourceCapabilitiesFor(),
                 Sink = SinkCapabilities.None,
                 Execute = _options.Execute,
+                Explain = false,
             });
 
             _predictedBytes = compiled.Workspace.BoundedBytes;
@@ -896,6 +898,7 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
                 SourceFormat = regionImage.Format,
                 Sink = SinkCapabilities.None,
                 Execute = _options.Execute,
+                Explain = false,
             });
 
             // The region owner group has been released. Its result is the resize input, already in both peaks.

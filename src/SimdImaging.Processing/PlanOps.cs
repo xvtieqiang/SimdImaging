@@ -63,7 +63,7 @@ public static class PlanOps
         WorkingFormatMask formats = WorkingFormatMask.All, PixelSemantics? semantics = null,
         bool wholeImage = true) =>
         Create(name, OpCategory.Point, IdentityFootprint.Instance, WorkspaceModel.Of(PointScratch),
-            new KernelImplementations(PlanSteps.Point(op), wholeImage ? op : null), formats,
+            new KernelImplementations(PlanSteps.Point(op), wholeImage ? op : null, inPlace: true), formats,
             semantics: semantics);
 
     /// <summary>
@@ -79,8 +79,8 @@ public static class PlanOps
         var kernel=PlanSteps.PointTable(table,op,TablePixelFloor);
         return Create(name,OpCategory.Point,IdentityFootprint.Instance,WorkspaceModel.Of(PointTableScratch),
             new KernelImplementations(kernel,op,PlanSteps.PointTableInto(table,kernel),
-                prepare:format=>{if(format==WorkingFormat.Rgba8) _=table.Value;}, byteTable: table,
-                tablePreparationBytes: ByteTablePreparationBytes), formats, semantics: semantics);
+                prepare:(_,_,format)=>{if(format==WorkingFormat.Rgba8) _=table.Value;}, byteTable: table,
+                tablePreparationBytes: ByteTablePreparationBytes, inPlace: true), formats, semantics: semantics);
     }
 
     /// <summary>
@@ -204,7 +204,8 @@ public static class PlanOps
     private static ImageOp Neighborhood(string name, int halo, Func<PixelView, WorkingBuffer> op,
         Func<int, int, int, WorkingFormat, long>? scratch = null, IntoKernel? into = null,
         PassModel pass = PassModel.Single, PixelSemantics? semantics = null, bool scratchIncludesResult = false,
-        int minBandRows = 0, Lazy<float[]>? separableKernel = null, OperatorWork? work = null)
+        int minBandRows = 0, Lazy<float[]>? separableKernel = null, OperatorWork? work = null,
+        IntoKernel? rowInto = null, Action<int, int, WorkingFormat>? prepare = null)
     {
         var footprint = halo == 0
             ? (IInputFootprint)IdentityFootprint.Instance
@@ -218,8 +219,8 @@ public static class PlanOps
                 : checked(bytes + ((long)width * rows * format.BytesPerPixel()));
         });
         return Create(name, OpCategory.Neighborhood, footprint, workspace,
-            new KernelImplementations(PlanSteps.Neighborhood(op, halo, halo, into), op, into,
-                separableKernel: separableKernel),
+            new KernelImplementations(PlanSteps.Neighborhood(op, halo, halo, rowInto ?? into), op, into,
+                prepare: prepare, separableKernel: separableKernel, rowInto: rowInto),
             requirements: ExecutionRequirements.RowBands with { MinBandRows = minBandRows },
             pass: pass, semantics: semantics, work: work);
     }
@@ -291,7 +292,7 @@ public static class PlanOps
             ? 3L * 256 * 4 * sizeof(float)
             : (long)width * 4 * sizeof(float) + 12 * sizeof(float));
         return Create(name, OpCategory.Point, IdentityFootprint.Instance, workspace,
-            new KernelImplementations(PlanSteps.Neighborhood(owned, 0, 0, into), owned, into));
+            new KernelImplementations(PlanSteps.Neighborhood(owned, 0, 0, into), owned, into, inPlace: true));
     }
 
     /// <summary>Brightness by <paramref name="amount"/>.</summary>
@@ -373,12 +374,21 @@ public static class PlanOps
     public static ImageOp Sharpen(float amount = 0.5f, float sigma = 1f)
     {
         var table = TwoInputLut.SharpenTable(amount);
-        return Neighborhood(nameof(FilterOps.Sharpen), Math.Max(1, (int)MathF.Ceiling(sigma * 3f)),
+        var kernel = new Lazy<float[]>(() => FilterOps.GaussianKernel(sigma));
+        var radius = Math.Max(1, (int)MathF.Ceiling(sigma * 3f));
+        IntoKernel into = (source, destination, destinationY, rows, offset) =>
+            FilterOps.SharpenInto(source, destination, destinationY, rows, offset, amount, table, kernel.Value);
+        return Neighborhood(nameof(FilterOps.Sharpen), radius,
             v => FilterOps.SharpenWithTable(v, amount, sigma, table, pool: null),
-            (width, _, rows, format) => FilterOps.SeparablePlanWorkspaceBytes(width, rows,
-                Math.Max(1, (int)MathF.Ceiling(sigma * 3f)), format, sharpen: true),
+            (width, _, rows, format) => FilterOps.SeparablePlanWorkspaceBytes(width, rows, radius, format, sharpen: true),
             pass: PassModel.SeparableRows, scratchIncludesResult: true, minBandRows: 64,
-            work: new OperatorWork(WorkKind.Separable, 4.0 * Math.Max(1, (int)MathF.Ceiling(sigma * 3f)) + 3));
+            work: new OperatorWork(WorkKind.Separable, 4.0 * radius + 3),
+            rowInto: into,
+            prepare: (width, height, format) =>
+            {
+                if (format == WorkingFormat.Rgba8 && (long)width * height >= TwoInputLut.PixelFloor)
+                    _ = table.Value;
+            });
     }
 
     /// <summary>3x3 emboss; one row and one column.</summary>
@@ -479,7 +489,7 @@ public static class PlanOps
         return Create("point-chain", OpCategory.Point, IdentityFootprint.Instance,
             WorkspaceModel.Of((width, _, rows, format) =>
                 (long)width * rows * format.BytesPerPixel()),
-            new KernelImplementations(PlanSteps.Point(v => FilterOps.PointChain(v, chain))),
+            new KernelImplementations(PlanSteps.Point(v => FilterOps.PointChain(v, chain)), inPlace: true),
             WorkingFormatMask.Rgba8, semantics: PixelSemantics.EncodedInteger);
     }
 
@@ -714,7 +724,7 @@ public static class PlanOps
         return Create("map-to-palette", OpCategory.Point, IdentityFootprint.Instance,
             WorkspaceModel.Of((width, _, rows, format) =>
                 32768L + (16L * width) + ((long)width * rows * format.BytesPerPixel())),
-            new KernelImplementations(PlanSteps.Point(op), op));
+            new KernelImplementations(PlanSteps.Point(op), op, inPlace: true));
     }
 
     /// <summary>Maps to the 216-colour web-safe palette.</summary>

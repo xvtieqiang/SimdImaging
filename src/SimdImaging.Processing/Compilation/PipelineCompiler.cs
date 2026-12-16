@@ -21,7 +21,7 @@ internal static class PipelineCompiler
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.SourceHeight);
         ArgumentOutOfRangeException.ThrowIfNegative(options.BandRows);
 
-        var explanation = new List<string>();
+        List<string>? explanation = options.Explain ? new() : null;
         var steps = new List<PlanStep>();
         var sections = new List<CompiledSection>();
         var states = new List<SectionState>();
@@ -89,7 +89,7 @@ internal static class PipelineCompiler
                 formatStep.Operator.Contract.Output.Format is { } outputFormat)
             {
                 ValidateFormat(formatStep, currentFormat);
-                explanation.Add($"step {index} {formatStep.Name}: format {currentFormat} -> {outputFormat}, materialises");
+                explanation?.Add($"step {index} {formatStep.Name}: format {currentFormat} -> {outputFormat}, materialises");
                 sections.Add(new CompiledSection(CompiledSectionKind.Format, -1, 0, index));
                 states.Add(new SectionState(CompiledSectionKind.Format, -1, 0, index, width, height, width, height,
                     currentFormat, outputFormat));
@@ -111,7 +111,7 @@ internal static class PipelineCompiler
                 {
                     ValidateFormat(op, currentFormat);
                     steps.Add(new PlanStep(op.Operator, op.Lut, op.Second));
-                    explanation.Add($"step {index} {op.Name}: {op.Operator.Category}, " +
+                    explanation?.Add($"step {index} {op.Name}: {op.Operator.Category}, " +
                         $"{op.Operator.Contract.Footprint.Describe}, {op.Operator.Contract.Requirements.Partition}, " +
                         $"{op.Operator.Contract.Work.Kind} {op.Operator.Contract.Work.Visits:G6} visits" +
                         (op.Operator.Contract.Work.UpperBound ? " (upper bound)" : ""));
@@ -140,7 +140,7 @@ internal static class PipelineCompiler
             var geometryHeight = height;
             var geometryFormat = currentFormat;
             ApplyGeometrySize(geometry, ref width, ref height, ref sizeKnown);
-            explanation.Add($"step {index} {geometry.Name}: {geometry.Geometry.Describe}, " +
+            explanation?.Add($"step {index} {geometry.Name}: {geometry.Geometry.Describe}, " +
                 (geometry.CanWrap ? "row-wrappable" : "materialises"));
             sections.Add(new CompiledSection(CompiledSectionKind.Geometry, -1, 0, index));
             ResizeLayout? sampling = geometry is { Kind: GeometryKind.Resize, Resampler: { } sampler }
@@ -174,53 +174,53 @@ internal static class PipelineCompiler
         if (tilePossible)
         {
             backend = ExecutionBackend.Tile;
-            explanation.Add("backend: Tile");
+            explanation?.Add("backend: Tile");
         }
         else if (tileRefusal is not null)
         {
             // A refusal is not a backend. The plan falls through to the ordinary frame form and the reason lives
             // in TileRefusal for the planner to consume.
             backend = ExecutionBackend.Frame;
-            explanation.Add($"backend: Frame (tile refused: {tileRefusal})");
+            explanation?.Add($"backend: Frame (tile refused: {tileRefusal})");
         }
         else if (options.Region is { } region && regionBlocked is null && regionRefusal == RegionRefusal.None)
         {
             backend = ExecutionBackend.Region;
-            explanation.Add($"backend: Region ({region.Width}x{region.Height})");
+            explanation?.Add($"backend: Region ({region.Width}x{region.Height})");
         }
         else if (streamBlocked is null && streamRefusal == StreamRefusal.None)
         {
             backend = ExecutionBackend.Stream;
-            explanation.Add("backend: Stream");
+            explanation?.Add("backend: Stream");
         }
         else
         {
             backend = ExecutionBackend.Frame;
-            explanation.Add("backend: Frame");
+            explanation?.Add("backend: Frame");
         }
 
         if (streamRefusal != StreamRefusal.None)
-            explanation.Add($"stream refused: {streamRefusal}");
+            explanation?.Add($"stream refused: {streamRefusal}");
         else if (streamBlocked is not null && tileRefusal is null)
-            explanation.Add($"stream unavailable: {streamBlocked}");
+            explanation?.Add($"stream unavailable: {streamBlocked}");
 
         if (options.Region is not null)
         {
             if (regionRefusal != RegionRefusal.None)
-                explanation.Add($"region refused: {regionRefusal}");
+                explanation?.Add($"region refused: {regionRefusal}");
             else if (regionBlocked is not null)
-                explanation.Add($"region unavailable: {regionBlocked}");
+                explanation?.Add($"region unavailable: {regionBlocked}");
         }
 
         foreach (var info in stepInfo)
         {
             var ports = string.Join("; ", info.SourceRegions.Select(port =>
                 $"port {port.Port} {port.Region.X},{port.Region.Y} {port.Region.Width}x{port.Region.Height}"));
-            explanation.Add($"step {info.Index} {info.Name}: output {info.Width}x{info.Height} {info.Format}, " +
+            explanation?.Add($"step {info.Index} {info.Name}: output {info.Width}x{info.Height} {info.Format}, " +
                 $"source {ports}, x{info.Amplification:0.00}");
         }
 
-        explanation.Add(sizeKnown ? $"output: {width}x{height}" : "output: size depends on content");
+        explanation?.Add(sizeKnown ? $"output: {width}x{height}" : "output: size depends on content");
 
         // The sections run at the size the surface prefix leaves behind, so the estimate is told that size. For a
         // working source the two are the same and this is the call it always was.
@@ -230,9 +230,9 @@ internal static class PipelineCompiler
         var physical = new PhysicalPlan(recipe, steps, states, backend, workspaceOptions, width, height);
         var rates = ScheduleMachine.Current;
         var team = rates.Team(physical.Degree);
-        explanation.Add($"schedule {(rates.Calibrated ? "calibrated" : "portable")}, {physical.Degree} workers, " +
+        explanation?.Add($"schedule {(rates.Calibrated ? "calibrated" : "portable")}, {physical.Degree} workers, " +
             $"relative tap time {team.Tap:G5}, copy time {team.Word:G5}, launch {team.Launch:G5}, word {rates.WordCost:G5}");
-        if (physical.StreamTarget > 0) explanation.Add($"resident stream target {physical.StreamTarget} bytes before sink transfer");
+        if (physical.StreamTarget > 0) explanation?.Add($"resident stream target {physical.StreamTarget} bytes before sink transfer");
         var workspace = WorkspacePlanner.Estimate(physical, backend, width, height,
             new SurfacePrefix(surfaceSteps, sourceSurfaceLength, importTarget is not null));
         for (var i = 0; i < physical.Sections.Count; i++)
@@ -246,28 +246,28 @@ internal static class PipelineCompiler
                 var dispatches = section.Run is { } frame ? frame.Segments.Length : section.Rows!.Segments.Count;
                 sections[slot] = sections[slot] with { PhysicalStepCount = count, DispatchCount = dispatches };
                 var reason = FusionReason(steps, state.FirstStep, state.StepCount, options);
-                explanation.Add(dispatches > 1 ? $"steps {state.RecipeIndex}-{state.RecipeIndex + state.StepCount - 1}: costed into {dispatches} groups"
+                explanation?.Add(dispatches > 1 ? $"steps {state.RecipeIndex}-{state.RecipeIndex + state.StepCount - 1}: costed into {dispatches} groups"
                     : state.StepCount == 1 ? $"step {state.RecipeIndex}: stepwise ({reason})"
                     : $"steps {state.RecipeIndex}-{state.RecipeIndex + state.StepCount - 1}: " +
                         (count == 1 ? "folded into a single lookup" : $"fused ({reason})"));
             }
             if (section.Run is { } run)
             {
-                explanation.Add($"section {section.State.RecipeIndex}: {run.Steps.Count} physical steps, {run.BandCount} bands, {run.Estimate.Workers} owners");
+                explanation?.Add($"section {section.State.RecipeIndex}: {run.Steps.Count} physical steps, {run.BandCount} bands, {run.Estimate.Workers} owners");
                 foreach (var segment in run.Segments) Explain(segment);
             }
             if (section.Rows is { } rows)
                 foreach (var segment in rows.Segments) Explain(segment);
             if ((section.Sampling ?? section.FrameResize?.Sampling) is { Nearest: false } filter)
-                explanation.Add($"sampling: {filter.TapsX}x{filter.TapsY} taps, horizontal visits per row " +
+                explanation?.Add($"sampling: {filter.TapsX}x{filter.TapsY} taps, horizontal visits per row " +
                     $"{filter.Horizontal.Uniform:F0} uniform, {filter.Horizontal.Indexed:F0} indexed, {filter.Horizontal.Single:F0} single, " +
                     $"vertical {filter.Vertical.Contiguous:F0} contiguous, {filter.Vertical.Single:F0} single");
             if (section.StreamResize is { } stream)
-                explanation.Add($"resize: {stream.ChunkRows} input rows, {stream.RingRows} ring rows, {stream.StagingBytes} staging bytes, " +
+                explanation?.Add($"resize: {stream.ChunkRows} input rows, {stream.RingRows} ring rows, {stream.StagingBytes} staging bytes, " +
                     $"{stream.PullDegree} pull / {stream.EmitDegree} emit workers, {stream.ReadyRows} ready rows" +
                     (stream.IsNearest ? "" : $", {stream.Pulls} pulls / {stream.Emits} emits, score {stream.Price.Score:F0}"));
             if (section.FrameResize is { } resize)
-                explanation.Add($"resize: {resize.BandCount} bands, {resize.Workers} workers, {resize.ScratchBytes} scratch bytes");
+                explanation?.Add($"resize: {resize.BandCount} bands, {resize.Workers} workers, {resize.ScratchBytes} scratch bytes");
         }
         if (physical.Region is { } regionRows)
         {
@@ -277,7 +277,7 @@ internal static class PipelineCompiler
                 PhysicalStepCount = regionRows.Steps.Count, DispatchCount = regionRows.Segments.Count,
             };
             foreach (var segment in regionRows.Segments) Explain(segment);
-            explanation.Add($"region window: {regionRows.SourceWindow}, {regionRows.Steps.Count} physical steps, {regionRows.Layout.Owners} owners");
+            explanation?.Add($"region window: {regionRows.SourceWindow}, {regionRows.Steps.Count} physical steps, {regionRows.Layout.Owners} owners");
         }
         void Explain(PhysicalSegment segment)
         {
@@ -286,7 +286,7 @@ internal static class PipelineCompiler
             var prices = segment.PrefixPrices;
             var interval = prices.Alternatives == 0 ? "" :
                 $", prefix word price [{prices.Lower:G5}, {prices.Upper?.ToString("G5") ?? "unbounded"}] vs {prices.Alternatives} cuts";
-            explanation.Add($"group {segment.First}+{segment.Count}: {axis}, {segment.Workers} owners, {segment.Rows} rows, " +
+            explanation?.Add($"group {segment.First}+{segment.Count}: {axis}, {segment.Workers} owners, {segment.Rows} rows, " +
                 $"{cost.Dispatches} dispatches, {cost.Useful:F0} useful + {cost.Repeated:F0} repeated tap units, " +
                 $"{cost.Kernels.Contiguous:F0} contiguous visits, {cost.TransferBytes:F0} transfer bytes, score {cost.Score:F0} at word price {SchedulePrice.WordCost}{interval}");
         }
@@ -294,8 +294,8 @@ internal static class PipelineCompiler
 
         var surface = new SurfaceRun([.. surfaceSteps], sourceSurfaceLength, importTarget, importReason);
         return new CompiledExecutionPlan(recipe, steps, sections, backend, streamRefusal, regionRefusal,
-            tileRefusal, width, height, sizeKnown, options.BandRows, physical, workspace, stepInfo, regionCost, explanation,
-            surface);
+            tileRefusal, width, height, sizeKnown, options.BandRows, physical, workspace, stepInfo, regionCost,
+            explanation ?? (IReadOnlyList<string>)[], surface);
     }
 
     /// <summary>
@@ -315,7 +315,8 @@ internal static class PipelineCompiler
         }
 
         var region = SourceRegionSet.Of(outputRegion).Clamp(width, height);
-        var infos = new List<CompiledStepInfo>();
+        var explain = options.Explain;
+        List<CompiledStepInfo> infos = explain ? new() : [];
         for (var s = states.Count - 1; s >= 0; s--)
         {
             var state = states[s];
@@ -329,30 +330,33 @@ internal static class PipelineCompiler
                         .MapSourceRegions(region.BoundingBox, state.InputWidth, state.InputHeight)
                         .Normalize().Clamp(state.InputWidth, state.InputHeight);
 
-                    var ports = new List<PortRegion>();
-                    foreach (var rect in set.Regions)
-                        ports.Add(new PortRegion(0, rect));
-
-                    for (var p = 1; p < step.Definition.Contract.Inputs.Count; p++)
+                    if (explain)
                     {
-                        if (p == 1 && step.SecondaryRegion is { } injected)
+                        var ports = new List<PortRegion>();
+                        foreach (var rect in set.Regions)
+                            ports.Add(new PortRegion(0, rect));
+
+                        for (var p = 1; p < step.Definition.Contract.Inputs.Count; p++)
                         {
-                            ports.Add(new PortRegion(1, injected));
-                            continue;
+                            if (p == 1 && step.SecondaryRegion is { } injected)
+                            {
+                                ports.Add(new PortRegion(1, injected));
+                                continue;
+                            }
+
+                            if (step.Definition.Contract.Inputs[p].Footprint is not { } portFootprint)
+                                continue;
+                            var portSet = portFootprint
+                                .MapSourceRegions(region.BoundingBox, state.InputWidth, state.InputHeight)
+                                .Normalize().Clamp(state.InputWidth, state.InputHeight);
+                            foreach (var rect in portSet.Regions)
+                                ports.Add(new PortRegion(p, rect));
                         }
 
-                        if (step.Definition.Contract.Inputs[p].Footprint is not { } portFootprint)
-                            continue;
-                        var portSet = portFootprint
-                            .MapSourceRegions(region.BoundingBox, state.InputWidth, state.InputHeight)
-                            .Normalize().Clamp(state.InputWidth, state.InputHeight);
-                        foreach (var rect in portSet.Regions)
-                            ports.Add(new PortRegion(p, rect));
+                        infos.Add(new CompiledStepInfo(state.RecipeIndex + j - state.FirstStep, step.Name, false, state.OutputWidth, state.OutputHeight,
+                            state.OutputFormat, ports, set.Area, outputArea,
+                            StepRequirements.Of(step.Definition.Contract)));
                     }
-
-                    infos.Add(new CompiledStepInfo(state.RecipeIndex + j - state.FirstStep, step.Name, false, state.OutputWidth, state.OutputHeight,
-                        state.OutputFormat, ports, set.Area, outputArea,
-                        StepRequirements.Of(step.Definition.Contract)));
                     region = set;
                 }
             }
@@ -365,18 +369,21 @@ internal static class PipelineCompiler
                     ?? SourceRegionSet.Of(new ImageRect(0, 0, state.InputWidth, state.InputHeight));
                 set = set.Normalize().Clamp(state.InputWidth, state.InputHeight);
 
-                var ports = new List<PortRegion>();
-                foreach (var rect in set.Regions)
-                    ports.Add(new PortRegion(0, rect));
-                infos.Add(new CompiledStepInfo(state.RecipeIndex, geometry.Name, true, state.OutputWidth,
-                    state.OutputHeight, state.OutputFormat, ports, set.Area, outputArea,
-                    state.Sampling is { } layout ? geometry.Descriptor.StepRequirements with
-                    {
-                        Semantics = layout.Nearest ? PixelSemantics.EncodedInteger : PixelSemantics.EncodedPremultiplied,
-                    } : geometry.Descriptor.StepRequirements));
+                if (explain)
+                {
+                    var ports = new List<PortRegion>();
+                    foreach (var rect in set.Regions)
+                        ports.Add(new PortRegion(0, rect));
+                    infos.Add(new CompiledStepInfo(state.RecipeIndex, geometry.Name, true, state.OutputWidth,
+                        state.OutputHeight, state.OutputFormat, ports, set.Area, outputArea,
+                        state.Sampling is { } layout ? geometry.Descriptor.StepRequirements with
+                        {
+                            Semantics = layout.Nearest ? PixelSemantics.EncodedInteger : PixelSemantics.EncodedPremultiplied,
+                        } : geometry.Descriptor.StepRequirements));
+                }
                 region = set;
             }
-            else
+            else if (explain)
             {
                 var ports = new List<PortRegion>();
                 foreach (var rect in region.Regions)
@@ -388,7 +395,7 @@ internal static class PipelineCompiler
             }
         }
 
-        infos.Reverse();
+        if (explain) infos.Reverse();
         var finalArea = (long)outputRegion.Width * outputRegion.Height;
         return (infos, new RegionCost(region.Area, finalArea, region.Count));
     }

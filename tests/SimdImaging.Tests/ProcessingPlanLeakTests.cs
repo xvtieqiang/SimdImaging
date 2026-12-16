@@ -241,7 +241,7 @@ public class ProcessingPlanLeakTests
         var plan = new ProcessingPlan { BandRows = 2 }
             .Add("ok", OpCategory.Point, CopyRows)
             .Add("band-throws", OpCategory.Neighborhood, ThrowingKernel, 1, 1);
-        var options = new ExecuteOptions { MaxDegreeOfParallelism = 1 };
+        var options = new ExecuteOptions { MaxDegreeOfParallelism = 1, ForceFusion = true };
 
         Throws(() => plan.ExecuteWithOptions(source.View, options, pool)).ShouldBeTrue();
 

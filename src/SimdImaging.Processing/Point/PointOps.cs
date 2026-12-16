@@ -265,26 +265,35 @@ public static class PointOps
     private static WorkingBuffer Apply(PixelView source, IPixelPool? pool, RowTransform transform)
     {
         var destination = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
-        RowParallel.For(source.Width, source.Height, (start, end) =>
+        if (RowParallel.IsInline(source.Width, source.Height))
         {
-            // One scratch row per worker: FloatScratch is thread-local, so bands never share a buffer.
-            var row = FloatScratch.Rent(source.Width * 4);
-            try
-            {
-                for (var y = start; y < end; y++)
-                {
-                    Pixels.ReadRowRaw(source.Row(y), source.Width, source.Format, row);
-                    transform(row, source.Width);
-                    Pixels.WriteRowRaw(row, source.Width, source.Format, destination.View.Row(y));
-                }
-            }
-            finally
-            {
-                FloatScratch.Return(row);
-            }
-        });
+            RowParallel.NoteInline();
+            ApplyRows(source, destination.View, transform, 0, source.Height);
+            return destination;
+        }
+        RowParallel.For(source.Width, source.Height,
+            (start, end) => ApplyRows(source, destination.View, transform, start, end));
 
         return destination;
+    }
+
+    private static void ApplyRows(PixelView source, PixelView view, RowTransform transform, int start, int end)
+    {
+        // One scratch row per worker: FloatScratch is thread-local, so bands never share a buffer.
+        var row = FloatScratch.Rent(source.Width * 4);
+        try
+        {
+            for (var y = start; y < end; y++)
+            {
+                Pixels.ReadRowRaw(source.Row(y), source.Width, source.Format, row);
+                transform(row, source.Width);
+                Pixels.WriteRowRaw(row, source.Width, source.Format, view.Row(y));
+            }
+        }
+        finally
+        {
+            FloatScratch.Return(row);
+        }
     }
 
     /// <summary>Reduces each colour channel to <paramref name="levels"/> evenly spaced values.</summary>
@@ -365,29 +374,39 @@ public static class PointOps
             PointLut.ApplyMatrixRgba8Into(source, matrix, destination, destinationY, rows, sourceOffset);
             return;
         }
-        var coefficients = matrix.ToArray();
-        RowParallel.For(source.Width, rows, (start, end) =>
+        if (RowParallel.IsInline(source.Width, rows))
         {
-            var row = FloatScratch.Rent(source.Width * 4);
-            try
+            RowParallel.NoteInline();
+            ApplyColorMatrixRows(source, destination, destinationY, sourceOffset, matrix, 0, rows);
+            return;
+        }
+        var coefficients = matrix.ToArray();
+        RowParallel.For(source.Width, rows,
+            (start, end) => ApplyColorMatrixRows(source, destination, destinationY, sourceOffset, coefficients, start, end));
+    }
+
+    private static void ApplyColorMatrixRows(PixelView source, PixelView destination, int destinationY,
+        int sourceOffset, ReadOnlySpan<float> coefficients, int start, int end)
+    {
+        var row = FloatScratch.Rent(source.Width * 4);
+        try
+        {
+            for (var y = start; y < end; y++)
             {
-                for (var y = start; y < end; y++)
+                Pixels.ReadRowRaw(source.Row(sourceOffset + y), source.Width, source.Format, row);
+                for (var i = 0; i < source.Width * 4; i += 4)
                 {
-                    Pixels.ReadRowRaw(source.Row(sourceOffset + y), source.Width, source.Format, row);
-                    for (var i = 0; i < source.Width * 4; i += 4)
-                    {
-                        var r = row[i];
-                        var g = row[i + 1];
-                        var b = row[i + 2];
-                        row[i] = coefficients[0] * r + coefficients[1] * g + coefficients[2] * b + coefficients[3];
-                        row[i + 1] = coefficients[4] * r + coefficients[5] * g + coefficients[6] * b + coefficients[7];
-                        row[i + 2] = coefficients[8] * r + coefficients[9] * g + coefficients[10] * b + coefficients[11];
-                    }
-                    Pixels.WriteRowRaw(row, source.Width, source.Format, destination.Row(destinationY + y));
+                    var r = row[i];
+                    var g = row[i + 1];
+                    var b = row[i + 2];
+                    row[i] = coefficients[0] * r + coefficients[1] * g + coefficients[2] * b + coefficients[3];
+                    row[i + 1] = coefficients[4] * r + coefficients[5] * g + coefficients[6] * b + coefficients[7];
+                    row[i + 2] = coefficients[8] * r + coefficients[9] * g + coefficients[10] * b + coefficients[11];
                 }
+                Pixels.WriteRowRaw(row, source.Width, source.Format, destination.Row(destinationY + y));
             }
-            finally { FloatScratch.Return(row); }
-        });
+        }
+        finally { FloatScratch.Return(row); }
     }
 
     /// <summary>Rotates hue by <paramref name="degrees"/> using the standard RGB axis rotation.</summary>
