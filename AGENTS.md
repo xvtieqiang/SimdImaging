@@ -94,8 +94,11 @@ Not in scope: codecs (SimdCodecs owns them), video codecs, text rendering, GPU b
 
 ## Language
 
-- **English**: code, code comments, XML docs, this file, commit messages.
-- **Chinese**: `README.md`, `docs/*.md` except this file, the lab's UI and its README.
+- **English**: code, code comments, XML docs, this file, commit messages, and public READMEs
+  (`README.md`, `src/*/README.md`, `samples/*/README.md`).
+- **Chinese**: the matching `README.zh-CN.md` translations, `docs/*.md` except this file, the lab's UI.
+- Public READMEs describe this project's own behaviour and measurements only; testing/comparison harnesses
+  live under `benchmarks/` and their results belong in engineering records, not the README.
 - Chinese prose keeps identifiers, API names and measured units in English (`RowParallel.Degree`,
   `Avx2.PermuteVar8x32`, `1.20×`) — that is quoting a term, not mixing languages.
 

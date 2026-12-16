@@ -1,40 +1,42 @@
 # SimdImaging.Processing
 
-`SimdImaging` 的算子层：几何变换、点算子、滤波、合成、色彩管理与量化。
+English | [简体中文](README.zh-CN.md)
 
-**通常不需要单独安装**——引用 `SimdImaging` 时会自动带上。只有在你需要直接调用算子、不经过 `Image` / `Pipe()` 门面时（例如自己管理缓冲、或在其他管线里复用算子），才直接引用本包：
+Operator layer for `SimdImaging`: geometry, point operations, filters, compositing, colour management, quantisation and analysis.
+
+**Usually installed indirectly.** It is brought in automatically by `SimdImaging`. Reference it directly only when you need to call operators on `PixelView` / `WorkingBuffer` without going through the `Image` facade:
 
 ```bash
 dotnet add package SimdImaging.Processing --prerelease
 ```
 
-`--prerelease` 必需：`0.1.0-alpha` 是预发布版，NuGet 默认不解析。
+`--prerelease` is required because `0.1.0-alpha` is prerelease.
 
-## 内容
+## Contents
 
-算子接收 `PixelView`，返回 `WorkingBuffer`，不感知文件与编解码。
+Operators take a `PixelView` and return a `WorkingBuffer`. They do not depend on files or codecs.
 
-| 分组 | 示例 |
+| Group | Examples |
 |---|---|
-| 几何 | `FilterOps.GaussianBlur`、`Canvas.Resize`、`Transforms.Rotate`、`Mapping.Perspective`、`SeamCarving` |
-| 点算子 | `PointOps.Brightness` / `Contrast` / `Saturation` / `Gamma` / `Threshold` / `Levels` / `ColorMatrix` |
-| 滤波 | `FilterOps.BoxBlur` / `Median` / `Sobel` / `Prewitt` / `Scharr` / `Bilateral` / `MotionBlur` / `BokehBlur` |
-| 形态学 | `FilterOps.Erode3x3` / `Dilate3x3` / `Open3x3` / `Close3x3` |
-| 高级摄影 | `NonLocalMeansOps`、`LocalLaplacian`、`RichardsonLucyOps`、`DehazeOps`、`ExposureFusionOps` |
-| 色彩 | `IccTransform`、`ColorDifference`（CIEDE2000）、`ToneMap` |
-| 量化 | `WuQuantizer` / `OctreeQuantizer` / `PaletteQuantizer` |
-| 直方图 | `HistogramOps.Equalize` / `Clahe` / `ChannelStatistics`、`DistanceTransformOps` |
+| Geometry | `Canvas.Resize`, `Transforms.Rotate`, `Mapping.Perspective`, `SeamCarving` |
+| Point operations | `PointOps.Brightness` / `Contrast` / `Saturation` / `Gamma` / `Threshold` / `Levels` / `ColorMatrix` |
+| Filters | `FilterOps.GaussianBlur` / `BoxBlur` / `Median` / `Sobel` / `Prewitt` / `Scharr` / `Bilateral` / `MotionBlur` / `BokehBlur` |
+| Morphology | `FilterOps.Erode3x3` / `Dilate3x3` / `Open3x3` / `Close3x3` |
+| Computational photography | `NonLocalMeansOps`, `LocalLaplacian`, `RichardsonLucyOps`, `DehazeOps`, `ExposureFusionOps` |
+| Colour | `IccTransform`, `ColorDifference` (CIEDE2000), `ToneMap` |
+| Quantisation | `WuQuantizer` / `OctreeQuantizer` / `PaletteQuantizer` |
+| Histograms | `HistogramOps.Equalize` / `Clahe` / `ChannelStatistics`, `DistanceTransformOps` |
 
-执行模型：`ProcessingPlan` 把连续的同尺寸步骤压成一遍行带，`FusedExecutor` 按窗口递归执行，输出与逐步调用逐字节相同。
+Execution model: `ProcessingPlan` merges consecutive same-size steps into a row-band pass and executes fused segments through the window-based row chain. Fused output is byte-identical to step-by-step execution.
 
-## 依赖
+## Dependencies
 
-`SimdImaging.Abstractions`。不引用 `SimdImaging` 门面——依赖方向单向。
+Depends on `SimdImaging.Abstractions` only. It does not reference the `SimdImaging` facade.
 
-## 版本
+## Version
 
-`0.1.0-alpha`，与 `SimdImaging` 及 `SimdImaging.Abstractions` 同步发布。
+`0.1.0-alpha`, released in lockstep with `SimdImaging` and `SimdImaging.Abstractions`.
 
-## 许可
+## License
 
-Apache-2.0。
+Apache-2.0.
