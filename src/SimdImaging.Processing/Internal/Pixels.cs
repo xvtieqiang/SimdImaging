@@ -114,7 +114,35 @@ internal static class Pixels
             return;
         }
 
+        if ((format == WorkingFormat.Rgba16 || format == WorkingFormat.Rgba32F)
+            && !ForceScalarWrite && Vector256.IsHardwareAccelerated)
+        {
+            ReadRowRaw(row, width, format, destination);
+            PremultiplyRowVector(destination, width);
+            return;
+        }
+
         ReadRowPremultipliedScalar(row, width, format, destination);
+    }
+
+    private static void PremultiplyRowVector(Span<float> values, int width)
+    {
+        var count = width * 4;
+        var i = 0;
+        ref var first = ref MemoryMarshal.GetReference(values);
+        for (; i + 8 <= count; i += 8)
+        {
+            var v = Vector256.LoadUnsafe(ref first, (nuint)i);
+            var alpha = Avx.Permute(v, 0xff);
+            Avx.Blend(v * alpha, v, 0x88).StoreUnsafe(ref first, (nuint)i);
+        }
+        for (; i < count; i += 4)
+        {
+            var alpha = values[i + 3];
+            values[i] *= alpha;
+            values[i + 1] *= alpha;
+            values[i + 2] *= alpha;
+        }
     }
 
     /// <summary>The scalar twin: the reference every vector tier must reproduce byte for byte.</summary>
@@ -366,7 +394,68 @@ internal static class Pixels
             return;
         }
 
+        if ((format == WorkingFormat.Rgba16 || format == WorkingFormat.Rgba32F)
+            && !ForceScalarWrite && Vector256.IsHardwareAccelerated)
+        {
+            WriteRowUnpremultipliedWideVector(source, width, format, row);
+            return;
+        }
+
         WriteRowUnpremultipliedScalar(source, width, format, row);
+    }
+
+    private static void WriteRowUnpremultipliedWideVector(ReadOnlySpan<float> source, int width,
+        WorkingFormat format, Span<byte> row)
+    {
+        var count = width * 4;
+        var zero = Vector256<float>.Zero;
+        var one = Vector256.Create(1f);
+        var i = 0;
+        ref var src = ref MemoryMarshal.GetReference(source);
+        if (format == WorkingFormat.Rgba16)
+        {
+            var samples = MemoryMarshal.Cast<byte, ushort>(row);
+            ref var dst = ref MemoryMarshal.GetReference(samples);
+            var scale = Vector256.Create((float)MaxCode16);
+            var half = Vector256.Create(0.5f);
+            var ceiling = Vector256.Create((float)MaxCode16);
+            for (; i + 8 <= count; i += 8)
+            {
+                var v = Vector256.LoadUnsafe(ref src, (nuint)i);
+                var alpha = Avx.Permute(v, 0xff);
+                var inverse = Vector256.ConditionalSelect(Vector256.GreaterThan(alpha, zero), one / alpha, zero);
+                var straight = Avx.Blend(v * inverse, v, 0x88);
+                var scaled = (straight * scale) + half;
+                var clamped = Vector256.Min(Vector256.Max(scaled, zero), ceiling);
+                var codes = Vector256.ConvertToInt32(clamped);
+                var packed = Vector128.Narrow(codes.GetLower().AsUInt32(), codes.GetUpper().AsUInt32());
+                packed.StoreUnsafe(ref dst, (nuint)i);
+            }
+        }
+        else
+        {
+            var samples = MemoryMarshal.Cast<byte, float>(row);
+            ref var dst = ref MemoryMarshal.GetReference(samples);
+            for (; i + 8 <= count; i += 8)
+            {
+                var v = Vector256.LoadUnsafe(ref src, (nuint)i);
+                var alpha = Avx.Permute(v, 0xff);
+                var inverse = Vector256.ConditionalSelect(Vector256.GreaterThan(alpha, zero), one / alpha, zero);
+                Avx.Blend(v * inverse, v, 0x88).StoreUnsafe(ref dst, (nuint)i);
+            }
+        }
+
+        Span<float> single = stackalloc float[4];
+        for (; i < count; i += 4)
+        {
+            var alpha = source[i + 3];
+            var inverse = alpha > 0f ? 1f / alpha : 0f;
+            single[0] = source[i] * inverse;
+            single[1] = source[i + 1] * inverse;
+            single[2] = source[i + 2] * inverse;
+            single[3] = alpha;
+            WritePixel(single, format, row, i);
+        }
     }
 
     /// <summary>The scalar twin: divide, then <c>round(v·255)</c> with a clamp.</summary>
@@ -411,11 +500,16 @@ internal static class Pixels
         var x = 0;
         if (Avx2.IsSupported)
         {
+            var ones = Vector256.Create(1f);
             for (; x + 4 <= width; x += 4)
             {
                 var at = x * 4;
-                var lo = EncodePair(Vector256.LoadUnsafe(ref Unsafe.AsRef(in source[at])));
-                var hi = EncodePair(Vector256.LoadUnsafe(ref Unsafe.AsRef(in source[at + 8])));
+                var first = Vector256.LoadUnsafe(ref Unsafe.AsRef(in source[at]));
+                var second = Vector256.LoadUnsafe(ref Unsafe.AsRef(in source[at + 8]));
+                var opaque = (Avx.MoveMask(Avx.CompareEqual(first, ones)) & 0x88) == 0x88
+                    && (Avx.MoveMask(Avx.CompareEqual(second, ones)) & 0x88) == 0x88;
+                var lo = opaque ? EncodePairOpaque(first) : EncodePair(first);
+                var hi = opaque ? EncodePairOpaque(second) : EncodePair(second);
                 var words = Avx2.PackSignedSaturate(lo, hi);
                 // Pack operates in independent 128-bit lanes: [0,2,1,3] -> [0,1,2,3].
                 words = Avx2.Permute4x64(words.AsInt64(), 0xd8).AsInt16();
@@ -456,6 +550,15 @@ internal static class Pixels
             row[offset + 2] = ToByte(source[offset + 2] * inverse);
             row[offset + 3] = ToByte(alpha);
         }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector256<int> EncodePairOpaque(Vector256<float> pixels)
+    {
+        var zero = Vector256<float>.Zero;
+        var scale = Vector256.Create((float)MaxCode8);
+        var scaled = pixels * scale + Vector256.Create(0.5f);
+        return Avx.ConvertToVector256Int32WithTruncation(Avx.Min(Avx.Max(scaled, zero), scale));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

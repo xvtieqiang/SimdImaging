@@ -100,10 +100,15 @@ internal static class PointLut
             ApplyRgba16Rows(lut, source, view, 0, source.Height);
             return destination;
         }
-        RowParallel.For(source.Width, source.Height,
-            (start, end) => ApplyRgba16Rows(lut, source, view, start, end));
+        ApplyRgba16Parallel(lut, source, view);
 
         return destination;
+    }
+
+    private static void ApplyRgba16Parallel(ushort[] lut, PixelView source, PixelView view)
+    {
+        RowParallel.For(source.Width, source.Height,
+            (start, end) => ApplyRgba16Rows(lut, source, view, start, end));
     }
 
     private static void ApplyRgba16Rows(ushort[] lut, PixelView source, PixelView view, int start, int end)
@@ -152,10 +157,15 @@ internal static class PointLut
             ApplyRgba8Rows(lut, source, view, 0, source.Height);
             return destination;
         }
-        RowParallel.For(source.Width, source.Height,
-            (start, end) => ApplyRgba8Rows(lut, source, view, start, end));
+        ApplyRgba8Parallel(lut, source, view);
 
         return destination;
+    }
+
+    private static void ApplyRgba8Parallel(byte[] lut, PixelView source, PixelView view)
+    {
+        RowParallel.For(source.Width, source.Height,
+            (start, end) => ApplyRgba8Rows(lut, source, view, start, end));
     }
 
     private static void ApplyRgba8Rows(byte[] lut, PixelView source, PixelView view, int start, int end)

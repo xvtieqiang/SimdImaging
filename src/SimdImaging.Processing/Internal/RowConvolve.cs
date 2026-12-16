@@ -126,6 +126,39 @@ internal static class RowConvolve
         for (; x4 < prefix; x4++)
             destination[destinationRow + x4] = Sample(source, sourceRow, width, x4, kernel, radius, channels);
 
+        for (; x4 + 63 < interiorEnd; x4 += 64)
+        {
+            var a0 = Vector256<float>.Zero;
+            var a1 = Vector256<float>.Zero;
+            var a2 = Vector256<float>.Zero;
+            var a3 = Vector256<float>.Zero;
+            var a4 = Vector256<float>.Zero;
+            var a5 = Vector256<float>.Zero;
+            var a6 = Vector256<float>.Zero;
+            var a7 = Vector256<float>.Zero;
+            for (var k = -radius; k <= radius; k++)
+            {
+                var weight = Vector256.Create(kernel[k + radius]);
+                ref var tap = ref Unsafe.Add(ref sourceRef, sourceRow + x4 + k * channels);
+                a0 += Vector256.LoadUnsafe(ref tap) * weight;
+                a1 += Vector256.LoadUnsafe(ref tap, 8) * weight;
+                a2 += Vector256.LoadUnsafe(ref tap, 16) * weight;
+                a3 += Vector256.LoadUnsafe(ref tap, 24) * weight;
+                a4 += Vector256.LoadUnsafe(ref tap, 32) * weight;
+                a5 += Vector256.LoadUnsafe(ref tap, 40) * weight;
+                a6 += Vector256.LoadUnsafe(ref tap, 48) * weight;
+                a7 += Vector256.LoadUnsafe(ref tap, 56) * weight;
+            }
+            a0.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4));
+            a1.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4 + 8));
+            a2.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4 + 16));
+            a3.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4 + 24));
+            a4.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4 + 32));
+            a5.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4 + 40));
+            a6.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4 + 48));
+            a7.StoreUnsafe(ref Unsafe.Add(ref destinationRef, destinationRow + x4 + 56));
+        }
+
         for (; x4 + 31 < interiorEnd; x4 += 32)
         {
             var a0 = Vector256<float>.Zero;

@@ -271,10 +271,15 @@ public static class PointOps
             ApplyRows(source, destination.View, transform, 0, source.Height);
             return destination;
         }
-        RowParallel.For(source.Width, source.Height,
-            (start, end) => ApplyRows(source, destination.View, transform, start, end));
+        ApplyParallel(source, destination.View, transform);
 
         return destination;
+    }
+
+    private static void ApplyParallel(PixelView source, PixelView view, RowTransform transform)
+    {
+        RowParallel.For(source.Width, source.Height,
+            (start, end) => ApplyRows(source, view, transform, start, end));
     }
 
     private static void ApplyRows(PixelView source, PixelView view, RowTransform transform, int start, int end)
@@ -380,6 +385,12 @@ public static class PointOps
             ApplyColorMatrixRows(source, destination, destinationY, sourceOffset, matrix, 0, rows);
             return;
         }
+        ApplyColorMatrixParallel(source, destination, destinationY, rows, sourceOffset, matrix);
+    }
+
+    private static void ApplyColorMatrixParallel(PixelView source, PixelView destination, int destinationY,
+        int rows, int sourceOffset, ReadOnlySpan<float> matrix)
+    {
         var coefficients = matrix.ToArray();
         RowParallel.For(source.Width, rows,
             (start, end) => ApplyColorMatrixRows(source, destination, destinationY, sourceOffset, coefficients, start, end));

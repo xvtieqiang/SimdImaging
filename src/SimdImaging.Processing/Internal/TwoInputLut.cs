@@ -107,6 +107,11 @@ internal static class TwoInputLut
             ApplyRows(table, source, other, destination, 0, source.Height);
             return;
         }
+        ApplyParallel(table, source, other, destination);
+    }
+
+    private static void ApplyParallel(byte[] table, PixelView source, PixelView other, PixelView destination)
+    {
         RowParallel.For(source.Width, source.Height,
             (start, end) => ApplyRows(table, source, other, destination, start, end));
     }

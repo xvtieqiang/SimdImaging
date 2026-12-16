@@ -265,6 +265,14 @@ public static class FilterOps
         // Each worker reuses one column-sized ring for all its bands and strips. The input strip extends
         // by the horizontal support; only its central output columns are committed. Clamping therefore
         // still occurs at the image edge, and every pixel accumulates the original taps in the same order.
+        SeparableParallel(source, destination, kernel, radius, width, height, rows, bandRows,
+            destinationY, sourceRowOffset, sourceTop, retainedRows, sourceX, sourceY, destinationX, bandCount);
+    }
+
+    private static void SeparableParallel(PixelView source, PixelView destination, float[] kernel, int radius,
+        int width, int height, int rows, int bandRows, int destinationY, int sourceRowOffset, int sourceTop,
+        int retainedRows, int sourceX, int sourceY, int destinationX, int bandCount)
+    {
         RowParallel.ForBands(bandCount, (start, end) =>
             SeparableWorker(source, destination, kernel, radius, width, height, rows, bandRows,
                 destinationY, sourceRowOffset, sourceTop, retainedRows, sourceX, sourceY, destinationX, start, end));
@@ -338,7 +346,6 @@ public static class FilterOps
         }
         if (state is not null) state.FilledThrough = filledThrough;
     }
-
     private static void FillRow(PixelView source, float[] row, float[] scratch, float[] kernel, int radius,
         int inputX, int outputX, int inputWidth, int outputWidth, int pixelBytes, int inputByteOffset,
         int sourceY, int retainedRows, int coordinateOffset, int ringRows, int stride, int height, int absoluteRow)
@@ -357,6 +364,33 @@ public static class FilterOps
         if (Vector256.IsHardwareAccelerated)
         {
             ref var first = ref MemoryMarshal.GetArrayDataReference(ring);
+            for (; x <= output.Length - 64; x += 64)
+            {
+                var a0 = Vector256<float>.Zero;
+                var a1 = a0; var a2 = a0; var a3 = a0;
+                var a4 = a0; var a5 = a0; var a6 = a0; var a7 = a0;
+                for (var k = 0; k < kernel.Length; k++)
+                {
+                    var weight = Vector256.Create(kernel[k]);
+                    ref var row = ref Unsafe.Add(ref first, offsets[k] + x);
+                    a0 += Vector256.LoadUnsafe(ref row) * weight;
+                    a1 += Vector256.LoadUnsafe(ref row, 8) * weight;
+                    a2 += Vector256.LoadUnsafe(ref row, 16) * weight;
+                    a3 += Vector256.LoadUnsafe(ref row, 24) * weight;
+                    a4 += Vector256.LoadUnsafe(ref row, 32) * weight;
+                    a5 += Vector256.LoadUnsafe(ref row, 40) * weight;
+                    a6 += Vector256.LoadUnsafe(ref row, 48) * weight;
+                    a7 += Vector256.LoadUnsafe(ref row, 56) * weight;
+                }
+                a0.StoreUnsafe(ref output[x]);
+                a1.StoreUnsafe(ref output[x + 8]);
+                a2.StoreUnsafe(ref output[x + 16]);
+                a3.StoreUnsafe(ref output[x + 24]);
+                a4.StoreUnsafe(ref output[x + 32]);
+                a5.StoreUnsafe(ref output[x + 40]);
+                a6.StoreUnsafe(ref output[x + 48]);
+                a7.StoreUnsafe(ref output[x + 56]);
+            }
             for (; x <= output.Length - 32; x += 32)
             {
                 var a = Vector256<float>.Zero;
@@ -2461,10 +2495,15 @@ public static class FilterOps
             SharpenRows(source, destination.View, amount, 0, height);
             return destination;
         }
-        RowParallel.For(width, height,
-            (start, end) => SharpenRows(source, destination.View, amount, start, end));
+        SharpenParallel(source, destination.View, amount, width, height);
 
         return destination;
+    }
+
+    private static void SharpenParallel(PixelView source, PixelView destination, float amount, int width, int height)
+    {
+        RowParallel.For(width, height,
+            (start, end) => SharpenRows(source, destination, amount, start, end));
     }
 
     /// <summary>Writes sharpen's output rows straight into the destination: blur the window rows into the

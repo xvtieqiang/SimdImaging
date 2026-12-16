@@ -653,7 +653,98 @@ public static class Resample
         var count = (end - first) & ~3;
         ref var src = ref source.AsSpan(start * 4, checked(count * 8 + 24))[0];
         ref var dst = ref destination.Slice(first * 4, count * 4)[0];
-        for (nuint i = 0; i < (uint)count; i += 4)
+        var eight = count & ~7;
+        nuint i = 0;
+        for (; i < (nuint)eight; i += 8)
+        {
+            var a0 = Vector128<float>.Zero;
+            var a1 = a0; var a2 = a0; var a3 = a0;
+            var a4 = a0; var a5 = a0; var a6 = a0; var a7 = a0;
+            var j = i * 8;
+            var q0 = Vector128.Create(weights[phase + 0]);
+            a0 += Vector128.LoadUnsafe(ref src, j) * q0;
+            a1 += Vector128.LoadUnsafe(ref src, j + 8) * q0;
+            a2 += Vector128.LoadUnsafe(ref src, j + 16) * q0;
+            a3 += Vector128.LoadUnsafe(ref src, j + 24) * q0;
+            a4 += Vector128.LoadUnsafe(ref src, j + 32) * q0;
+            a5 += Vector128.LoadUnsafe(ref src, j + 40) * q0;
+            a6 += Vector128.LoadUnsafe(ref src, j + 48) * q0;
+            a7 += Vector128.LoadUnsafe(ref src, j + 56) * q0;
+            var q1 = Vector128.Create(weights[phase + 1]);
+            a0 += Vector128.LoadUnsafe(ref src, j + 4) * q1;
+            a1 += Vector128.LoadUnsafe(ref src, j + 12) * q1;
+            a2 += Vector128.LoadUnsafe(ref src, j + 20) * q1;
+            a3 += Vector128.LoadUnsafe(ref src, j + 28) * q1;
+            a4 += Vector128.LoadUnsafe(ref src, j + 36) * q1;
+            a5 += Vector128.LoadUnsafe(ref src, j + 44) * q1;
+            a6 += Vector128.LoadUnsafe(ref src, j + 52) * q1;
+            a7 += Vector128.LoadUnsafe(ref src, j + 60) * q1;
+            var q2 = Vector128.Create(weights[phase + 2]);
+            a0 += Vector128.LoadUnsafe(ref src, j + 8) * q2;
+            a1 += Vector128.LoadUnsafe(ref src, j + 16) * q2;
+            a2 += Vector128.LoadUnsafe(ref src, j + 24) * q2;
+            a3 += Vector128.LoadUnsafe(ref src, j + 32) * q2;
+            a4 += Vector128.LoadUnsafe(ref src, j + 40) * q2;
+            a5 += Vector128.LoadUnsafe(ref src, j + 48) * q2;
+            a6 += Vector128.LoadUnsafe(ref src, j + 56) * q2;
+            a7 += Vector128.LoadUnsafe(ref src, j + 64) * q2;
+            var q3 = Vector128.Create(weights[phase + 3]);
+            a0 += Vector128.LoadUnsafe(ref src, j + 12) * q3;
+            a1 += Vector128.LoadUnsafe(ref src, j + 20) * q3;
+            a2 += Vector128.LoadUnsafe(ref src, j + 28) * q3;
+            a3 += Vector128.LoadUnsafe(ref src, j + 36) * q3;
+            a4 += Vector128.LoadUnsafe(ref src, j + 44) * q3;
+            a5 += Vector128.LoadUnsafe(ref src, j + 52) * q3;
+            a6 += Vector128.LoadUnsafe(ref src, j + 60) * q3;
+            a7 += Vector128.LoadUnsafe(ref src, j + 68) * q3;
+            var q4 = Vector128.Create(weights[phase + 4]);
+            a0 += Vector128.LoadUnsafe(ref src, j + 16) * q4;
+            a1 += Vector128.LoadUnsafe(ref src, j + 24) * q4;
+            a2 += Vector128.LoadUnsafe(ref src, j + 32) * q4;
+            a3 += Vector128.LoadUnsafe(ref src, j + 40) * q4;
+            a4 += Vector128.LoadUnsafe(ref src, j + 48) * q4;
+            a5 += Vector128.LoadUnsafe(ref src, j + 56) * q4;
+            a6 += Vector128.LoadUnsafe(ref src, j + 64) * q4;
+            a7 += Vector128.LoadUnsafe(ref src, j + 72) * q4;
+            var q5 = Vector128.Create(weights[phase + 5]);
+            a0 += Vector128.LoadUnsafe(ref src, j + 20) * q5;
+            a1 += Vector128.LoadUnsafe(ref src, j + 28) * q5;
+            a2 += Vector128.LoadUnsafe(ref src, j + 36) * q5;
+            a3 += Vector128.LoadUnsafe(ref src, j + 44) * q5;
+            a4 += Vector128.LoadUnsafe(ref src, j + 52) * q5;
+            a5 += Vector128.LoadUnsafe(ref src, j + 60) * q5;
+            a6 += Vector128.LoadUnsafe(ref src, j + 68) * q5;
+            a7 += Vector128.LoadUnsafe(ref src, j + 76) * q5;
+            var q6 = Vector128.Create(weights[phase + 6]);
+            a0 += Vector128.LoadUnsafe(ref src, j + 24) * q6;
+            a1 += Vector128.LoadUnsafe(ref src, j + 32) * q6;
+            a2 += Vector128.LoadUnsafe(ref src, j + 40) * q6;
+            a3 += Vector128.LoadUnsafe(ref src, j + 48) * q6;
+            a4 += Vector128.LoadUnsafe(ref src, j + 56) * q6;
+            a5 += Vector128.LoadUnsafe(ref src, j + 64) * q6;
+            a6 += Vector128.LoadUnsafe(ref src, j + 72) * q6;
+            a7 += Vector128.LoadUnsafe(ref src, j + 80) * q6;
+            var q7 = Vector128.Create(weights[phase + 7]);
+            a0 += Vector128.LoadUnsafe(ref src, j + 28) * q7;
+            a1 += Vector128.LoadUnsafe(ref src, j + 36) * q7;
+            a2 += Vector128.LoadUnsafe(ref src, j + 44) * q7;
+            a3 += Vector128.LoadUnsafe(ref src, j + 52) * q7;
+            a4 += Vector128.LoadUnsafe(ref src, j + 60) * q7;
+            a5 += Vector128.LoadUnsafe(ref src, j + 68) * q7;
+            a6 += Vector128.LoadUnsafe(ref src, j + 76) * q7;
+            a7 += Vector128.LoadUnsafe(ref src, j + 84) * q7;
+            var at = i * 4;
+            a0.StoreUnsafe(ref dst, at);
+            a1.StoreUnsafe(ref dst, at + 4);
+            a2.StoreUnsafe(ref dst, at + 8);
+            a3.StoreUnsafe(ref dst, at + 12);
+            a4.StoreUnsafe(ref dst, at + 16);
+            a5.StoreUnsafe(ref dst, at + 20);
+            a6.StoreUnsafe(ref dst, at + 24);
+            a7.StoreUnsafe(ref dst, at + 28);
+        }
+
+        for (; i < (uint)count; i += 4)
         {
             // Range was proved by the table's complete footprints and constant source stride.
             var a = Vector128<float>.Zero;
@@ -853,7 +944,47 @@ public static class Resample
         var w6 = Vector256.Create(weights[6]);
         var w7 = Vector256.Create(weights[7]);
         var count = stride & ~15;
-        for (nuint i = 0; i < (uint)count; i += 16)
+        nuint i = 0;
+        for (; i + 32 <= (nuint)count; i += 32)
+        {
+            var a = Vector256<float>.Zero;
+            var b = a; var c = a; var d = a;
+            a += Vector256.LoadUnsafe(ref s0, i) * w0;
+            b += Vector256.LoadUnsafe(ref s0, i + 8) * w0;
+            c += Vector256.LoadUnsafe(ref s0, i + 16) * w0;
+            d += Vector256.LoadUnsafe(ref s0, i + 24) * w0;
+            a += Vector256.LoadUnsafe(ref s1, i) * w1;
+            b += Vector256.LoadUnsafe(ref s1, i + 8) * w1;
+            c += Vector256.LoadUnsafe(ref s1, i + 16) * w1;
+            d += Vector256.LoadUnsafe(ref s1, i + 24) * w1;
+            a += Vector256.LoadUnsafe(ref s2, i) * w2;
+            b += Vector256.LoadUnsafe(ref s2, i + 8) * w2;
+            c += Vector256.LoadUnsafe(ref s2, i + 16) * w2;
+            d += Vector256.LoadUnsafe(ref s2, i + 24) * w2;
+            a += Vector256.LoadUnsafe(ref s3, i) * w3;
+            b += Vector256.LoadUnsafe(ref s3, i + 8) * w3;
+            c += Vector256.LoadUnsafe(ref s3, i + 16) * w3;
+            d += Vector256.LoadUnsafe(ref s3, i + 24) * w3;
+            a += Vector256.LoadUnsafe(ref s4, i) * w4;
+            b += Vector256.LoadUnsafe(ref s4, i + 8) * w4;
+            c += Vector256.LoadUnsafe(ref s4, i + 16) * w4;
+            d += Vector256.LoadUnsafe(ref s4, i + 24) * w4;
+            a += Vector256.LoadUnsafe(ref s5, i) * w5;
+            b += Vector256.LoadUnsafe(ref s5, i + 8) * w5;
+            c += Vector256.LoadUnsafe(ref s5, i + 16) * w5;
+            d += Vector256.LoadUnsafe(ref s5, i + 24) * w5;
+            a += Vector256.LoadUnsafe(ref s6, i) * w6;
+            b += Vector256.LoadUnsafe(ref s6, i + 8) * w6;
+            c += Vector256.LoadUnsafe(ref s6, i + 16) * w6;
+            d += Vector256.LoadUnsafe(ref s6, i + 24) * w6;
+            a += Vector256.LoadUnsafe(ref s7, i) * w7;
+            b += Vector256.LoadUnsafe(ref s7, i + 8) * w7;
+            c += Vector256.LoadUnsafe(ref s7, i + 16) * w7;
+            d += Vector256.LoadUnsafe(ref s7, i + 24) * w7;
+            Pixels.StoreRgba8FourPixels(a, b, destination, (int)i);
+            Pixels.StoreRgba8FourPixels(c, d, destination, (int)i + 16);
+        }
+        for (; i + 16 <= (nuint)count; i += 16)
         {
             var a = Vector256<float>.Zero;
             var b = Vector256<float>.Zero;
@@ -998,7 +1129,49 @@ public static class Resample
         var w7 = Vector256.Create(weights[7]);
         ref var dst = ref destination.AsSpan(0, stride)[0];
         var count = stride & ~15;
-        for (nuint i = 0; i < (uint)count; i += 16)
+        nuint i = 0;
+        for (; i + 32 <= (nuint)count; i += 32)
+        {
+            var a = Vector256<float>.Zero;
+            var b = a; var c = a; var d = a;
+            a += Vector256.LoadUnsafe(ref s0, i) * w0;
+            b += Vector256.LoadUnsafe(ref s0, i + 8) * w0;
+            c += Vector256.LoadUnsafe(ref s0, i + 16) * w0;
+            d += Vector256.LoadUnsafe(ref s0, i + 24) * w0;
+            a += Vector256.LoadUnsafe(ref s1, i) * w1;
+            b += Vector256.LoadUnsafe(ref s1, i + 8) * w1;
+            c += Vector256.LoadUnsafe(ref s1, i + 16) * w1;
+            d += Vector256.LoadUnsafe(ref s1, i + 24) * w1;
+            a += Vector256.LoadUnsafe(ref s2, i) * w2;
+            b += Vector256.LoadUnsafe(ref s2, i + 8) * w2;
+            c += Vector256.LoadUnsafe(ref s2, i + 16) * w2;
+            d += Vector256.LoadUnsafe(ref s2, i + 24) * w2;
+            a += Vector256.LoadUnsafe(ref s3, i) * w3;
+            b += Vector256.LoadUnsafe(ref s3, i + 8) * w3;
+            c += Vector256.LoadUnsafe(ref s3, i + 16) * w3;
+            d += Vector256.LoadUnsafe(ref s3, i + 24) * w3;
+            a += Vector256.LoadUnsafe(ref s4, i) * w4;
+            b += Vector256.LoadUnsafe(ref s4, i + 8) * w4;
+            c += Vector256.LoadUnsafe(ref s4, i + 16) * w4;
+            d += Vector256.LoadUnsafe(ref s4, i + 24) * w4;
+            a += Vector256.LoadUnsafe(ref s5, i) * w5;
+            b += Vector256.LoadUnsafe(ref s5, i + 8) * w5;
+            c += Vector256.LoadUnsafe(ref s5, i + 16) * w5;
+            d += Vector256.LoadUnsafe(ref s5, i + 24) * w5;
+            a += Vector256.LoadUnsafe(ref s6, i) * w6;
+            b += Vector256.LoadUnsafe(ref s6, i + 8) * w6;
+            c += Vector256.LoadUnsafe(ref s6, i + 16) * w6;
+            d += Vector256.LoadUnsafe(ref s6, i + 24) * w6;
+            a += Vector256.LoadUnsafe(ref s7, i) * w7;
+            b += Vector256.LoadUnsafe(ref s7, i + 8) * w7;
+            c += Vector256.LoadUnsafe(ref s7, i + 16) * w7;
+            d += Vector256.LoadUnsafe(ref s7, i + 24) * w7;
+            a.StoreUnsafe(ref dst, i);
+            b.StoreUnsafe(ref dst, i + 8);
+            c.StoreUnsafe(ref dst, i + 16);
+            d.StoreUnsafe(ref dst, i + 24);
+        }
+        for (; i + 16 <= (nuint)count; i += 16)
         {
             var a = Vector256<float>.Zero;
             var b = Vector256<float>.Zero;
