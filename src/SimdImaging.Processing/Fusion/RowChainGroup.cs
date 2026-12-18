@@ -65,13 +65,13 @@ internal sealed class RowChainGroup : IDisposable, RowChain.IRowInput
             }
             return chosen;
         }
-        var storage = RowChain.Storage.Bind(steps, first, count, format);
+        var storage = RowChain.Storage.Bind(steps, first, count, format, borrowGeneric: !pumped);
         var rows = RowChain.WorkspaceRows(steps, first, count, height, block, storage);
         // Suffix support determines repeated outputs. The first kernel's own halo only costs reads
         // when it can consume the original window. Score the balanced partitions that fit
         // the working-set target, including the shared pump, rings and transient scratch.
         var repeat = hx - (storage.BorrowFirst ? steps[first].HaloX : 0);
-        var minCore = Math.Max(64L, hx + repeat / 2L);
+        var minCore = Math.Max(128L, hx + repeat / 2L);
         var desired = (int)Math.Min(resolved, Math.Max(1, width / minCore));
         // Limit packed windows relative to the raster. Format-independent float rings have a separate
         // floor, so charging them against a small byte image would serialise otherwise useful partitions.

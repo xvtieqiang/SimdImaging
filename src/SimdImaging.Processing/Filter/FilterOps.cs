@@ -130,12 +130,35 @@ public static class FilterOps
 
     // The unpacked input row is dead by the time the vertical pass writes its output.
     internal static long SeparableTemporaryBytes(int width, int radius) =>
-        checked((long)width * 4 * sizeof(float) + (2L * radius + 1) * (sizeof(float) + sizeof(int)));
+        checked((long)width * 4 * sizeof(float));
 
     internal static long SeparablePlanWorkspaceBytes(int width, int rows, int radius, WorkingFormat format,
         bool sharpen = false) =>
         checked((long)width * rows * format.BytesPerPixel()
             + SeparablePlanWorkerScratchBytes(width, rows, radius, format, sharpen));
+
+    /// <summary>Active per-worker scratch of the unsharp-mask adapter. The blur ring and the
+    /// combine rows never overlap, so the peak is their maximum rather than their sum.</summary>
+    internal static long SharpenPlanWorkerScratchBytes(int width, int height, int rows, int radius,
+        WorkingFormat format)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(width);
+        ArgumentOutOfRangeException.ThrowIfNegative(height);
+        ArgumentOutOfRangeException.ThrowIfNegative(rows);
+        ArgumentOutOfRangeException.ThrowIfNegative(radius);
+        if (radius == 0) return 0;
+        var stripWidth = SeparableStripWidth(width, radius);
+        var blur = checked(SeparableRingBytes(Math.Min(SeparableColumnPixels, width), rows, radius)
+            + SeparableTemporaryBytes(stripWidth, radius));
+        var combine = format == WorkingFormat.Rgba8 && (long)width * height >= TwoInputLut.PixelFloor
+            ? 0L
+            : (long)width * 3 * 4 * sizeof(float);
+        return Math.Max(blur, combine);
+    }
+
+    /// <summary>The combine table is built once per step and shared by every worker.</summary>
+    internal static long SharpenPlanSharedScratchBytes(WorkingFormat format) =>
+        format == WorkingFormat.Rgba8 ? TwoInputLut.TableBytes : 0L;
 
     /// <summary>Glow's frame-lifetime allocations, excluding its worker-private rows and final returned image.</summary>
     internal static long GlowPlanWholeImageScratchBytes(int width, int height, WorkingFormat format)
@@ -234,6 +257,7 @@ public static class FilterOps
         int sourceX, int sourceY, int width, int height, int firstOutput, int outputColumns, int destinationX)
     {
         var radius = kernel.Length / 2;
+        if (outputColumns <= 0) outputColumns = width - firstOutput;
 
         // Band height decides the worker count: 128 rows gave only 4 bands on a 480-row image, so a 16-core
         // machine ran box-blur on 3.8 cores while the oracle used 8.9 (cores 640x480). Scale the band with the
@@ -258,7 +282,8 @@ public static class FilterOps
             // ForBands records one worker on its inline path, nested or not.
             RowParallel.LastWorkerCount = 1;
             SeparableWorker(source, destination, kernel, radius, width, height, rows, bandRows,
-                destinationY, sourceRowOffset, sourceTop, retainedRows, sourceX, sourceY, destinationX, 0, bandCount);
+                destinationY, sourceRowOffset, sourceTop, retainedRows, sourceX, sourceY, firstOutput,
+                outputColumns, destinationX, 0, bandCount);
             return;
         }
 
@@ -266,21 +291,25 @@ public static class FilterOps
         // by the horizontal support; only its central output columns are committed. Clamping therefore
         // still occurs at the image edge, and every pixel accumulates the original taps in the same order.
         SeparableParallel(source, destination, kernel, radius, width, height, rows, bandRows,
-            destinationY, sourceRowOffset, sourceTop, retainedRows, sourceX, sourceY, destinationX, bandCount);
+            destinationY, sourceRowOffset, sourceTop, retainedRows, sourceX, sourceY, firstOutput,
+            outputColumns, destinationX, bandCount);
     }
 
     private static void SeparableParallel(PixelView source, PixelView destination, float[] kernel, int radius,
         int width, int height, int rows, int bandRows, int destinationY, int sourceRowOffset, int sourceTop,
-        int retainedRows, int sourceX, int sourceY, int destinationX, int bandCount)
+        int retainedRows, int sourceX, int sourceY, int firstOutput, int outputColumns, int destinationX,
+        int bandCount)
     {
         RowParallel.ForBands(bandCount, (start, end) =>
             SeparableWorker(source, destination, kernel, radius, width, height, rows, bandRows,
-                destinationY, sourceRowOffset, sourceTop, retainedRows, sourceX, sourceY, destinationX, start, end));
+                destinationY, sourceRowOffset, sourceTop, retainedRows, sourceX, sourceY, firstOutput,
+                outputColumns, destinationX, start, end));
     }
 
     private static void SeparableWorker(PixelView source, PixelView destination, float[] kernel, int radius,
         int width, int height, int rows, int bandRows, int destinationY, int sourceRowOffset, int sourceTop,
-        int retainedRows, int sourceX, int sourceY, int destinationX, int start, int end)
+        int retainedRows, int sourceX, int sourceY, int firstOutput, int outputColumns, int destinationX,
+        int start, int end)
     {
         var ringRows = RingHeight(height, radius);
         var stripStride = SeparableStripWidth(width, radius) * 4;
@@ -290,16 +319,17 @@ public static class FilterOps
             var row = FloatScratch.Rent(stripStride);
             try
             {
-                for (var x = 0; x < width; x += SeparableColumnPixels)
+                for (var x = 0; x < outputColumns; x += SeparableColumnPixels)
                 {
-                    var outputWidth = Math.Min(SeparableColumnPixels, width - x);
-                    var left = Math.Max(0, x - radius);
-                    var right = (int)Math.Min(width, (long)x + outputWidth + radius);
-                    RunBand(source, destination, kernel, radius, left, right - left, x, outputWidth,
+                    var strip = Math.Min(SeparableColumnPixels, outputColumns - x);
+                    var sourceOutputX = firstOutput + x;
+                    var left = Math.Max(0, sourceOutputX - radius);
+                    var right = (int)Math.Min(width, (long)sourceOutputX + strip + radius);
+                    RunBand(source, destination, kernel, radius, left, right - left, sourceOutputX, strip,
                         sourceRowOffset + start * bandRows,
                         sourceRowOffset + (int)Math.Min(rows, (long)end * bandRows),
                         ringRows, scratch, row, sourceX, sourceY, sourceTop, retainedRows, height,
-                        destinationY, sourceRowOffset, destinationX, null);
+                        destinationY, sourceRowOffset, destinationX + x, null);
                 }
             }
             finally { FloatScratch.Return(row); }
@@ -318,7 +348,7 @@ public static class FilterOps
         var samples = outputWidth * 4;
         var pixelBytes = source.Format.BytesPerPixel();
         var inputByteOffset = (sourceX + inputX) * pixelBytes;
-        var outputByteOffset = (state is null ? outputX : destinationX) * pixelBytes;
+        var outputByteOffset = destinationX * pixelBytes;
         var top = Math.Max(0, bandTop - radius);
 
         var coordinateOffset = state is null ? 0 : sourceTop;
@@ -440,40 +470,67 @@ public static class FilterOps
 
     /// <summary>3×3 median into a destination the caller owns.</summary>
     internal static void Median3x3Into(PixelView source, PixelView destination, int destinationY, int rows,
-        int sourceRowOffset)
+        int sourceRowOffset, int firstOutput = 0, int outputColumns = 0, int destinationX = 0)
     {
         var width = source.Width;
         var height = source.Height;
         var stride = width * 4;
+        if (outputColumns <= 0) outputColumns = width - firstOutput;
+        var endX = firstOutput + outputColumns;
+        var destinationShift = destinationX - firstOutput;
 
         // Rgba8 gets a byte-domain kernel: four pixels (16 samples) per compare-exchange instead of one
         // channel. Legal only because the float round trip is the identity on bytes — proved exhaustively by
         // Median3x3Tests.ByteToFloatRoundTrip_IsIdentity_ForEveryByte, not assumed.
         var byteDomain = source.Format == WorkingFormat.Rgba8 && Vector128.IsHardwareAccelerated;
 
-        RowParallel.For(width, rows, (startRow, endRow) =>
+        if (RowParallel.IsInline(width, rows))
         {
-            var start = startRow + sourceRowOffset;
-            var end = endRow + sourceRowOffset;
+            RowParallel.NoteInline();
+            Median3x3Rows(source, destination, width, height, stride, sourceRowOffset, destinationY,
+                firstOutput, endX, outputColumns, destinationX, destinationShift, byteDomain, 0, rows);
+            return;
+        }
+        Median3x3Parallel(source, destination, width, height, stride, sourceRowOffset, destinationY,
+            firstOutput, endX, outputColumns, destinationX, destinationShift, byteDomain, rows);
+    }
 
-            if (byteDomain)
-            {
-                for (var y = start; y < end; y++)
-                    MedianRowBytes(source, destination, width, height, y, destinationY + y - sourceRowOffset);
+    private static void Median3x3Parallel(PixelView source, PixelView destination, int width, int height,
+        int stride, int sourceRowOffset, int destinationY, int firstOutput, int endX, int outputColumns,
+        int destinationX, int destinationShift, bool byteDomain, int rows)
+    {
+        RowParallel.For(width, rows, (startRow, endRow) => Median3x3Rows(source, destination, width, height,
+            stride, sourceRowOffset, destinationY, firstOutput, endX, outputColumns, destinationX,
+            destinationShift, byteDomain, startRow, endRow));
+    }
 
-                return;
-            }
+    private static void Median3x3Rows(PixelView source, PixelView destination, int width, int height,
+        int stride, int sourceRowOffset, int destinationY, int firstOutput, int endX, int outputColumns,
+        int destinationX, int destinationShift, bool byteDomain, int startRow, int endRow)
+    {
+        var start = startRow + sourceRowOffset;
+        var end = endRow + sourceRowOffset;
 
-            var block = new float[3 * stride];
-            var outputRow = new float[stride];
+        if (byteDomain)
+        {
+            for (var y = start; y < end; y++)
+                MedianRowBytes(source, destination, width, height, y, destinationY + y - sourceRowOffset,
+                    firstOutput, endX, destinationShift);
 
+            return;
+        }
+
+        var scratch = FloatScratch.Rent(4 * stride);
+        try
+        {
+            var outputOffset = 3 * stride;
             for (var y = start; y < end; y++)
             {
                 for (var dy = -1; dy <= 1; dy++)
                     Pixels.ReadRowRaw(source.Row(Math.Clamp(y + dy, 0, height - 1)), width, source.Format,
-                        block.AsSpan((dy + 1) * stride, stride));
+                        scratch.AsSpan((dy + 1) * stride, stride));
 
-                for (var x = 0; x < width; x++)
+                for (var x = firstOutput; x < endX; x++)
                 {
                     var left = Math.Clamp(x - 1, 0, width - 1) * 4;
                     var centre = x * 4;
@@ -481,24 +538,30 @@ public static class FilterOps
 
                     for (var c = 0; c < 4; c++)
                     {
-                        var a0 = block[left + c];
-                        var a1 = block[centre + c];
-                        var a2 = block[right + c];
-                        var a3 = block[stride + left + c];
-                        var a4 = block[stride + centre + c];
-                        var a5 = block[stride + right + c];
-                        var a6 = block[2 * stride + left + c];
-                        var a7 = block[2 * stride + centre + c];
-                        var a8 = block[2 * stride + right + c];
+                        var a0 = scratch[left + c];
+                        var a1 = scratch[centre + c];
+                        var a2 = scratch[right + c];
+                        var a3 = scratch[stride + left + c];
+                        var a4 = scratch[stride + centre + c];
+                        var a5 = scratch[stride + right + c];
+                        var a6 = scratch[2 * stride + left + c];
+                        var a7 = scratch[2 * stride + centre + c];
+                        var a8 = scratch[2 * stride + right + c];
 
                         Median9(ref a0, ref a1, ref a2, ref a3, ref a4, ref a5, ref a6, ref a7, ref a8);
-                        outputRow[centre + c] = a4;
+                        scratch[outputOffset + centre + c] = a4;
                     }
                 }
 
-                Pixels.WriteRowRaw(outputRow, width, source.Format, destination.Row(destinationY + y - sourceRowOffset));
+                Pixels.WriteRowRaw(scratch.AsSpan(outputOffset + firstOutput * 4, outputColumns * 4), outputColumns,
+                    source.Format, destination.Row(destinationY + y - sourceRowOffset)
+                        .Slice(destinationX * source.Format.BytesPerPixel(), outputColumns * source.Format.BytesPerPixel()));
             }
-        });
+        }
+        finally
+        {
+            FloatScratch.Return(scratch);
+        }
     }
 
     /// <summary>
@@ -507,18 +570,21 @@ public static class FilterOps
     /// load at <c>x-1</c> would run off the row and clamping has to be per pixel there.
     /// </summary>
     private static void MedianRowBytes(PixelView source, PixelView destination, int width, int height, int y,
-        int destinationRow)
+        int destinationRow, int firstOutput, int endX, int destinationShift)
     {
         var up = source.Row(Math.Clamp(y - 1, 0, height - 1));
         var mid = source.Row(y);
         var down = source.Row(Math.Clamp(y + 1, 0, height - 1));
         var to = destination.Row(destinationRow);
+        var shift = destinationShift * 4;
 
-        MedianEdgePixelBytes(up, mid, down, to, 0, width);
+        var x = firstOutput;
+        var vectorStart = Math.Max(firstOutput, 1);
+        for (; x < vectorStart && x < endX; x++)
+            MedianEdgePixelBytes(up, mid, down, to, x, width, shift);
 
-        var x = 1;
         // A block covers pixels x..x+3 and reads bytes 4x-4 .. 4x+19, so x+5 must stay inside the row.
-        for (; x <= width - 5; x += 4)
+        for (; x + 4 <= endX && x + 5 <= width; x += 4)
         {
             var centre = x * 4;
             var median = Median9Bytes(
@@ -532,16 +598,16 @@ public static class FilterOps
                 Vector128.LoadUnsafe(ref Unsafe.AsRef(in down[centre])),
                 Vector128.LoadUnsafe(ref Unsafe.AsRef(in down[centre + 4])));
 
-            median.StoreUnsafe(ref to[centre]);
+            median.StoreUnsafe(ref to[centre + shift]);
         }
 
-        for (; x < width; x++)
-            MedianEdgePixelBytes(up, mid, down, to, x, width);
+        for (; x < endX; x++)
+            MedianEdgePixelBytes(up, mid, down, to, x, width, shift);
     }
 
     /// <summary>One pixel, nine-element sort. Used for the edges and the row tail.</summary>
     private static void MedianEdgePixelBytes(ReadOnlySpan<byte> up, ReadOnlySpan<byte> mid, ReadOnlySpan<byte> down,
-        Span<byte> to, int x, int width)
+        Span<byte> to, int x, int width, int shift = 0)
     {
         var left = Math.Clamp(x - 1, 0, width - 1) * 4;
         var centre = x * 4;
@@ -561,7 +627,7 @@ public static class FilterOps
             window[8] = down[right + c];
 
             window.Sort();
-            to[centre + c] = window[4];
+            to[centre + shift + c] = window[4];
         }
     }
 
@@ -703,21 +769,24 @@ public static class FilterOps
     /// as "one image costs five".
     /// </remarks>
     internal static void SobelInto(PixelView source, PixelView destination, int destinationY, int rows,
-        int sourceRowOffset, bool bt709 = false) =>
-        GradientInto(source, destination, destinationY, rows, sourceRowOffset, 1f, 2f, 1f, 0.25f, bt709);
+        int sourceRowOffset, bool bt709 = false, int firstOutput = 0, int outputColumns = 0,
+        int destinationX = 0) =>
+        GradientInto(source, destination, destinationY, rows, sourceRowOffset, 1f, 2f, 1f, 0.25f, bt709,
+            firstOutput, outputColumns, destinationX);
 
     private static void GradientInto(PixelView source, PixelView destination, int destinationY, int rows,
-        int sourceRowOffset, float top, float middle, float bottom, float scale, bool bt709)
+        int sourceRowOffset, float top, float middle, float bottom, float scale, bool bt709,
+        int firstOutput = 0, int outputColumns = 0, int destinationX = 0)
     {
         var width = source.Width;
         var height = source.Height;
         var stride = width * 4;
+        if (outputColumns <= 0) outputColumns = width - firstOutput;
+        var endX = firstOutput + outputColumns;
         var (lr, lg, lb) = bt709 ? (0.2126f, 0.7152f, 0.0722f) : (0.299f, 0.587f, 0.114f);
         var w0 = top;
         var w1 = middle;
         var w2 = bottom;
-
-        var luma = new float[3 * width];
 
         // Three things were wrong here, none of them arithmetic:
         //   * the luma of every row was recomputed three times (once per dy), never cached;
@@ -729,13 +798,37 @@ public static class FilterOps
         //
         // Rows produced are [sourceRowOffset, sourceRowOffset + rows). The window already holds the halo above the
         // first one, so the ring is primed from there and no clamping happens inside the image.
-        RowParallel.For(width, rows, (startRow, endRow) =>
+        if (RowParallel.IsInline(width, rows))
         {
-            var start = startRow + sourceRowOffset;
-            var end = endRow + sourceRowOffset;
-            var row = new float[stride];
-            var outputRow = new float[stride];
-            var luma = new float[3 * width];
+            RowParallel.NoteInline();
+            GradientRows(source, destination, width, height, stride, sourceRowOffset, destinationY,
+                firstOutput, endX, outputColumns, destinationX, lr, lg, lb, w0, w1, w2, scale, 0, rows);
+            return;
+        }
+        GradientParallel(source, destination, width, height, stride, sourceRowOffset, destinationY,
+            firstOutput, endX, outputColumns, destinationX, lr, lg, lb, w0, w1, w2, scale, rows);
+    }
+
+    private static void GradientParallel(PixelView source, PixelView destination, int width, int height,
+        int stride, int sourceRowOffset, int destinationY, int firstOutput, int endX, int outputColumns,
+        int destinationX, float lr, float lg, float lb, float w0, float w1, float w2, float scale, int rows)
+    {
+        RowParallel.For(width, rows, (startRow, endRow) => GradientRows(source, destination, width, height,
+            stride, sourceRowOffset, destinationY, firstOutput, endX, outputColumns, destinationX, lr, lg, lb,
+            w0, w1, w2, scale, startRow, endRow));
+    }
+
+    private static void GradientRows(PixelView source, PixelView destination, int width, int height, int stride,
+        int sourceRowOffset, int destinationY, int firstOutput, int endX, int outputColumns, int destinationX,
+        float lr, float lg, float lb, float w0, float w1, float w2, float scale, int startRow, int endRow)
+    {
+        var start = startRow + sourceRowOffset;
+        var end = endRow + sourceRowOffset;
+        var scratch = FloatScratch.Rent(2 * stride + 3 * width);
+        try
+        {
+            var outputBase = stride;
+            var lumaBase = 2 * stride;
             var computed = start - 2;
 
             void EnsureLuma(int y)
@@ -743,12 +836,12 @@ public static class FilterOps
                 for (var current = computed + 1; current <= y; current++)
                 {
                     var clamped = Math.Clamp(current, 0, height - 1);
-                    Pixels.ReadRowRaw(source.Row(clamped), width, source.Format, row);
-                    var target = luma.AsSpan((current % 3 + 3) % 3 * width, width);
+                    Pixels.ReadRowRaw(source.Row(clamped), width, source.Format, scratch.AsSpan(0, stride));
+                    var targetBase = lumaBase + ((current % 3 + 3) % 3 * width);
                     for (var x = 0; x < width; x++)
                     {
                         var o = x * 4;
-                        target[x] = row[o] * lr + row[o + 1] * lg + row[o + 2] * lb;
+                        scratch[targetBase + x] = scratch[o] * lr + scratch[o + 1] * lg + scratch[o + 2] * lb;
                     }
                 }
 
@@ -759,36 +852,42 @@ public static class FilterOps
             {
                 EnsureLuma(y + 1);
 
-                var top = luma.AsSpan(((y - 1) % 3 + 3) % 3 * width, width);
-                var middle = luma.AsSpan((y % 3) * width, width);
-                var bottom = luma.AsSpan(((y + 1) % 3) * width, width);
+                var topBase = lumaBase + ((y - 1) % 3 + 3) % 3 * width;
+                var middleBase = lumaBase + (y % 3) * width;
+                var bottomBase = lumaBase + ((y + 1) % 3) * width;
 
-                Pixels.ReadRowRaw(source.Row(y), width, source.Format, row);
+                Pixels.ReadRowRaw(source.Row(y), width, source.Format, scratch.AsSpan(0, stride));
 
-                for (var x = 0; x < width; x++)
+                for (var x = firstOutput; x < endX; x++)
                 {
                     var left = Math.Clamp(x - 1, 0, width - 1);
                     var right = Math.Clamp(x + 1, 0, width - 1);
 
-                    var gx = ((w0 * top[right]) + (w1 * middle[right]) + (w2 * bottom[right]))
-                             - ((w0 * top[left]) + (w1 * middle[left]) + (w2 * bottom[left]));
-                    var gy = ((w0 * bottom[left]) + (w1 * bottom[x]) + (w2 * bottom[right]))
-                             - ((w0 * top[left]) + (w1 * top[x]) + (w2 * top[right]));
+                    var gx = ((w0 * scratch[topBase + right]) + (w1 * scratch[middleBase + right]) + (w2 * scratch[bottomBase + right]))
+                             - ((w0 * scratch[topBase + left]) + (w1 * scratch[middleBase + left]) + (w2 * scratch[bottomBase + left]));
+                    var gy = ((w0 * scratch[bottomBase + left]) + (w1 * scratch[bottomBase + x]) + (w2 * scratch[bottomBase + right]))
+                             - ((w0 * scratch[topBase + left]) + (w1 * scratch[topBase + x]) + (w2 * scratch[topBase + right]));
 
                     var magnitude = MathF.Sqrt((gx * gx) + (gy * gy)) * scale;
                     if (magnitude > 1f)
                         magnitude = 1f;
 
-                    var o = x * 4;
-                    outputRow[o] = magnitude;
-                    outputRow[o + 1] = magnitude;
-                    outputRow[o + 2] = magnitude;
-                    outputRow[o + 3] = row[o + 3];
+                    var o = outputBase + x * 4;
+                    scratch[o] = magnitude;
+                    scratch[o + 1] = magnitude;
+                    scratch[o + 2] = magnitude;
+                    scratch[o + 3] = scratch[x * 4 + 3];
                 }
 
-                Pixels.WriteRowRaw(outputRow, width, source.Format, destination.Row(destinationY + y - sourceRowOffset));
+                Pixels.WriteRowRaw(scratch.AsSpan(outputBase + firstOutput * 4, outputColumns * 4), outputColumns,
+                    source.Format, destination.Row(destinationY + y - sourceRowOffset)
+                        .Slice(destinationX * source.Format.BytesPerPixel(), outputColumns * source.Format.BytesPerPixel()));
             }
-        });
+        }
+        finally
+        {
+            FloatScratch.Return(scratch);
+        }
     }
 
     /// <summary>3×3 erosion (per-channel minimum). Shrinks bright regions and opaque coverage.</summary>
@@ -797,8 +896,9 @@ public static class FilterOps
 
     /// <summary>Erosion into a destination the caller owns.</summary>
     internal static void Erode3x3Into(PixelView source, PixelView destination, int destinationY, int rows,
-        int sourceRowOffset) =>
-        Morph3x3Into(source, destination, destinationY, rows, sourceRowOffset, minimum: true);
+        int sourceRowOffset, int firstOutput = 0, int outputColumns = 0, int destinationX = 0) =>
+        Morph3x3Into(source, destination, destinationY, rows, sourceRowOffset, minimum: true, firstOutput,
+            outputColumns, destinationX);
 
     /// <summary>3×3 dilation (per-channel maximum).</summary>
     public static WorkingBuffer Dilate3x3(PixelView source, IPixelPool? pool = null) =>
@@ -806,8 +906,9 @@ public static class FilterOps
 
     /// <summary>Dilation into a destination the caller owns.</summary>
     internal static void Dilate3x3Into(PixelView source, PixelView destination, int destinationY, int rows,
-        int sourceRowOffset) =>
-        Morph3x3Into(source, destination, destinationY, rows, sourceRowOffset, minimum: false);
+        int sourceRowOffset, int firstOutput = 0, int outputColumns = 0, int destinationX = 0) =>
+        Morph3x3Into(source, destination, destinationY, rows, sourceRowOffset, minimum: false, firstOutput,
+            outputColumns, destinationX);
 
     /// <summary>Erosion then dilation: removes small bright specks.</summary>
     public static WorkingBuffer Open3x3(PixelView source, IPixelPool? pool = null)
@@ -836,74 +937,99 @@ public static class FilterOps
 
     /// <summary>3×3 erosion or dilation into a destination the caller owns.</summary>
     internal static void Morph3x3Into(PixelView source, PixelView destination, int destinationY, int rows,
-        int sourceRowOffset, bool minimum)
+        int sourceRowOffset, bool minimum, int firstOutput = 0, int outputColumns = 0, int destinationX = 0)
     {
         var width = source.Width;
         var height = source.Height;
         var stride = width * 4;
+        if (outputColumns <= 0) outputColumns = width - firstOutput;
+        var outputOffset = firstOutput * 4;
+        var outputSamples = outputColumns * 4;
 
         // One contiguous block, three row offsets into it: a jagged float[3][] would add a pointer chase
         // per tap and three allocations per call for no benefit.
-        RowParallel.For(width, rows, (startRow, endRow) =>
+        if (RowParallel.IsInline(width, rows))
         {
-        var lines = FloatScratch.Rent(3 * stride);
-        var sourceRow = FloatScratch.Rent(stride);
-        var output = FloatScratch.Rent(stride);
+            RowParallel.NoteInline();
+            Morph3x3Rows(source, destination, width, height, stride, sourceRowOffset, destinationY,
+                outputOffset, outputSamples, outputColumns, destinationX, minimum, 0, rows);
+            return;
+        }
+        Morph3x3Parallel(source, destination, width, height, stride, sourceRowOffset, destinationY,
+            outputOffset, outputSamples, outputColumns, destinationX, minimum, rows);
+    }
+
+    private static void Morph3x3Parallel(PixelView source, PixelView destination, int width, int height,
+        int stride, int sourceRowOffset, int destinationY, int outputOffset, int outputSamples,
+        int outputColumns, int destinationX, bool minimum, int rows)
+    {
+        RowParallel.For(width, rows, (startRow, endRow) => Morph3x3Rows(source, destination, width, height,
+            stride, sourceRowOffset, destinationY, outputOffset, outputSamples, outputColumns, destinationX,
+            minimum, startRow, endRow));
+    }
+
+    private static void Morph3x3Rows(PixelView source, PixelView destination, int width, int height, int stride,
+        int sourceRowOffset, int destinationY, int outputOffset, int outputSamples, int outputColumns,
+        int destinationX, bool minimum, int startRow, int endRow)
+    {
+        var scratch = FloatScratch.Rent(5 * stride);
         try
         {
-        var computed = sourceRowOffset + startRow - 2;
+            var inputBase = 3 * stride;
+            var outputBase = 4 * stride;
+            var computed = sourceRowOffset + startRow - 2;
 
-        void EnsureRow(int y)
-        {
-            for (var current = computed + 1; current <= y; current++)
+            void EnsureRow(int y)
             {
-                Pixels.ReadRowRaw(source.Row(Math.Clamp(current, 0, height - 1)), width, source.Format, sourceRow);
-                var targetOffset = ((current % 3) + 3) % 3 * stride;
-                for (var x = 0; x < width; x++)
+                for (var current = computed + 1; current <= y; current++)
                 {
-                    var left = Math.Clamp(x - 1, 0, width - 1) * 4;
-                    var centre = x * 4;
-                    var right = Math.Clamp(x + 1, 0, width - 1) * 4;
-                    for (var c = 0; c < 4; c++)
+                    Pixels.ReadRowRaw(source.Row(Math.Clamp(current, 0, height - 1)), width, source.Format,
+                        scratch.AsSpan(inputBase, stride));
+                    var targetOffset = ((current % 3) + 3) % 3 * stride;
+                    for (var x = 0; x < width; x++)
                     {
-                        var a = sourceRow[left + c];
-                        var b = sourceRow[centre + c];
-                        var d = sourceRow[right + c];
-                        lines[targetOffset + centre + c] = minimum
-                            ? Math.Min(a, Math.Min(b, d))
-                            : Math.Max(a, Math.Max(b, d));
+                        var left = Math.Clamp(x - 1, 0, width - 1) * 4;
+                        var centre = x * 4;
+                        var right = Math.Clamp(x + 1, 0, width - 1) * 4;
+                        for (var c = 0; c < 4; c++)
+                        {
+                            var a = scratch[inputBase + left + c];
+                            var b = scratch[inputBase + centre + c];
+                            var d = scratch[inputBase + right + c];
+                            scratch[targetOffset + centre + c] = minimum
+                                ? Math.Min(a, Math.Min(b, d))
+                                : Math.Max(a, Math.Max(b, d));
+                        }
                     }
+
+                    computed = current;
+                }
+            }
+
+            for (var y = sourceRowOffset + startRow; y < sourceRowOffset + endRow; y++)
+            {
+                EnsureRow(Math.Min(y + 1, height - 1));
+                var topOffset = (Math.Max(y - 1, 0) % 3) * stride;
+                var middleOffset = (y % 3) * stride;
+                var bottomOffset = (Math.Min(y + 1, height - 1) % 3) * stride;
+
+                for (var i = outputOffset; i < outputOffset + outputSamples; i++)
+                {
+                    var a = scratch[topOffset + i];
+                    var b = scratch[middleOffset + i];
+                    var d = scratch[bottomOffset + i];
+                    scratch[outputBase + i] = minimum ? Math.Min(a, Math.Min(b, d)) : Math.Max(a, Math.Max(b, d));
                 }
 
-                computed = current;
+                Pixels.WriteRowRaw(scratch.AsSpan(outputBase + outputOffset, outputSamples), outputColumns,
+                    source.Format, destination.Row(destinationY + y - sourceRowOffset)
+                        .Slice(destinationX * source.Format.BytesPerPixel(), outputColumns * source.Format.BytesPerPixel()));
             }
-        }
-
-        for (var y = sourceRowOffset + startRow; y < sourceRowOffset + endRow; y++)
-        {
-            EnsureRow(Math.Min(y + 1, height - 1));
-            var topOffset = (Math.Max(y - 1, 0) % 3) * stride;
-            var middleOffset = (y % 3) * stride;
-            var bottomOffset = (Math.Min(y + 1, height - 1) % 3) * stride;
-
-            for (var i = 0; i < stride; i++)
-            {
-                var a = lines[topOffset + i];
-                var b = lines[middleOffset + i];
-                var d = lines[bottomOffset + i];
-                output[i] = minimum ? Math.Min(a, Math.Min(b, d)) : Math.Max(a, Math.Max(b, d));
-            }
-
-            Pixels.WriteRowRaw(output, width, source.Format, destination.Row(destinationY + y - sourceRowOffset));
-        }
         }
         finally
         {
-            FloatScratch.Return(lines);
-            FloatScratch.Return(sourceRow);
-            FloatScratch.Return(output);
+            FloatScratch.Return(scratch);
         }
-        });
     }
 
     /// <summary>
@@ -1961,7 +2087,8 @@ public static class FilterOps
     internal static long GradientPlanScratchBytes(int width)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
-        return checked(14L * width * sizeof(float));
+        // Two packed rows plus the three-row luma ring, all heap arrays in GradientRows.
+        return checked(11L * width * sizeof(float));
     }
 
     /// <summary>Scratch for the direct-write 3×3 morphology adapters.</summary>
@@ -1975,7 +2102,8 @@ public static class FilterOps
     internal static long Convolve3x3PlanScratchBytes(int width)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
-        return checked((16L * width * 4 * sizeof(float)) + (9L * sizeof(float)));
+        // Three input rows plus one output row, and the nine-weight copy made per call.
+        return checked((4L * width * 4 * sizeof(float)) + (9L * sizeof(float)));
     }
 
     /// <summary>Per-worker arrays used by Laplacian's luma-ring implementation.</summary>
@@ -2358,7 +2486,8 @@ public static class FilterOps
     /// carry a halo row above and below; <paramref name="sourceRowOffset"/> is where the produced rows start.
     /// </summary>
     internal static void Convolve3x3Into(PixelView source, PixelView destination, int destinationY, int rows,
-        int sourceRowOffset, ReadOnlySpan<float> kernel, float bias)
+        int sourceRowOffset, ReadOnlySpan<float> kernel, float bias, int firstOutput = 0, int outputColumns = 0,
+        int destinationX = 0)
     {
         if (kernel.Length != 9)
             throw new ArgumentException("A 3×3 kernel needs nine weights.", nameof(kernel));
@@ -2367,58 +2496,82 @@ public static class FilterOps
         var width = source.Width;
         var height = source.Height;
         var stride = width * 4;
+        if (outputColumns <= 0) outputColumns = width - firstOutput;
+        var endX = firstOutput + outputColumns;
 
         // Parallel over rows when called on the whole image; from inside a band the outer loop has the machine
         // saturated and RowParallel runs this inline. Each worker needs its own three-row ring and cursor.
-        RowParallel.For(width, rows, (startRow, endRow) =>
+        if (RowParallel.IsInline(width, rows))
         {
-        var lines = FloatScratch.Rent(3 * stride);       // three rows in one block; see Morph3x3
-        var output = FloatScratch.Rent(stride);
+            RowParallel.NoteInline();
+            Convolve3x3Rows(source, destination, width, height, stride, sourceRowOffset, destinationY,
+                firstOutput, endX, outputColumns, destinationX, weights, bias, 0, rows);
+            return;
+        }
+        Convolve3x3Parallel(source, destination, width, height, stride, sourceRowOffset, destinationY,
+            firstOutput, endX, outputColumns, destinationX, weights, bias, rows);
+    }
+
+    private static void Convolve3x3Parallel(PixelView source, PixelView destination, int width, int height,
+        int stride, int sourceRowOffset, int destinationY, int firstOutput, int endX, int outputColumns,
+        int destinationX, float[] weights, float bias, int rows)
+    {
+        RowParallel.For(width, rows, (startRow, endRow) => Convolve3x3Rows(source, destination, width, height,
+            stride, sourceRowOffset, destinationY, firstOutput, endX, outputColumns, destinationX, weights, bias,
+            startRow, endRow));
+    }
+
+    private static void Convolve3x3Rows(PixelView source, PixelView destination, int width, int height, int stride,
+        int sourceRowOffset, int destinationY, int firstOutput, int endX, int outputColumns, int destinationX,
+        float[] weights, float bias, int startRow, int endRow)
+    {
+        var scratch = FloatScratch.Rent(4 * stride);
         try
         {
-        var computed = sourceRowOffset + startRow - 2;
+            var outputBase = 3 * stride;
+            var computed = sourceRowOffset + startRow - 2;
 
-        void EnsureRow(int y)
-        {
-            for (var current = computed + 1; current <= y; current++)
-                Pixels.ReadRowRaw(source.Row(Math.Clamp(current, 0, height - 1)), width, source.Format,
-                    lines.AsSpan((current % 3 + 3) % 3 * stride, stride));
-            computed = Math.Max(computed, y);
-        }
-
-        for (var y = sourceRowOffset + startRow; y < sourceRowOffset + endRow; y++)
-        {
-            EnsureRow(Math.Min(y + 1, height - 1));
-            var top = (Math.Max(y - 1, 0) % 3) * stride;
-            var middle = (y % 3) * stride;
-            var bottom = (Math.Min(y + 1, height - 1) % 3) * stride;
-
-            for (var x = 0; x < width; x++)
+            void EnsureRow(int y)
             {
-                var left = Math.Clamp(x - 1, 0, width - 1) * 4;
-                var centre = x * 4;
-                var right = Math.Clamp(x + 1, 0, width - 1) * 4;
-
-                for (var c = 0; c < 3; c++)
-                {
-                    var sum = weights[0] * lines[top + left + c] + weights[1] * lines[top + centre + c] + weights[2] * lines[top + right + c]
-                              + weights[3] * lines[middle + left + c] + weights[4] * lines[middle + centre + c] + weights[5] * lines[middle + right + c]
-                              + weights[6] * lines[bottom + left + c] + weights[7] * lines[bottom + centre + c] + weights[8] * lines[bottom + right + c];
-                    output[centre + c] = sum + bias;
-                }
-
-                output[centre + 3] = lines[middle + centre + 3];
+                for (var current = computed + 1; current <= y; current++)
+                    Pixels.ReadRowRaw(source.Row(Math.Clamp(current, 0, height - 1)), width, source.Format,
+                        scratch.AsSpan((current % 3 + 3) % 3 * stride, stride));
+                computed = Math.Max(computed, y);
             }
 
-            Pixels.WriteRowRaw(output, width, source.Format, destination.Row(destinationY + y - sourceRowOffset));
-        }
+            for (var y = sourceRowOffset + startRow; y < sourceRowOffset + endRow; y++)
+            {
+                EnsureRow(Math.Min(y + 1, height - 1));
+                var top = (Math.Max(y - 1, 0) % 3) * stride;
+                var middle = (y % 3) * stride;
+                var bottom = (Math.Min(y + 1, height - 1) % 3) * stride;
+
+                for (var x = firstOutput; x < endX; x++)
+                {
+                    var left = Math.Clamp(x - 1, 0, width - 1) * 4;
+                    var centre = x * 4;
+                    var right = Math.Clamp(x + 1, 0, width - 1) * 4;
+
+                    for (var c = 0; c < 3; c++)
+                    {
+                        var sum = weights[0] * scratch[top + left + c] + weights[1] * scratch[top + centre + c] + weights[2] * scratch[top + right + c]
+                                  + weights[3] * scratch[middle + left + c] + weights[4] * scratch[middle + centre + c] + weights[5] * scratch[middle + right + c]
+                                  + weights[6] * scratch[bottom + left + c] + weights[7] * scratch[bottom + centre + c] + weights[8] * scratch[bottom + right + c];
+                        scratch[outputBase + centre + c] = sum + bias;
+                    }
+
+                    scratch[outputBase + centre + 3] = scratch[middle + centre + 3];
+                }
+
+                Pixels.WriteRowRaw(scratch.AsSpan(outputBase + firstOutput * 4, outputColumns * 4), outputColumns,
+                    source.Format, destination.Row(destinationY + y - sourceRowOffset)
+                        .Slice(destinationX * source.Format.BytesPerPixel(), outputColumns * source.Format.BytesPerPixel()));
+            }
         }
         finally
         {
-            FloatScratch.Return(lines);
-            FloatScratch.Return(output);
+            FloatScratch.Return(scratch);
         }
-        });
     }
 
     /// <summary>Emboss: a relief kernel with a mid-grey offset, so flat areas become grey and edges stand out.</summary>
@@ -2434,7 +2587,8 @@ public static class FilterOps
 
     /// <summary>Emboss into a destination the caller owns; see <see cref="Convolve3x3Into"/> for the window rules.</summary>
     internal static void EmbossInto(PixelView source, PixelView destination, int destinationY, int rows,
-        int sourceRowOffset, float strength = 1f)
+        int sourceRowOffset, float strength = 1f, int firstOutput = 0, int outputColumns = 0,
+        int destinationX = 0)
     {
         // Sum zero (flat areas go to the bias) with a diagonal gradient.
         Span<float> kernel = stackalloc float[9]
@@ -2444,7 +2598,8 @@ public static class FilterOps
             0f, 1f * strength, 2f * strength,
         };
 
-        Convolve3x3Into(source, destination, destinationY, rows, sourceRowOffset, kernel, 0.5f);
+        Convolve3x3Into(source, destination, destinationY, rows, sourceRowOffset, kernel, 0.5f,
+            firstOutput, outputColumns, destinationX);
     }
 
     /// <summary>
@@ -2511,30 +2666,67 @@ public static class FilterOps
     /// float scratch instead of a band-sized temporary buffer, and the 64 KiB combine table is used when it was
     /// prepared for a large image even if a narrow owner window is below the table floor.</summary>
     internal static void SharpenInto(PixelView source, PixelView destination, int destinationY, int rows,
-        int sourceOffset, float amount, Lazy<byte[]> table, float[] kernel)
+        int sourceOffset, float amount, Lazy<byte[]> table, float[] kernel,
+        int firstOutput = 0, int outputColumns = 0, int destinationX = 0)
     {
         if (rows == 0) return;
-        SeparableInto(source, kernel, destination, destinationY, rows, sourceOffset);
-        var src = source.Slice(new ImageRect(0, sourceOffset, source.Width, rows));
-        var dst = destination.Slice(new ImageRect(0, destinationY, source.Width, rows));
+        if (outputColumns <= 0) outputColumns = source.Width - firstOutput;
+        SeparableInto(source, kernel, destination, destinationY, rows, sourceOffset, null, 0, 0, 0, 0,
+            source.Width, source.Height, firstOutput, outputColumns, destinationX);
         if (source.Format == WorkingFormat.Rgba8 && destination.Format == WorkingFormat.Rgba8 &&
             (table.IsValueCreated || (long)source.Width * source.Height >= TwoInputLut.PixelFloor))
         {
-            TwoInputLut.Apply(table.Value, src, dst, dst);
+            TwoInputLut.ApplyColumns(table.Value, source, sourceOffset, firstOutput, destination, destinationY,
+                destinationX, rows, outputColumns);
             return;
         }
-        SharpenRows(src, dst, amount, 0, rows);
+        SharpenRowsColumns(source, sourceOffset, firstOutput, destination, destinationY, destinationX, rows,
+            outputColumns, amount);
+    }
+
+    private static void SharpenRowsColumns(PixelView source, int sourceY, int firstOutput, PixelView destination,
+        int destinationY, int destinationX, int rows, int outputColumns, float amount)
+    {
+        var stride = outputColumns * 4;
+        var pixelBytes = source.Format.BytesPerPixel();
+        var scratch = FloatScratch.Rent(3 * stride);
+        try
+        {
+            var sourceRow = scratch.AsSpan(0, stride);
+            var blurredRow = scratch.AsSpan(stride, stride);
+            var output = scratch.AsSpan(2 * stride, stride);
+            for (var y = 0; y < rows; y++)
+            {
+                var srcRow = source.Row(sourceY + y).Slice(firstOutput * pixelBytes, outputColumns * pixelBytes);
+                var dstRow = destination.Row(destinationY + y).Slice(destinationX * pixelBytes, outputColumns * pixelBytes);
+                Pixels.ReadRowRaw(srcRow, outputColumns, source.Format, sourceRow);
+                Pixels.ReadRowRaw(dstRow, outputColumns, destination.Format, blurredRow);
+                for (var i = 0; i < stride; i += 4)
+                {
+                    output[i] = sourceRow[i] + amount * (sourceRow[i] - blurredRow[i]);
+                    output[i + 1] = sourceRow[i + 1] + amount * (sourceRow[i + 1] - blurredRow[i + 1]);
+                    output[i + 2] = sourceRow[i + 2] + amount * (sourceRow[i + 2] - blurredRow[i + 2]);
+                    output[i + 3] = sourceRow[i + 3];
+                }
+                Pixels.WriteRowRaw(output, outputColumns, destination.Format, dstRow);
+            }
+        }
+        finally
+        {
+            FloatScratch.Return(scratch);
+        }
     }
 
     private static void SharpenRows(PixelView source, PixelView blurred, float amount, int start, int end)
     {
         var width = source.Width;
         var stride = width * 4;
-        var sourceRow = FloatScratch.Rent(stride);
-        var blurredRow = FloatScratch.Rent(stride);
-        var output = FloatScratch.Rent(stride);
+        var scratch = FloatScratch.Rent(3 * stride);
         try
         {
+            var sourceRow = scratch.AsSpan(0, stride);
+            var blurredRow = scratch.AsSpan(stride, stride);
+            var output = scratch.AsSpan(2 * stride, stride);
             for (var y = start; y < end; y++)
             {
                 Pixels.ReadRowRaw(source.Row(y), width, source.Format, sourceRow);
@@ -2553,9 +2745,7 @@ public static class FilterOps
         }
         finally
         {
-            FloatScratch.Return(sourceRow);
-            FloatScratch.Return(blurredRow);
-            FloatScratch.Return(output);
+            FloatScratch.Return(scratch);
         }
     }
 

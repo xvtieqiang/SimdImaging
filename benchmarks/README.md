@@ -6,6 +6,7 @@
 ```bash
 dotnet run -c Release --project benchmarks/SimdImaging.Comparison -- <模式> [宽高]
 dotnet run -c Release --project benchmarks/SimdImaging.Benchmarks -- [轮次]
+dotnet run -c Release --project benchmarks/SimdImaging.Benchmarks -- scheduleab [宽] [高] [并行度] [轮数] [链名] [格式]
 ```
 
 日常定位引擎开销用 [OpenCV 小集 `--engine-small`](SimdImaging.OpenCv/README.md)。两个尺寸覆盖单算子、点链、滤波链和跨 Resize 链，
@@ -59,6 +60,7 @@ dotnet run -c Release --project benchmarks/SimdImaging.Benchmarks -- [轮次]
 | `nlm-ablate` | NLM 内层消融 |
 | `nlm-bench <宽x高> <S> <P>` | NLM 端到端秒表 + 输出 SHA 字节锚点 |
 | `chaindiag <宽> <高>` | 同一条长链的五条路径（编译器决定 / 强制不融合 / 强制融合 / 仅编译 / 对手）+ 带高扫描 |
+| `scheduleab [宽] [高] [并行度] [轮数] [链名] [格式]` | 固定 11 条链的自动 / 逐步 / 强制融合 A/B：先校验三路输出 SHA-256 一致，再交错测每调用中位 ms，并打印段数/带数/worker/租用、预测与实测池峰值。用法：`dotnet run -c Release --project benchmarks/SimdImaging.Benchmarks -- scheduleab 1920 1080 16 5` |
 
 **脚本**
 

@@ -856,7 +856,7 @@ halo」用的，拿它切逐步路径会切出几带、只用几个核。
 旧实现已删除。连续、无状态、有限支撑的步骤构成可融合区间，按成本选一个或多个组。累计 halo 超过 32 不触发固定切分。`Global`、`Composite`、
 整图读取与调用/源顺序状态仍是语义边界。`AllowFusion=false` 与 `PlanObserver` 保留逐步执行，作为独立参考。
 
-普通邻域步骤各保留 `min(height, 2*HaloY)` 输入尾行，可分离滤波步骤保留水平 ring。按列分区的行链复用至多两个批量窗口。下游请求一块输出时，先逆向计算各级
+普通邻域步骤各保留 `min(height, 2*HaloY)` 输入尾行，可分离滤波步骤保留水平 ring；首级借用源窗时不再分配输入尾行。按列分区的行链复用至多两个批量窗口。下游请求一块输出时，先逆向计算各级
 截至哪一行，再从源到目标顺序推进；每级每块至多调用一次，已经产完的级跳过。首次启动整批预填累计支撑，
 不再递归拆出短 tail 请求。单 owner 内每个中间输出行只产生一次。设块高 B、每级 halo h_i，保守窗口行数为：
 
@@ -864,7 +864,7 @@ halo」用的，拿它切逐步路径会切出几带、只用几个核。
 ```text
 bulkRows      = min(height, B + 2*sum_i(h_i))
 windows       = min(2, steps + 1 - borrowFirst - directLast)
-tailRows      = sum_nonseparable(min(height, 2*h_i))
+tailRows      = sum_nonseparable_except_borrowed_first(min(height, 2*h_i))
 columnPaddingRows = windows > 0 && any(HaloX > 0) ? 1 : 0
 workspaceRows = windows*bulkRows + tailRows + columnPaddingRows
 ```
@@ -895,7 +895,7 @@ Gaussian / Box 的水平 float ring 由各级持有，以原图行号索引；�
 保留 ring 会增加活动 scratch，不能沿用修正前的完整活动量和 RSS 数字。
 
 前向和区域的 Point 自动块高由 2 MiB 行数据、256 行和四分之一图高共同限制。整图独立行的临时窗以 192 KiB 为目标。
-有支撑的连续组还按 `DefaultBandPixels` 限定发布载荷。`MinBandRows` 和需要重算整窗的适配器可抬高下限，连续的可分离 ring 没有独立行带的 `8r` 下限。
+整图帧链的连续组按 4 MiB 发布目标与四分之一图高选择块高；前向源和区域源的连续组仍按 `DefaultBandPixels` 限定发布载荷。`MinBandRows` 和需要重算整窗的适配器可抬高下限，连续的可分离 ring 没有独立行带的 `8r` 下限。
 显式 `BandRows` 维持调用方给定的带高，末带按剩余行数裁短。列分区的窗口与全部并发 scratch 共同决定 owner 数，
 布局软目标和工作集硬上限见 §6.3.8。
 
@@ -1080,7 +1080,7 @@ orientation 复位（§6.3.10）。
 [`ScheduleCost`](../src/SimdImaging.Processing/Fusion/ScheduleCost.cs) 按每步有效面积、重复支撑、转交和调度次数打分。
 整图切段计中间帧写回和重读，拉取组直接把所需行写入下一级的源窗口，各组常驻内存相加。区域按真实边界反推每一级矩形。
 并行度、预算和显式融合开关参与绑定。已编译计划单独收紧执行预算时按原布局预检。
-合组评分分开记录工作量与逻辑转交字数。`Explanation` 给出固定候选之间的访存价格区间，端点由候选得分相等处求出。
+合组评分分开记录工作量与逻辑转交字数；无机器配置时整帧转交按缓存/内存分段的并行复制曲线计价，列布局按块数计 dispatch。`Explanation` 给出固定候选之间的访存价格区间，端点由候选得分相等处求出。
 `OperatorWork` 将实际访问数、迭代和上界与空间支撑分开。`ScheduleMachine` 在首次绑定时固定机器参数，默认用可移植估计。
 独立探针生成的 `SIMDIMAGING_SCHEDULE_PROFILE` 记录各 worker 数下的计算、复制和启动耗时。公式和适用条件见[理论基线 §2](theory-baseline.md#24-代价比较和参数区间)。
 候选同时保留低分和低活动字节的布局。整图在必须物化的几何边界两侧分别选择，峰值计入借用源图。
@@ -1094,7 +1094,7 @@ orientation 复位（§6.3.10）。
 
 每个局部段单独绑定块高。按列分区的段用 `floor(i×W/P)` 切责任区，按下游所需的支撑反推每级有效列。
 分区选择同时考虑共享输入、结构窗口、全部常驻 ring 和最大的短期 scratch，32 MiB 是选布局的软目标。
-可分离核和字节表支持列偏移，首级可借用输入，末级可直接写自己的目标列。按存活边数租用 0 至 2 个批量窗口。
+可分离核、字节表和声明了列偏移写入的通用适配器（Sharpen、Median3x3、Emboss、Sobel、形态学、矩阵点、点适配器）支持列偏移，首级可借用输入，末级可直接写自己的目标列。按存活边数租用 0 至 2 个批量窗口。
 顺序源和区域源在所有 owner 消费完本批后才发布新行，真实图像边界和原始坐标保持不变。
 
 `WorkspacePlanner` 读取这些布局，`WorkspacePlan.BoundedBytes` 同时用于预检、共享账户预留和报告。

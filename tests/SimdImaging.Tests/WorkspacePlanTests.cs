@@ -76,7 +76,7 @@ public sealed class WorkspacePlanTests
     public void CompileTimePredictionUsesTheBandTheExecutorWillPick()
     {
         const int width = 1024, height = 400;
-        var options = new ExecuteOptions { MaxDegreeOfParallelism = 4 };
+        var options = new ExecuteOptions { MaxDegreeOfParallelism = 4, ForceFusion = true };
         var plan = PipelineCompiler.Compile(Recipe(PlanOps.Invert(), PlanOps.GaussianBlur(1f)),
             FrameOptions(width, height) with { Execute = options });
         plan.Sections[0].Fused.ShouldBeTrue();

@@ -12,14 +12,20 @@ internal sealed class RowChain : IDisposable
     // scatter. Count the live packed edges, including the two endpoints, before renting an arena.
     internal readonly record struct Storage(bool BorrowFirst, bool DirectLast, int Windows)
     {
-        internal static Storage Bind(IReadOnlyList<PlanStep> steps, int first, int count, WorkingFormat format)
+        internal static Storage Bind(IReadOnlyList<PlanStep> steps, int first, int count,
+            WorkingFormat format, bool borrowGeneric = false)
         {
-            bool AcceptsOffsets(PlanStep step) =>
+            bool AcceptsDirect(PlanStep step) =>
                 (step.HaloY > 0 && step.Definition.Kernels.SeparableKernel is not null) ||
                 (format == WorkingFormat.Rgba8 && step.Definition.Kernels.ByteTable is not null);
-            var borrow = AcceptsOffsets(steps[first]);
-            var direct = AcceptsOffsets(steps[first + count - 1]);
-            return new(borrow, direct, Math.Min(2, count + 1 - (borrow ? 1 : 0) - (direct ? 1 : 0)));
+            var borrowDirect = AcceptsDirect(steps[first]);
+            var borrow = borrowDirect || borrowGeneric;
+            var direct = AcceptsDirect(steps[first + count - 1]) ||
+                steps[first + count - 1].Definition.Kernels.IntoColumns is not null;
+            // A generic borrow can fall back to the window on the final row of an interior owner
+            // (a zero-copy view needs one trailing row of stride padding to validate), so keep its
+            // window slot while still skipping the copy on every block that fits.
+            return new(borrow, direct, Math.Min(2, count + 1 - (borrowDirect ? 1 : 0) - (direct ? 1 : 0)));
         }
     }
 
@@ -79,7 +85,7 @@ internal sealed class RowChain : IDisposable
         var offset=storage.Windows*windowRows;
         for(var i=0;i<count;i++)
         {
-            var rows=TailRows(steps[first+i], input.Height);
+            var rows=TailRows(steps[first+i], input.Height, i == 0 && storage.BorrowFirst);
             _state[i]=new State(rows>0 ? workspace.Slice(new ImageRect(0,offset,input.Width,rows)) : default);
             offset+=rows;
         }
@@ -186,12 +192,12 @@ internal sealed class RowChain : IDisposable
             var top = Math.Max(0, y - step.HaloY);
             var keep = inputTop - top;
             var wanted = keep + inputRows;
-            if (keep > 0 && state.Tail.Height > 0)
+            var borrow = i == 0 && _storage.BorrowFirst;
+            if (!borrow && keep > 0 && state.Tail.Height > 0)
             {
                 CopyRows(input, 0, input, keep, inputRows);
                 CopyRows(state.Tail, top - state.Top, input, 0, keep);
             }
-            var borrow = i == 0 && _storage.BorrowFirst;
             var direct = i == _state.Length - 1 && _storage.DirectLast;
             var source = borrow ? _input.Image : input;
             var sourceX = _left[i] + (borrow ? _input.X : 0);
@@ -212,14 +218,76 @@ internal sealed class RowChain : IDisposable
             {
                 PlanSteps.ApplyTable(source, target, sourceX, targetX, columns, sourceY, targetY, count, table.Value);
             }
+            else if (kernels.IntoColumns is { } intoColumns)
+            {
+                var rect = new ImageRect(_left[i], 0, _width[i], wanted);
+                PixelView packed;
+                if (borrow)
+                {
+                    var borrowX = _left[i] + _input.X;
+                    var borrowY = top - _input.Top;
+                    var image = _input.Image;
+                    var stride = image.Stride;
+                    var borrowBpp = image.Format.BytesPerPixel();
+                    var fits = borrowX >= 0 && borrowY >= 0 && _width[i] <= image.Width - borrowX &&
+                        borrowY + wanted <= image.Height &&
+                        (long)borrowY * stride + (long)borrowX * borrowBpp + (long)stride * wanted <=
+                        (long)stride * image.Height;
+                    if (fits)
+                    {
+                        packed = image.Slice(new ImageRect(borrowX, borrowY, _width[i], wanted));
+                    }
+                    else
+                    {
+                        _input.Copy(top, input, 0, wanted);
+                        state.Top = top;
+                        packed = input.Slice(rect);
+                    }
+                }
+                else
+                {
+                    packed = input.Slice(rect);
+                    var tail = Math.Min(state.Tail.Height, wanted);
+                    if (tail > 0) CopyRows(packed, wanted - tail,
+                        state.Tail.Slice(new ImageRect(_left[i], 0, _width[i], state.Tail.Height)), 0, tail);
+                    state.Top = top + wanted - tail;
+                }
+                intoColumns(packed, target, targetY, count, y - top, _left[i + 1] - _left[i], columns, targetX);
+            }
             else
             {
                 var rect = new ImageRect(_left[i], 0, _width[i], wanted);
-                var packed = input.Slice(rect);
-                var tail = Math.Min(state.Tail.Height, wanted);
-                if (tail > 0) CopyRows(packed, wanted - tail,
-                    state.Tail.Slice(new ImageRect(_left[i], 0, _width[i], state.Tail.Height)), 0, tail);
-                state.Top = top + wanted - tail;
+                PixelView packed;
+                if (borrow)
+                {
+                    var borrowX = _left[i] + _input.X;
+                    var borrowY = top - _input.Top;
+                    var image = _input.Image;
+                    var stride = image.Stride;
+                    var borrowBpp = image.Format.BytesPerPixel();
+                    var fits = borrowX >= 0 && borrowY >= 0 && _width[i] <= image.Width - borrowX &&
+                        borrowY + wanted <= image.Height &&
+                        (long)borrowY * stride + (long)borrowX * borrowBpp + (long)stride * wanted <=
+                        (long)stride * image.Height;
+                    if (fits)
+                    {
+                        packed = image.Slice(new ImageRect(borrowX, borrowY, _width[i], wanted));
+                    }
+                    else
+                    {
+                        _input.Copy(top, input, 0, wanted);
+                        state.Top = top;
+                        packed = input.Slice(rect);
+                    }
+                }
+                else
+                {
+                    packed = input.Slice(rect);
+                    var tail = Math.Min(state.Tail.Height, wanted);
+                    if (tail > 0) CopyRows(packed, wanted - tail,
+                        state.Tail.Slice(new ImageRect(_left[i], 0, _width[i], state.Tail.Height)), 0, tail);
+                    state.Top = top + wanted - tail;
+                }
                 InvokeLocal(step, packed, output.Slice(rect), count, y - top);
             }
             state.Next = _bottom[i];
@@ -255,8 +323,9 @@ internal sealed class RowChain : IDisposable
 
     // A separable stage has already consumed the retained rows into its horizontal ring.
     // Only ordinary neighbourhood kernels need their packed input again on the next call.
-    private static int TailRows(PlanStep step, int height) => step.Definition.Kernels.SeparableKernel is null
-        ? (int)Math.Min(height, 2L * step.HaloY) : 0;
+    private static int TailRows(PlanStep step, int height, bool borrowedFirst) =>
+        borrowedFirst || step.Definition.Kernels.SeparableKernel is not null
+            ? 0 : (int)Math.Min(height, 2L * step.HaloY);
 
     internal static int WorkspaceRows(IReadOnlyList<PlanStep> steps,int first,int count,int height,int block, Storage storage)
     {
@@ -265,7 +334,7 @@ internal sealed class RowChain : IDisposable
         var padding = 0;
         for(var i=first;i<first+count;i++)
         {
-            rows=checked(rows + TailRows(steps[i], height));
+            rows=checked(rows + TailRows(steps[i], height, i == first && storage.BorrowFirst));
             if (steps[i].HaloX > 0) padding = 1;
         }
         // Cropped column views retain the full final stride. The last owner needs a padding

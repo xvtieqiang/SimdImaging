@@ -745,9 +745,9 @@ public class MemoryEstimateTests : IDisposable
         var plan = new ProcessingPlan { BandRows = bandRows }.Add(first).Add(second).Add(third);
         var estimate = MemoryEstimator.Estimate(width, height, WorkingFormat.Rgba8, plan.Steps,
             new ExecuteOptions { MaxDegreeOfParallelism = 1 }, bandRows);
-        // All three persistent rings overlap, while the conversion row and tap indices are serial.
+        // All three persistent rings overlap, while the conversion row is serial; tap indices stay on the stack.
         const long ring = (2 * halo + 1) * width * 4L * sizeof(float);
-        const long temporary = width * 4L * sizeof(float) + (2 * halo + 1) * (sizeof(int) + sizeof(float));
+        const long temporary = width * 4L * sizeof(float);
         const long expectedPerWorker = 3 * ring + temporary;
         estimate.OperatorScratchPeakBytes.ShouldBe(expectedPerWorker);
         estimate.PerWorkerBytes.ShouldBe(expectedPerWorker);

@@ -161,8 +161,24 @@ internal sealed class ScheduleMachine(double wordCost, TeamCost[]? samples)
     internal SchedulePrice Price(KernelWork work, double localBytes, double sharedBytes, int owners, int starts)
     {
         var team = Team(owners);
-        var bandwidth = team.Kernels?.CopyTime(sharedBytes / 2, team.Word) ?? team.Word;
+        var bandwidth = team.Kernels?.CopyTime(sharedBytes / 2, team.Word)
+            ?? (Calibrated ? team.Word : PortableCopy(sharedBytes / 2, owners));
         return new(work.Time(team) + starts * team.Launch, (localBytes * team.Tap + sharedBytes * bandwidth) / sizeof(float));
+    }
+
+    // Without a machine profile a parallel frame copy scales with the worker count while the
+    // frame stays inside a typical last-level cache, then saturates toward half that scaling
+    // once the copy spills to memory. The knee is deliberately wide: the planner only needs
+    // the right ordering between an intermediate frame and repeated arithmetic, not a
+    // microsecond prediction. Calibrated machines use their measured copy curve instead.
+    private static double PortableCopy(double bytes, int owners)
+    {
+        const double cacheKnee = 1.0 * 1024 * 1024;
+        const double memoryKnee = 12.0 * 1024 * 1024;
+        var scale = bytes <= cacheKnee ? 0.25
+            : bytes >= memoryKnee ? 2.0
+            : 0.25 + ((bytes - cacheKnee) / (memoryKnee - cacheKnee)) * 1.75;
+        return scale / Math.Max(1, owners);
     }
 
     // For a fixed batch the interpolated price is affine between samples, so only knots

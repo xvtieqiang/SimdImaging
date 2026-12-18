@@ -156,10 +156,16 @@ public static class MemoryEstimator
         var input = estimate.InputBytes;
         var output = checked((long)resize.Sampling.Width * resize.Sampling.Height * resize.Sampling.Format.BytesPerPixel());
         var peak = hasSteps ? Math.Max(estimate.PeakBytes, checked(input + resize.PeakBytes)) : resize.PeakBytes;
+        // A trailing resize overwrites the plan's result with a frame of a different size and keeps that
+        // intermediate alive as the resize input. Report the largest engine-owned buffer peak, not the sum
+        // of windows from the step phase and the frame from the resize phase: those phases never overlap.
+        var scratch = hasSteps
+            ? checked(input + Math.Max(0L, estimate.PlanScratchBytes - output))
+            : 0L;
         return estimate with
         {
             OutputBytes = output,
-            PlanScratchBytes = hasSteps ? checked(input + estimate.PlanScratchBytes) : 0,
+            PlanScratchBytes = scratch,
             PeakBytes = peak,
             Workers = Math.Max(estimate.Workers, resize.Workers),
             PerWorkerBytes = Math.Max(estimate.PerWorkerBytes, resize.WorkerBytes),

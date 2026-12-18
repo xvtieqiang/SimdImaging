@@ -1732,3 +1732,8 @@ FMA 合并、不跨 lane 求和，四个像素只是同一条式子的宽度。�
 - 有真实使用者报告某个算子是瓶颈（附场景与尺寸）；
 - 出现一个新的**必须**解决的形状（如原点感知重采样、流式几何的 `FlipVertical`），且有下游需求；
 - `benchmarks/` 的覆盖率提升后，某类工作负载出现 **<0.9×** 的稳定落后，且能定位到单一原因。
+
+## 自动调度与内存估算复核（2026-12-18）
+
+- **自动调度已收敛到噪声范围，但仍是启发式**：经过列偏移执行、便携复制曲线、帧链块高和 128 像素列宽下限后，`sharpen3`/`median3`/`mixed`/`gauss3`/`gaussBox`/`stepsResize` 在 640×360 与 1080p 多数选择逐步，4K 多数选择融合，`cut10_23` 全尺寸切 2 段，纯点链始终融合。多次 7/15 轮交错测量中，自动与较快一侧的差异多在 5–10% 的机器噪声内；个别链（1080p `median3`/`motion`、640×360 `gauss3`）仍会在噪声边缘翻转。模型结构（便携复制曲线的 1/12 MiB 拐点、列宽下限、dispatch 计费）是经验值，不是从机器无关的第一性原理推导；`scheduleab` 用于每次改动后复核方向。
+- **内存估算：缓冲项精确，scratch 声明已对齐可观测部分**：`OutputBytes + PlanScratchBytes == CountingPool.PeakBytes` 仍全部通过；`WithResize` 重复计入已修。`SeparableTemporaryBytes` 去掉栈上 tap 项、`Convolve3x3` 改为 4 行、`Gradient` 改为 11×width、`Sharpen` 改为 `max(blur, combine)` 并把 64 KiB 表按共享只计一次；`AlignedOperatorScratchMatchesActiveFloatScratch` 对 Emboss/Sobel/Median3x3/Erode3x3/Sharpen × 3 格式验证声明与实际活跃 `FloatScratch` 加已知堆/共享项逐字节相等。仍存在的边界：点算子内部从 `ArrayPixelPool.Shared` 租用的 band 缓冲不被 `CountingPool` 观测，`PeakBytes` 对这类算子仍是安全上界；未声明证书的 ad-hoc 算子仍保留独立窗口并可能高估。

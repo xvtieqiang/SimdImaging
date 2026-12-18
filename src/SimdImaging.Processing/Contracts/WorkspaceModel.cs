@@ -131,12 +131,13 @@ internal sealed class KernelImplementations
         Func<PixelView, IPixelPool?, WorkingBuffer>? ownedResult = null,
         Action<int, int, WorkingFormat>? prepare = null, Lazy<float[]>? separableKernel = null,
         Lazy<byte[]>? byteTable = null, long tablePreparationBytes = 0, IntoKernel? rowInto = null,
-        bool inPlace = false)
+        bool inPlace = false, IntoColumnsKernel? intoColumns = null)
     {
         PlanKernel = planKernel ?? throw new ArgumentNullException(nameof(planKernel));
         WholeImage = wholeImage ?? (ownedResult is null ? null : source => ownedResult(source, null));
         Into = into;
         RowInto = rowInto;
+        IntoColumns = intoColumns;
         InPlace = inPlace;
         SecondKernel = secondKernel;
         WholeImageSecond = wholeImageSecond;
@@ -172,6 +173,10 @@ internal sealed class KernelImplementations
     /// <summary>An offset-writing form the row chain can call directly without changing the cost model's
     /// bandability or restart accounting. Used by operators that have the form but still declare a halo floor.</summary>
     internal IntoKernel? RowInto { get; }
+
+    /// <summary>A column-aware offset writer: the row chain passes only the output columns owned by this
+    /// stage, so a fused chain neither copies its source nor scatters its final result.</summary>
+    internal IntoColumnsKernel? IntoColumns { get; }
 
     /// <summary>The second-input form: the overlay comes from the plan's recorded view.</summary>
     internal OpKernel2? SecondKernel { get; }

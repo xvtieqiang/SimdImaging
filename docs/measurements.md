@@ -1973,3 +1973,71 @@ Semi-planar（NV12）接入后，同一末尾位置补一个读数（同机、�
 **没有换定点、没有换 SIMD**：所有改动都是同一套整数算术的重排，`import.surface` 的 AOT 哈希、三档 SIMD
 的 `smoke-body-sha256` 都没有变化，`gates.sh` 与 `simd-tiers.sh` 都验证过。
 
+## 自动调度 A/B 与内存估算复核（2026-12-18）
+
+复核两件事：默认的自动调度是否真的比简单执行（逐步）更快，以及 `MemoryEstimator` 的估算是否和执行器实际租用/活跃的内存逐项对应。机器为 AMD Ryzen 7 7735H（8 核 16 逻辑线程）、Windows 10.0.19045、.NET 10.0.14、AVX2、关闭分层编译、禁用 AVX-512。
+
+### 自动调度 vs 简单执行
+
+方法：同一输入图、同一输出 SHA-256 先校验一致；`auto` 为默认 `ExecuteOptions`（`AllowFusion = true`、`ForceFusion = false`），`stepwise` 为 `AllowFusion = false`（每步独立整图），`forced` 为 `ForceFusion = true`（强制合成一个语义段）。三者交错排列，预热 200 ms，7 轮、每轮每方向连续采样至少 110 ms，取各方向中位 ms/call。默认调度未加载 `SIMDIMAGING_SCHEDULE_PROFILE`（便携价格）；表中 `step/auto` 大于 1 表示自动调度更快，小于 1 表示逐步更快。`degree = 16`、`Rgba8`：
+
+| 链 | 640×360 step/auto | 1920×1080 step/auto | 3840×2160 step/auto | 判定 |
+|---|---:|---:|---:|---|
+| `point5`（5 点算子） | 1.95 | 1.81 | 2.03 | 自动稳定更快（2×），只租 1 次目标，峰值约 0.5× |
+| `point12`（12 点算子） | 1.76 | 1.84 | 1.94 | 自动稳定更快，只租 1 次目标 |
+| `gauss3` | 0.99 | 0.94 | 1.02 | 中小图自动略慢，4K 持平 |
+| `gaussBox` | 1.02 | 1.04 | 1.05 | 自动略快 |
+| `cut10_23`（Gaussian 10 + Box 23） | 0.99 | 1.00 | 0.87 | 自动调度在 640/1080 选择切 2 段，比强制融合快 1.18–1.19×；4K 选择融合 1 段，反而比逐步慢 13% |
+| `mixed` | 0.88 | 1.02 | 1.06 | 小图自动慢 12%，大图略快 |
+| `sharpen3` | 0.71 | 0.78 | 0.96 | 自动稳定更慢（小图 −29%，1080p −22%，4K −4%） |
+| `median3` | 0.77 | 0.91 | 0.96 | 自动稳定更慢 |
+| `motion` | 0.70 | 0.94 | 1.02 | 中小图自动更慢，4K 持平 |
+| `global`（含 Equalize 全图边界） | 0.94 | 0.98 | 1.05 | 小图自动略慢，4K 略快；自动峰值反而高于逐步（1080p 18.96 vs 16.59 MB） |
+| `stepsResize`（Gaussian → Bicubic 缩半） | 0.93 | 1.01 | 1.04 | 小图略慢，大图接近/略快 |
+
+补充角度：
+
+- **并行度 4（1080p，Rgba8）**：自动对 `point5`/`point12`/`cut10_23`/`mixed`/`gaussBox`/`stepsResize` 分别快 1.56/1.51/1.16/1.09/1.03/1.03×；对 `gauss3`/`sharpen3`/`median3`/`motion`/`global` 分别慢 5%/4%/5%/10%/3%。即自动调度并非随并行度单调占优。
+- **格式（1080p，degree 16）**：`point5` 在 Rgba16/Rgba32F 上逐步÷自动为 1.32/1.73×；`mixed` 为 1.14/1.35×；`stepsResize` 为 1.06/1.08×；`sharpen3` 在 Rgba16 上仍为 0.90×（逐步更快），在 Rgba32F 上为 1.17×（自动更快）。
+- **标定调度（1080p，Rgba8）**：按 `schedule-probes-v4` 三次探针 + `calibrate.py` 生成 `v4` 机器价格（本次 word cost 2.299）后，`gauss3` 的自动决策从 1 段变为 2 段（逐步÷自动 1.017×），但 `sharpen3`/`median3`/`motion` 仍为 0.861/0.897/0.828×。标定没有改变这些落后项。
+- **峰值工作集（`PlanReport.Execution.PeakWorkingBytes`，只计执行器像素池）**：自动融合在多数链上明显省内存（1080p：`point5` 8.29 vs 16.59 MB，`mixed` 11.00 vs 16.59 MB，`sharpen3` 11.04 vs 16.59 MB，`global` 18.96 vs 16.59 MB 反而更费）；`cut10_23` 1080p 自动切 2 段与逐步同峰 16.59 MB，强制融合只有 11.69 MB 但慢 1.19×。自动调度的目标是最小化时间代价，不是最小化峰值，且无可用的 `MaxWorkingBytes` 约束时不会为了省内存改变切分。
+
+### 内存估算 vs 实际执行
+
+用 175 组案例对照 `MemoryEstimator.Estimate` 与执行器实际计数（`CountingPool.PeakBytes` 计引擎租用的像素缓冲；`FloatScratch.PeakLiveBytes` 计单线程活跃浮点 scratch），覆盖 `Rgba8/16/32F`、321×193/640×360/1920×1080、自动/逐步/强制、degree 1/16、尾部 Resize 以及全局边界链；另把核心断言固化为 `MemoryEstimateExactnessTests`（78 个用例）。
+
+- **执行器缓冲项完全对应（修复后）**：全部 175 组满足 `OutputBytes + PlanScratchBytes == CountingPool.PeakBytes`。复核发现并修复了尾部 Resize 的一项公开估算错误：`WithResize` 原来把步骤阶段的窗口和 Resize 后的输出帧相加，互不重叠的两个阶段被重复计入 `PlanScratchBytes`。例如 321×193 Rgba8 `Invert→Gaussian1→Bicubic→160×96` 原先估 379,872 B、实际 318,432 B（多 61,440 B）；1920×1080 原先 11,456,640 B、实际 10,368,000 B（多 1,088,640 B）。修正为 `InputBytes + max(0, 旧 PlanScratchBytes − OutputBytes)` 后与实跑逐字节相等，`PeakBytes` 的 `max(步骤阶段, Resize 阶段)` 公式保持不变。
+- **`PeakBytes` 是安全上界，不是实际峰值的逐字节等式**：算子 scratch 是各算子的声明，通常偏保守，且测试计数池看不到算子内部从 `ArrayPixelPool.Shared` 租用的临时缓冲（声明包含它们）。175 组中活跃 `FloatScratch` 从未超过声明值，但声明并不等于实际：512 宽以上可分离滤波的声明包含栈上 tap 索引/权重（r5 +88 B、r9 +152 B、大半径 +488 B）；`Convolve3x3` 声明 16 行而实际只租 4 行；`Sharpen` 在融合 `RowInto` 路径没有物化结果窗口却在声明中计入（321×193 Rgba8 `sharpen3` 声明 304,364 B，实际活跃 FloatScratch 46,224 B）；`point5` Rgba8 的声明 18,432 B 含表构建/记录表，而可见 FloatScratch 为 0；`point5` Rgba16 的 172,056 B 恰好等于内部临时 band 缓冲 166,920 B + 行 5,136 B，但前者从共享池租用，`CountingPool` 看不到。结论：**引擎缓冲项逐字节精确；算子 scratch/`PeakBytes` 只保证上界且可能明显高估，不能当成实际峰值读数**。未发现可见活跃 scratch 超过声明值的情况。
+
+## 调度/融合优化与内存声明对齐（2026-12-18）
+
+同机（AMD Ryzen 7 7735H，16 逻辑处理器，Windows 10.0.19045，.NET 10.0.14，AVX2）。探针、原始日志和优化前后 DLL 保存在 `obj/opt-p1/`，均未提交。机器负载会让同一格在不同轮次移动 1.5–2×，本节只把方向性结论和可复现的字节结果当作验收依据。
+
+### 1. 通用局部步骤的列偏移执行
+
+- 新增内部 `IntoColumnsKernel` 能力，`Sharpen`、`Median3x3`、`Emboss`、`Sobel`、`Erode3x3`、`Dilate3x3`、`MatrixPoint`、`Point`、`PointTable` 均提供列范围写入：只计算 `[firstOutput, firstOutput + outputColumns)` 列并写到 `destinationX`。未声明证书的 ad-hoc 内核仍保留独立窗口。
+- `RowChain.Storage.Bind` 把列偏移写入视为可借用源窗、可直写目标；首步从源图切片读取，末步直接写入输出，不再整帧拷贝/散拷。借用失败（底行无 stride padding）时回退到窗口，窗口槽仍保留；首步借用后不再分配输入 tail 行。
+- `ColorMatrixInto`/`PointLut.ApplyMatrixRgba8Into` 的列范围改用单行 `Span` 切片，避免对无尾部 padding 的 `PixelView` 做多行列切片时触发验证越界。
+- `FilterOps` 的 `Median3x3`/`Gradient`/`Morph3x3`/`Convolve3x3` 行循环把并行分支抽到独立 helper，内联路径不再构造捕获闭包；四类临时缓冲合并为一次 `FloatScratch.Rent`，避免池内大块复用造成声明偏差。
+- 新增 `RowChainTests.ColumnAwareGenericAdapters_MatchStepwiseAcrossWidths`（4 组格式/宽度组合，覆盖非对齐宽度）。
+
+### 2. 调度成本模型与执行形状
+
+- 便携复制曲线：整帧转交按并行复制计价，复制长度 ≤ 1 MiB 为 `0.25/P`，≥ 12 MiB 为 `2/P`，其间线性插值；不再按单路串行带宽计费。列布局按块数计 dispatch；可分离核与 `RowInto` 的重启只计水平 pass；帧链块高按 4 MiB 发布目标与 `height/4` 选择，不再套用 `DefaultBandPixels`；列分区最小 core 宽度由 64 提到 128，小图使用更宽的 strip。
+- 4K 帧链块高采用 4 MiB 发布目标后由 64 行/34 块降到 256 行/9 块；同机 7 轮中位 `sharpen3` 自动融合 66.2→58.8 ms、`gauss3` 48.5→44.1 ms，池峰值约 42 MiB（逐步 66 MiB）。机器负载会移动绝对值，方向与减少 dispatch/重启次数一致。
+- 结果：纯点链始终融合；640×360/1080p 的 halo 链多数选择逐步（`point5` 除外），4K 除 `cut10_23` 切 2 段外多数选择融合。`scheduleab` 与 `PerfProbe` 的多次交错中，自动与逐步/强制融合的差异大多落在噪声内；同调度 auto/step 也可差 5–10%，因此不把单轮比值当作结论。
+- 1080p 代表性中位（ms/call，单轮，机器负载偏高）：`gauss3` 融合 12.3 / 逐步 12.5；`gaussBox` 11.0 / 11.5；`mixed` 16.5 / 16.1；`sharpen3` 20.2 / 18.9；`median3` 19.9 / 18.9；`cut10_23` 两段 35.6 / 强制融合 40.1；`stepsResize` 7.4 / 6.7。4K：`gauss3` 47.8 / 51.2；`gaussBox` 35.4 / 37.9；`mixed` 55.5 / 62.8；`cut10_23` 两段 130.2 / 融合 144.3。方向与 15 轮重复一致，但绝对值随机器状态漂移。
+- 新增 `benchmarks/SimdImaging.Benchmarks scheduleab`：固定 11 条链，先校验 auto/stepwise/forced 输出 SHA-256 一致，再交错取每调用中位，打印段/带/worker/租用数、预测与实测池峰值。用法见 `benchmarks/README.md`。
+
+### 3. 内存估算与 scratch 声明
+
+- `SeparableTemporaryBytes` 去掉栈上 tap 索引/权重项；`Convolve3x3PlanScratchBytes` 由 16 行改为实际 4 行；`GradientPlanScratchBytes` 改为 2 个 packed 行 + 3 个 luma 行的 11×width；`Sharpen` 的 worker 声明改为 `max(blur, combine rows)`，64 KiB 合并表按 whole-image 共享只计一次；`Median3x3`/`Morph3x3`/`Convolve3x3`/`Sharpen` 的临时缓冲统一走 `FloatScratch` 单次租用。
+- `MemoryEstimateExactnessTests` 增加 `AlignedOperatorScratchMatchesActiveFloatScratch`：对 `Emboss`/`Sobel`/`Median3x3`/`Erode3x3`/`Sharpen` × 3 格式，声明值与实际活跃 `FloatScratch` 加已知堆/共享表项逐字节相等（`Emboss` 另计 9 个权重 float，`Sharpen` Rgba8 另计 64 KiB 表）。
+- 既有 78 组 `OutputBytes + PlanScratchBytes == CountingPool.PeakBytes` 继续全部通过；`WithResize` 的重复计入修复保持不变。点算子内部从 `ArrayPixelPool.Shared` 租用的 band 缓冲仍不在 `CountingPool` 可见范围内，`PeakBytes` 对这类算子仍是安全上界而非逐字节实测。
+
+### 4. 验证
+
+- 完整重建 **0 warning**；测试 **2397 通过、9 跳过**；公共 API 快照一致。
+- SIMD 三档（默认 / 关闭 AVX2 / 关闭硬件 intrinsic）各 **2397 通过**，`AotSmoke` body SHA-256 三档一致：`18d6382df740fdc98adc03766dd2957ad2f2d9b70a56b19f587346be15558110`。
+- NativeAOT AVX2 与默认 SSE2 两次发布均与 JIT 输出哈希一致（同一 `18d6382d…55110`）；AVX2 发布报告 `avx2=True`，默认发布 `avx2=False`，两者 `dynamic-code-supported=False`。
+- 该哈希与优化前文档记录一致，说明 `AotSmoke` 覆盖的算子输出逐字节未变。

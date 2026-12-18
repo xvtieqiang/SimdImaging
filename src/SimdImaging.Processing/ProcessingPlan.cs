@@ -46,6 +46,14 @@ public delegate void IntoKernel(PixelView sourceWindow, PixelView destination, i
     int sourceRowOffset);
 
 /// <summary>
+/// The column-aware form of <see cref="IntoKernel"/> used by the row chain: writes only
+/// <paramref name="outputColumns"/> columns starting at <paramref name="firstOutput"/> in the source window
+/// into <paramref name="destination"/> at <paramref name="destinationX"/>.
+/// </summary>
+internal delegate void IntoColumnsKernel(PixelView sourceWindow, PixelView destination, int destinationY,
+    int rows, int sourceRowOffset, int firstOutput, int outputColumns, int destinationX);
+
+/// <summary>
 /// One compiled step in a <see cref="ProcessingPlan"/>: a reference to the operator definition plus the kernel
 /// closure the executor dispatches. The metadata is read from the definition, never copied.
 /// </summary>
@@ -767,6 +775,8 @@ public sealed class ProcessingPlan
                         {
                             RowParallel.LastWorkerCount = 1;
                             using var singleThread = RowParallel.EnterTopLevel(1);
+                            using var lease = FloatScratch.RentExecution();
+                            using var scope = lease.Enter();
                             // One worker is a plain loop: RowParallel would wrap it in a delegate, and that
                             // closure is a per-call allocation for a path that is meant to be allocation-free.
                             var bands = segment.Bands;
@@ -790,6 +800,8 @@ public sealed class ProcessingPlan
 
                             RowParallel.ForBands(stepwiseBands, (start, end) =>
                             {
+                                using var lease = FloatScratch.RentExecution();
+                                using var scope = lease.Enter();
                                 for (var b = start; b < end; b++)
                                 {
                                     var top = b * stepwiseRows;

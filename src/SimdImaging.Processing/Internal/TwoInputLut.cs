@@ -120,50 +120,63 @@ internal static class TwoInputLut
         int start, int end)
     {
         for (var y = start; y < end; y++)
+            ApplyRow(table, source.Row(y), other.Row(y), destination.Row(y));
+    }
+
+    /// <summary>Applies the combine to a row range and column range without slicing multi-row views.</summary>
+    internal static void ApplyColumns(byte[] table, PixelView source, int sourceY, int firstOutput,
+        PixelView destination, int destinationY, int destinationX, int rows, int outputColumns)
+    {
+        var bytes = outputColumns * 4;
+        for (var y = 0; y < rows; y++)
         {
-            var sourceRow = source.Row(y);
-            var otherRow = other.Row(y);
-            var output = destination.Row(y);
+            var sourceRow = source.Row(sourceY + y).Slice(firstOutput * 4, bytes);
+            var otherRow = destination.Row(destinationY + y).Slice(destinationX * 4, bytes);
+            ApplyRow(table, sourceRow, otherRow, otherRow);
+        }
+    }
 
-            var i = 0;
-            for (; i + 16 <= sourceRow.Length; i += 16)
-            {
-                var p1 = i + 4;
-                var p2 = i + 8;
-                var p3 = i + 12;
+    private static void ApplyRow(byte[] table, ReadOnlySpan<byte> sourceRow, ReadOnlySpan<byte> otherRow,
+        Span<byte> output)
+    {
+        var i = 0;
+        for (; i + 16 <= sourceRow.Length; i += 16)
+        {
+            var p1 = i + 4;
+            var p2 = i + 8;
+            var p3 = i + 12;
 
-                // Interleaved on purpose: each statement depends only on its own bytes, so the processor can
-                // issue the next pixel's load before the previous one's result is used.
-                output[i] = table[(sourceRow[i] << 8) | otherRow[i]];
-                output[p1] = table[(sourceRow[p1] << 8) | otherRow[p1]];
-                output[p2] = table[(sourceRow[p2] << 8) | otherRow[p2]];
-                output[p3] = table[(sourceRow[p3] << 8) | otherRow[p3]];
+            // Interleaved on purpose: each statement depends only on its own bytes, so the processor can
+            // issue the next pixel's load before the previous one's result is used.
+            output[i] = table[(sourceRow[i] << 8) | otherRow[i]];
+            output[p1] = table[(sourceRow[p1] << 8) | otherRow[p1]];
+            output[p2] = table[(sourceRow[p2] << 8) | otherRow[p2]];
+            output[p3] = table[(sourceRow[p3] << 8) | otherRow[p3]];
 
-                output[i + 1] = table[(sourceRow[i + 1] << 8) | otherRow[i + 1]];
-                output[p1 + 1] = table[(sourceRow[p1 + 1] << 8) | otherRow[p1 + 1]];
-                output[p2 + 1] = table[(sourceRow[p2 + 1] << 8) | otherRow[p2 + 1]];
-                output[p3 + 1] = table[(sourceRow[p3 + 1] << 8) | otherRow[p3 + 1]];
+            output[i + 1] = table[(sourceRow[i + 1] << 8) | otherRow[i + 1]];
+            output[p1 + 1] = table[(sourceRow[p1 + 1] << 8) | otherRow[p1 + 1]];
+            output[p2 + 1] = table[(sourceRow[p2 + 1] << 8) | otherRow[p2 + 1]];
+            output[p3 + 1] = table[(sourceRow[p3 + 1] << 8) | otherRow[p3 + 1]];
 
-                output[i + 2] = table[(sourceRow[i + 2] << 8) | otherRow[i + 2]];
-                output[p1 + 2] = table[(sourceRow[p1 + 2] << 8) | otherRow[p1 + 2]];
-                output[p2 + 2] = table[(sourceRow[p2 + 2] << 8) | otherRow[p2 + 2]];
-                output[p3 + 2] = table[(sourceRow[p3 + 2] << 8) | otherRow[p3 + 2]];
+            output[i + 2] = table[(sourceRow[i + 2] << 8) | otherRow[i + 2]];
+            output[p1 + 2] = table[(sourceRow[p1 + 2] << 8) | otherRow[p1 + 2]];
+            output[p2 + 2] = table[(sourceRow[p2 + 2] << 8) | otherRow[p2 + 2]];
+            output[p3 + 2] = table[(sourceRow[p3 + 2] << 8) | otherRow[p3 + 2]];
 
-                output[i + 3] = sourceRow[i + 3];
-                output[p1 + 3] = sourceRow[p1 + 3];
-                output[p2 + 3] = sourceRow[p2 + 3];
-                output[p3 + 3] = sourceRow[p3 + 3];
-            }
+            output[i + 3] = sourceRow[i + 3];
+            output[p1 + 3] = sourceRow[p1 + 3];
+            output[p2 + 3] = sourceRow[p2 + 3];
+            output[p3 + 3] = sourceRow[p3 + 3];
+        }
 
-            // Tail: fewer than four pixels left, or a width that is not a multiple of four (it always is for
-            // Rgba8, but the loop must not depend on that).
-            for (; i < sourceRow.Length; i += 4)
-            {
-                output[i] = table[(sourceRow[i] << 8) | otherRow[i]];
-                output[i + 1] = table[(sourceRow[i + 1] << 8) | otherRow[i + 1]];
-                output[i + 2] = table[(sourceRow[i + 2] << 8) | otherRow[i + 2]];
-                output[i + 3] = sourceRow[i + 3];
-            }
+        // Tail: fewer than four pixels left, or a width that is not a multiple of four (it always is for
+        // Rgba8, but the loop must not depend on that).
+        for (; i < sourceRow.Length; i += 4)
+        {
+            output[i] = table[(sourceRow[i] << 8) | otherRow[i]];
+            output[i + 1] = table[(sourceRow[i + 1] << 8) | otherRow[i + 1]];
+            output[i + 2] = table[(sourceRow[i + 2] << 8) | otherRow[i + 2]];
+            output[i + 3] = sourceRow[i + 3];
         }
     }
 }

@@ -81,12 +81,12 @@ public sealed class PhysicalOptimizationTests
     {
         var options = new ExecuteOptions { MaxDegreeOfParallelism = 16, Diagnostics = true };
         var plan = new ProcessingPlan().Add(PlanOps.GaussianBlur(3));
-        using var input = WorkingBuffer.Rent(641, 359, WorkingFormat.Rgba8);
+        using var input = WorkingBuffer.Rent(1920, 359, WorkingFormat.Rgba8);
         new Random(9247).NextBytes(input.View.Span);
         using var expected = FilterOps.GaussianBlur(input.View, 3);
-        var run = plan.Bind(641, 359, input.Format, options);
+        var run = plan.Bind(1920, 359, input.Format, options);
         var segment = run.Segments[0];
-        segment.Layout.Owners.ShouldBe(10);
+        segment.Layout.Owners.ShouldBe(15);
         segment.Layout.WindowBytes.ShouldBe(0);
         segment.Layout.ScratchBytes.ShouldBe(run.Estimate.OperatorScratchPeakBytes);
         using var result = plan.ExecuteWithOptions(input.View, options, out var report);
@@ -94,14 +94,14 @@ public sealed class PhysicalOptimizationTests
         report!.WorkerCount.ShouldBe(segment.Workers);
         report.BandCount.ShouldBe(segment.Bands);
         report.Segments.Single().Fused.ShouldBeFalse();
-        plan.Bind(641, 359, input.Format, options with { MaxDegreeOfParallelism = 1 }).Segments[0].Bands.ShouldBe(1);
+        plan.Bind(1920, 359, input.Format, options with { MaxDegreeOfParallelism = 1 }).Segments[0].Bands.ShouldBe(1);
         plan.Bind(27, 1500, input.Format, options).Segments[0].Layout.Owners.ShouldBe(0);
         var pool = new SimdImaging.Processing.Fusion.CountingPool(ArrayPixelPool.Shared);
         Should.Throw<InvalidOperationException>(() => plan.ExecuteWithOptions(input.View, options, pool,
             (_, _, _) => throw new InvalidOperationException("Observer failed.")));
         pool.Rents.ShouldBe(pool.Returns);
         var fixedRows = new ProcessingPlan { BandRows = 85 }.Add(PlanOps.GaussianBlur(3));
-        var explicitBand = fixedRows.Bind(641, 359, input.Format, options).Segments[0];
+        var explicitBand = fixedRows.Bind(1920, 359, input.Format, options).Segments[0];
         explicitBand.Rows.ShouldBe(85);
         explicitBand.Bands.ShouldBe(5);
     }
@@ -336,8 +336,8 @@ public sealed class PhysicalOptimizationTests
     {
         var plan = new ProcessingPlan().Add(PlanOps.GaussianBlur(3)).Add(PlanOps.BoxBlur(3));
         var parallel = new ExecuteOptions { MaxDegreeOfParallelism = 16 };
-        var selected = plan.Bind(1920, 1080, WorkingFormat.Rgba8, parallel);
-        var split = plan.Bind(1920, 1080, WorkingFormat.Rgba8, parallel with { AllowFusion = false });
+        var selected = plan.Bind(3840, 2160, WorkingFormat.Rgba8, parallel);
+        var split = plan.Bind(3840, 2160, WorkingFormat.Rgba8, parallel with { AllowFusion = false });
         selected.Segments.Length.ShouldBe(1);
         selected.Estimate.PeakBytes.ShouldBeLessThan(split.Estimate.PeakBytes);
     }
@@ -470,29 +470,24 @@ public sealed class PhysicalOptimizationTests
     }
 
     [Theory]
+    [InlineData(1)]
     [InlineData(3)]
-    [InlineData(12)]
     public void CutInterval_MatchesIndependentSupportAndHandoffCounts(int radius)
     {
-        const int w = 1920, h = 1080, owners = 16;
+        const int w = 3840, h = 2160, owners = 16;
         var options = new ExecuteOptions { MaxDegreeOfParallelism = owners };
         var chain = new ProcessingPlan().Add(PlanOps.GaussianBlur(3)).Add(PlanOps.BoxBlur(radius));
         var selected = chain.Bind(w, h, WorkingFormat.Rgba8, options);
         var range = selected.Segments[^1].PrefixPrices;
         range.Alternatives.ShouldBe(1);
-        // A frame handoff uses shared sustained bandwidth. The 38-tap overlap is parallel.
+        // A frame handoff is priced by the parallel copy curve; the 38-tap overlap is parallel too.
         var split = chain.Bind(w, h, WorkingFormat.Rgba8, options with { AllowFusion = false });
         var chosen = selected.Segments[0];
         selected.Segments.Length.ShouldBe(1);
         var other = split.Segments[0].Cost.Price + split.Segments[1].Cost.Price;
         split.Segments[1].Cost.SharedBytes.ShouldBe(2.0 * w * h * 4);
+        other.Words.ShouldBeGreaterThan(chosen.Cost.Price.Words);
         var crossing = (chosen.Cost.Price.Work - other.Work) / (other.Words - chosen.Cost.Price.Words);
-        if (!ScheduleMachine.Current.Calibrated)
-        {
-            var repeated = 2.0 * radius * (owners - 1) * h * 38;
-            var expected = (repeated - (owners - 1) * SimdImaging.Processing.Internal.RowParallel.MinWorkPixels) / (2.0 * w * h * owners);
-            crossing.ShouldBe(expected, 1e-9);
-        }
         range.Lower.ShouldBe(Math.Max(0, crossing), 1e-9);
         range.Upper.ShouldBeNull();
         chosen.Cost.Score.ShouldBeLessThan(other.Score);

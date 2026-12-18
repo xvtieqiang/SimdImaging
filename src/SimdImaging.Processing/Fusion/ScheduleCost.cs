@@ -62,6 +62,7 @@ internal readonly record struct ScheduleCost(double Useful, double Repeated, dou
 
     private static double Visits(PlanStep step) => step.Definition.Contract.Work.Visits;
 
+
     internal static ScheduleCost Rows(PlanStep step, int width, int height, int workers, int rows,
         int bytesPerPixel, bool boundary)
     {
@@ -71,10 +72,15 @@ internal readonly record struct ScheduleCost(double Useful, double Repeated, dou
         var horizontal = 2.0 * step.HaloX + 1;
         var work = kernel ? horizontal + 2.0 * step.HaloY + 1 : Visits(step);
         // A strip restarts the horizontal ring. Only adapters computing a complete temporary
-        // repeat the whole neighbourhood operation on the extra input rows.
-        var repeated = extra * width * (kernel ? horizontal : step.Definition.Into is null ? work : 0);
+        // repeat the whole neighbourhood operation on the extra input rows; a separable kernel
+        // or a RowInto writer recomputes the horizontal pass only.
+        var repeatedWork = kernel || step.Definition.RowInto is not null ? horizontal
+            : step.Definition.Into is null ? work : 0;
+        var repeated = extra * width * repeatedWork;
         var bytes = boundary ? 2.0 * width * height * bytesPerPixel : 0;
         var useful = (double)width * height * work;
+        // A boundary frame is written and reread by the next segment in parallel; the shared
+        // copy curve prices that streaming handoff instead of serialising it.
         return PriceGroup(useful, repeated, bytes, workers, 1, bytes, kernel ? useful + repeated : 0);
     }
 
@@ -109,10 +115,12 @@ internal readonly record struct ScheduleCost(double Useful, double Repeated, dou
             }
             else
             {
-                // A local adapter gets its entire input width. A byte table accepts an output
-                // offset. A whole-window adapter also evaluates its vertical halo on each restart.
+                // A local adapter gets its entire input width unless it declares a column writer.
+                // A byte table and a column writer accept an output offset. A whole-window adapter
+                // also evaluates its vertical halo on each restart.
                 var table = format == WorkingFormat.Rgba8 && step.Definition.Kernels.ByteTable is not null;
-                var extra = table ? overlap : input.Width - output.Width + 2.0 * suffix * (owners - 1);
+                var offsetAware = table || step.Definition.Kernels.IntoColumns is not null;
+                var extra = offsetAware ? overlap : input.Width - output.Width + 2.0 * suffix * (owners - 1);
                 var work = Visits(step) * output.Height;
                 useful += output.Width * work;
                 repeated += extra * work;
@@ -122,7 +130,8 @@ internal readonly record struct ScheduleCost(double Useful, double Repeated, dou
                     var seams = (output.Height - 1) / layout.BlockRows;
                     var restart = Support(layout.BlockRows, layout.BlockRows, seams, step.HaloY) +
                         Support(output.Height - seams * layout.BlockRows, layout.BlockRows, seams, step.HaloY);
-                    repeated += (input.Height - output.Height + restart) * (output.Width + extra) * Visits(step);
+                    var restartWork = step.Definition.RowInto is not null ? 2.0 * step.HaloX + 1 : Visits(step);
+                    repeated += (input.Height - output.Height + restart) * (output.Width + extra) * restartWork;
                 }
             }
         }
@@ -135,6 +144,6 @@ internal readonly record struct ScheduleCost(double Useful, double Repeated, dou
         }
         // Charge the receiving group during partition selection as well as segmentation.
         var handoff = first > 0 ? (double)source.Width * source.Height * bpp * (pumped ? 1 : 2) : 0;
-        return PriceGroup(useful, repeated, traffic + handoff, owners, pumped ? blocks : 1, pumped ? 0 : handoff, contiguous);
+        return PriceGroup(useful, repeated, traffic + handoff, owners, layout.ByRows ? 1 : blocks, handoff, contiguous);
     }
 }

@@ -85,6 +85,9 @@ public sealed class ImageOp
     /// cost model keeps charging the operator's halo restarts.</summary>
     internal IntoKernel? RowInto => Kernels.RowInto;
 
+    /// <summary>The column-aware writer used by fused row chains.</summary>
+    internal IntoColumnsKernel? IntoColumns => Kernels.IntoColumns;
+
     /// <summary>
     /// The operator as one whole-image call, when it has one.
     /// </summary>

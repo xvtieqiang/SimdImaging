@@ -7,6 +7,7 @@ internal static class FusionDecision
 {
     internal const int PointBandBytes = 192 * 1024;
     private const int PumpBlockBytes = 2 * 1024 * 1024;
+    private const int FrameBlockBytes = 4 * 1024 * 1024;
 
     internal static int BlockRows(IReadOnlyList<PlanStep> steps, int first, int count, int width, int height,
         int bytesPerPixel, int degree, bool pumped) =>
@@ -40,8 +41,11 @@ internal static class FusionDecision
         }
         // Limit the published payload by the existing pixel and byte budgets. Reserve shapes
         // (including support, tails and rings) are evaluated separately by RowChainGroup.Plan.
-        var payload = PumpBlockBytes / stride;
-        if (!independent) payload = Math.Min(payload, ProcessingPlan.DefaultBandPixels / width);
+        // A frame chain owns its windows for the whole call, so the pixel-band cap that keeps a
+        // published row block cache-sized applies to pumped sources only; frames trade a larger
+        // window for fewer block dispatches and fewer vertical halo restarts.
+        var payload = (pumped ? PumpBlockBytes : FrameBlockBytes) / stride;
+        if (!independent && pumped) payload = Math.Min(payload, ProcessingPlan.DefaultBandPixels / width);
         var rows = Math.Max(4, Math.Min(Math.Min(256, height / 4), payload));
         return Math.Min(height, Math.Max(floor, rows));
     }

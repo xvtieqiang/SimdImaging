@@ -9,6 +9,13 @@ using SimdImaging.Processing;
 // End-to-end timings for the processing path. Deliberately a stopwatch harness: the question it answers
 // is "did the whole operation move", not "is this kernel fast in isolation".
 // Usage: dotnet run -c Release --project benchmarks/SimdImaging.Benchmarks [iterations]
+//        dotnet run -c Release --project benchmarks/SimdImaging.Benchmarks -- scheduleab [W] [H] [degree] [rounds] [chain] [formats]
+
+if (args.Length > 0 && args[0] == "scheduleab")
+{
+    ScheduleAb.Run(args.Skip(1).ToArray());
+    return;
+}
 
 var iterations = 3;
 var includeSlow = false;

@@ -135,6 +135,43 @@ public sealed class RowChainTests
         actual.View.Span.ToArray().ShouldBe(expected.View.Span.ToArray());
     }
 
+    [Theory]
+    [InlineData(WorkingFormat.Rgba8, 197)]
+    [InlineData(WorkingFormat.Rgba8, 331)]
+    [InlineData(WorkingFormat.Rgba16, 197)]
+    [InlineData(WorkingFormat.Rgba16, 331)]
+    [InlineData(WorkingFormat.Rgba32F, 197)]
+    [InlineData(WorkingFormat.Rgba32F, 331)]
+    public void ColumnAwareGenericAdapters_MatchStepwiseAcrossWidths(WorkingFormat format, int width)
+    {
+        using var source = TestImages.Gradient(width, 67, format);
+        var plan = new ProcessingPlan { BandRows = 13 };
+        plan.Add(PlanOps.Sharpen(0.5f, 1f)).Add(PlanOps.Median3x3()).Add(PlanOps.Emboss(0.6f))
+            .Add(PlanOps.Sobel()).Add(PlanOps.Saturation(1.2f)).Add(PlanOps.Levels(0.05f, 0.95f, 1.1f, 0.02f, 0.98f))
+            .Add(PlanOps.Invert()).Add(PlanOps.Grayscale());
+        using var expected = plan.ExecuteWithOptions(source[0].Pixels.View,
+            new ExecuteOptions { AllowFusion = false, MaxDegreeOfParallelism = 1 });
+        using var actual = plan.ExecuteWithOptions(source[0].Pixels.View,
+            new ExecuteOptions { ForceFusion = true, MaxDegreeOfParallelism = 4 });
+        actual.View.Span.SequenceEqual(expected.View.Span).ShouldBeTrue();
+    }
+
+    [Theory]
+    [InlineData(WorkingFormat.Rgba8)]
+    [InlineData(WorkingFormat.Rgba16)]
+    [InlineData(WorkingFormat.Rgba32F)]
+    public void FusedChainWithSharpenLast_WritesBottomRightOwnerDirectly(WorkingFormat format)
+    {
+        using var source = TestImages.Gradient(331, 67, format);
+        var plan = new ProcessingPlan { BandRows = 13 };
+        plan.Add(PlanOps.Invert()).Add(PlanOps.Sharpen(0.5f, 1f)).Add(PlanOps.Sharpen(0.5f, 1f));
+        using var expected = plan.ExecuteWithOptions(source[0].Pixels.View,
+            new ExecuteOptions { AllowFusion = false, MaxDegreeOfParallelism = 1 });
+        using var actual = plan.ExecuteWithOptions(source[0].Pixels.View,
+            new ExecuteOptions { ForceFusion = true, MaxDegreeOfParallelism = 4 });
+        actual.View.Span.SequenceEqual(expected.View.Span).ShouldBeTrue();
+    }
+
     private sealed class ExactPool : IPixelPool
     {
         public System.Buffers.IMemoryOwner<byte> Rent(int length) => new Owner(new byte[length]);

@@ -205,22 +205,27 @@ public static class PlanOps
         Func<int, int, int, WorkingFormat, long>? scratch = null, IntoKernel? into = null,
         PassModel pass = PassModel.Single, PixelSemantics? semantics = null, bool scratchIncludesResult = false,
         int minBandRows = 0, Lazy<float[]>? separableKernel = null, OperatorWork? work = null,
-        IntoKernel? rowInto = null, Action<int, int, WorkingFormat>? prepare = null)
+        IntoKernel? rowInto = null, Action<int, int, WorkingFormat>? prepare = null,
+        IntoColumnsKernel? intoColumns = null, Func<int, int, WorkingFormat, long>? wholeImageScratch = null)
     {
         var footprint = halo == 0
             ? (IInputFootprint)IdentityFootprint.Instance
             : new HaloFootprint(halo, halo);
         var estimate = scratch ?? ((width, _, rows, _) => (long)rows * width * 16);
-        var workspace = WorkspaceModel.Of((width, height, rows, format) =>
+        Func<int, int, int, WorkingFormat, long> perWorker = (width, height, rows, format) =>
         {
             var bytes = estimate(width, height, rows, format);
             return into is not null || scratchIncludesResult
                 ? bytes
                 : checked(bytes + ((long)width * rows * format.BytesPerPixel()));
-        });
+        };
+        var workspace = wholeImageScratch is null
+            ? WorkspaceModel.Of(perWorker)
+            : WorkspaceModel.OfMixed(perWorker, (width, height, _, format) => wholeImageScratch(width, height, format));
         return Create(name, OpCategory.Neighborhood, footprint, workspace,
             new KernelImplementations(PlanSteps.Neighborhood(op, halo, halo, rowInto ?? into), op, into,
-                prepare: prepare, separableKernel: separableKernel, rowInto: rowInto),
+                prepare: prepare, separableKernel: separableKernel, rowInto: rowInto,
+                intoColumns: intoColumns),
             requirements: ExecutionRequirements.RowBands with { MinBandRows = minBandRows },
             pass: pass, semantics: semantics, work: work);
     }
@@ -288,11 +293,16 @@ public static class PlanOps
         var coefficients = new Lazy<float[]>(matrix);
         IntoKernel into = (source, destination, destinationY, rows, offset) =>
             PointOps.ColorMatrixInto(source, coefficients.Value, destination, destinationY, rows, offset);
+        IntoColumnsKernel intoColumns = (source, destination, destinationY, rows, offset, firstOutput, outputColumns,
+                destinationX) =>
+            PointOps.ColorMatrixInto(source, coefficients.Value, destination, destinationY, rows, offset,
+                firstOutput, outputColumns, destinationX);
         var workspace = WorkspaceModel.Of((width, _, _, format) => format == WorkingFormat.Rgba8
             ? 3L * 256 * 4 * sizeof(float)
             : (long)width * 4 * sizeof(float) + 12 * sizeof(float));
         return Create(name, OpCategory.Point, IdentityFootprint.Instance, workspace,
-            new KernelImplementations(PlanSteps.Neighborhood(owned, 0, 0, into), owned, into, inPlace: true));
+            new KernelImplementations(PlanSteps.Neighborhood(owned, 0, 0, into), owned, into, inPlace: true,
+                intoColumns: intoColumns));
     }
 
     /// <summary>Brightness by <paramref name="amount"/>.</summary>
@@ -378,12 +388,19 @@ public static class PlanOps
         var radius = Math.Max(1, (int)MathF.Ceiling(sigma * 3f));
         IntoKernel into = (source, destination, destinationY, rows, offset) =>
             FilterOps.SharpenInto(source, destination, destinationY, rows, offset, amount, table, kernel.Value);
+        IntoColumnsKernel intoColumns = (source, destination, destinationY, rows, offset, firstOutput, outputColumns,
+                destinationX) =>
+            FilterOps.SharpenInto(source, destination, destinationY, rows, offset, amount, table, kernel.Value,
+                firstOutput, outputColumns, destinationX);
         return Neighborhood(nameof(FilterOps.Sharpen), radius,
             v => FilterOps.SharpenWithTable(v, amount, sigma, table, pool: null),
-            (width, _, rows, format) => FilterOps.SeparablePlanWorkspaceBytes(width, rows, radius, format, sharpen: true),
+            (width, height, rows, format) =>
+                FilterOps.SharpenPlanWorkerScratchBytes(width, height, rows, radius, format),
             pass: PassModel.SeparableRows, scratchIncludesResult: true, minBandRows: 64,
             work: new OperatorWork(WorkKind.Separable, 4.0 * radius + 3),
             rowInto: into,
+            intoColumns: intoColumns,
+            wholeImageScratch: (_, _, format) => FilterOps.SharpenPlanSharedScratchBytes(format),
             prepare: (width, height, format) =>
             {
                 if (format == WorkingFormat.Rgba8 && (long)width * height >= TwoInputLut.PixelFloor)
@@ -396,19 +413,28 @@ public static class PlanOps
         Neighborhood(nameof(FilterOps.Emboss), 1, v => FilterOps.Emboss(v, strength),
             (width, _, _, _) => FilterOps.Convolve3x3PlanScratchBytes(width),
             into: (window, destination, destinationY, rows, offset) =>
-                FilterOps.EmbossInto(window, destination, destinationY, rows, offset, strength));
+                FilterOps.EmbossInto(window, destination, destinationY, rows, offset, strength),
+            intoColumns: (window, destination, destinationY, rows, offset, firstOutput, outputColumns, destinationX) =>
+                FilterOps.EmbossInto(window, destination, destinationY, rows, offset, strength, firstOutput,
+                    outputColumns, destinationX));
 
     /// <summary>3x3 Sobel magnitude; one row and one column.</summary>
     public static ImageOp Sobel() => Neighborhood(nameof(FilterOps.Sobel), 1, v => FilterOps.Sobel(v),
         (width, _, _, _) => FilterOps.GradientPlanScratchBytes(width),
         into: (window, destination, destinationY, rows, offset) =>
-            FilterOps.SobelInto(window, destination, destinationY, rows, offset));
+            FilterOps.SobelInto(window, destination, destinationY, rows, offset),
+        intoColumns: (window, destination, destinationY, rows, offset, firstOutput, outputColumns, destinationX) =>
+            FilterOps.SobelInto(window, destination, destinationY, rows, offset, bt709: false, firstOutput,
+                outputColumns, destinationX));
 
     /// <summary>3x3 median; one row and one column of context. Alpha is filtered like the colour channels.</summary>
     public static ImageOp Median3x3() => Neighborhood(nameof(FilterOps.Median3x3), 1, v => FilterOps.Median3x3(v),
         (width, _, _, format) => FilterOps.Median3x3PlanScratchBytes(width, format),
         into: (window, destination, destinationY, rows, offset) =>
             FilterOps.Median3x3Into(window, destination, destinationY, rows, offset),
+        intoColumns: (window, destination, destinationY, rows, offset, firstOutput, outputColumns, destinationX) =>
+            FilterOps.Median3x3Into(window, destination, destinationY, rows, offset, firstOutput, outputColumns,
+                destinationX),
         semantics: PixelSemantics.EncodedFloatAlphaComputed);
 
     /// <summary>
@@ -486,10 +512,11 @@ public static class PlanOps
             throw new ArgumentException("A chain needs at least one transform.", nameof(transforms));
 
         var chain = transforms.ToArray();
+        Func<PixelView, WorkingBuffer> op = v => FilterOps.PointChain(v, chain);
         return Create("point-chain", OpCategory.Point, IdentityFootprint.Instance,
             WorkspaceModel.Of((width, _, rows, format) =>
                 (long)width * rows * format.BytesPerPixel()),
-            new KernelImplementations(PlanSteps.Point(v => FilterOps.PointChain(v, chain)), inPlace: true),
+            new KernelImplementations(PlanSteps.Point(op), inPlace: true),
             WorkingFormatMask.Rgba8, semantics: PixelSemantics.EncodedInteger);
     }
 
@@ -890,13 +917,19 @@ public static class PlanOps
     public static ImageOp Erode3x3() => Neighborhood(nameof(FilterOps.Erode3x3), 1, v => FilterOps.Erode3x3(v),
         (width, _, _, _) => FilterOps.Morph3x3PlanScratchBytes(width),
         into: (window, destination, destinationY, rows, offset) =>
-            FilterOps.Erode3x3Into(window, destination, destinationY, rows, offset));
+            FilterOps.Erode3x3Into(window, destination, destinationY, rows, offset),
+        intoColumns: (window, destination, destinationY, rows, offset, firstOutput, outputColumns, destinationX) =>
+            FilterOps.Erode3x3Into(window, destination, destinationY, rows, offset, firstOutput, outputColumns,
+                destinationX));
 
     /// <summary>3x3 dilation; one row and one column.</summary>
     public static ImageOp Dilate3x3() => Neighborhood(nameof(FilterOps.Dilate3x3), 1, v => FilterOps.Dilate3x3(v),
         (width, _, _, _) => FilterOps.Morph3x3PlanScratchBytes(width),
         into: (window, destination, destinationY, rows, offset) =>
-            FilterOps.Dilate3x3Into(window, destination, destinationY, rows, offset));
+            FilterOps.Dilate3x3Into(window, destination, destinationY, rows, offset),
+        intoColumns: (window, destination, destinationY, rows, offset, firstOutput, outputColumns, destinationX) =>
+            FilterOps.Dilate3x3Into(window, destination, destinationY, rows, offset, firstOutput, outputColumns,
+                destinationX));
 
     /// <summary>Erosion then dilation, so two rows and two columns.</summary>
     public static ImageOp Open3x3() => Neighborhood(nameof(FilterOps.Open3x3), 2, v => FilterOps.Open3x3(v),

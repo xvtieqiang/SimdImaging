@@ -372,40 +372,51 @@ public static class PointOps
     }
 
     internal static void ColorMatrixInto(PixelView source, ReadOnlySpan<float> matrix, PixelView destination,
-        int destinationY, int rows, int sourceOffset)
+        int destinationY, int rows, int sourceOffset, int firstOutput = 0, int outputColumns = 0,
+        int destinationX = 0)
     {
+        if (outputColumns <= 0) outputColumns = source.Width - firstOutput;
         if (source.Format == WorkingFormat.Rgba8 && !ForceScalarPoint)
         {
-            PointLut.ApplyMatrixRgba8Into(source, matrix, destination, destinationY, rows, sourceOffset);
+            PointLut.ApplyMatrixRgba8Into(source, matrix, destination, destinationY, rows, sourceOffset,
+                firstOutput, outputColumns, destinationX);
             return;
         }
-        if (RowParallel.IsInline(source.Width, rows))
+        if (RowParallel.IsInline(outputColumns, rows))
         {
             RowParallel.NoteInline();
-            ApplyColorMatrixRows(source, destination, destinationY, sourceOffset, matrix, 0, rows);
+            ApplyColorMatrixRows(source, destination, destinationY, sourceOffset, matrix, 0, rows,
+                firstOutput, outputColumns, destinationX);
             return;
         }
-        ApplyColorMatrixParallel(source, destination, destinationY, rows, sourceOffset, matrix);
+        ApplyColorMatrixParallel(source, destination, destinationY, rows, sourceOffset, matrix,
+            firstOutput, outputColumns, destinationX);
     }
 
     private static void ApplyColorMatrixParallel(PixelView source, PixelView destination, int destinationY,
-        int rows, int sourceOffset, ReadOnlySpan<float> matrix)
+        int rows, int sourceOffset, ReadOnlySpan<float> matrix, int firstOutput, int outputColumns,
+        int destinationX)
     {
         var coefficients = matrix.ToArray();
-        RowParallel.For(source.Width, rows,
-            (start, end) => ApplyColorMatrixRows(source, destination, destinationY, sourceOffset, coefficients, start, end));
+        RowParallel.For(outputColumns, rows,
+            (start, end) => ApplyColorMatrixRows(source, destination, destinationY, sourceOffset, coefficients,
+                start, end, firstOutput, outputColumns, destinationX));
     }
 
     private static void ApplyColorMatrixRows(PixelView source, PixelView destination, int destinationY,
-        int sourceOffset, ReadOnlySpan<float> coefficients, int start, int end)
+        int sourceOffset, ReadOnlySpan<float> coefficients, int start, int end, int firstOutput,
+        int outputColumns, int destinationX)
     {
-        var row = FloatScratch.Rent(source.Width * 4);
+        var samples = outputColumns * 4;
+        var pixelBytes = source.Format.BytesPerPixel();
+        var row = FloatScratch.Rent(samples);
         try
         {
             for (var y = start; y < end; y++)
             {
-                Pixels.ReadRowRaw(source.Row(sourceOffset + y), source.Width, source.Format, row);
-                for (var i = 0; i < source.Width * 4; i += 4)
+                Pixels.ReadRowRaw(source.Row(sourceOffset + y).Slice(firstOutput * pixelBytes, outputColumns * pixelBytes),
+                    outputColumns, source.Format, row);
+                for (var i = 0; i < samples; i += 4)
                 {
                     var r = row[i];
                     var g = row[i + 1];
@@ -414,7 +425,8 @@ public static class PointOps
                     row[i + 1] = coefficients[4] * r + coefficients[5] * g + coefficients[6] * b + coefficients[7];
                     row[i + 2] = coefficients[8] * r + coefficients[9] * g + coefficients[10] * b + coefficients[11];
                 }
-                Pixels.WriteRowRaw(row, source.Width, source.Format, destination.Row(destinationY + y));
+                Pixels.WriteRowRaw(row, outputColumns, source.Format,
+                    destination.Row(destinationY + y).Slice(destinationX * pixelBytes, outputColumns * pixelBytes));
             }
         }
         finally { FloatScratch.Return(row); }

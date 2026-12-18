@@ -198,18 +198,22 @@ internal static class PointLut
     /// shape this replaced: it needed nine dependent scalar loads per pixel and measured 2× slower.</para>
     /// </summary>
     internal static void ApplyMatrixRgba8Into(PixelView source, ReadOnlySpan<float> m, PixelView destination,
-        int destinationY, int rows, int sourceOffset)
+        int destinationY, int rows, int sourceOffset, int firstOutput = 0, int outputColumns = 0,
+        int destinationX = 0)
     {
-        if (Avx2.IsSupported && !ForceScalarMatrixPack && source.Width >= 8)
+        if (outputColumns <= 0) outputColumns = source.Width - firstOutput;
+        if (Avx2.IsSupported && !ForceScalarMatrixPack && outputColumns >= 8)
         {
-            ApplyMatrix256(source, m, destination, destinationY, rows, sourceOffset);
+            ApplyMatrix256(source, m, destination, destinationY, rows, sourceOffset, firstOutput, outputColumns,
+                destinationX);
             return;
         }
-        ApplyMatrixRgba8Fallback(source, m, destination, destinationY, rows, sourceOffset);
+        ApplyMatrixRgba8Fallback(source, m, destination, destinationY, rows, sourceOffset, firstOutput,
+            outputColumns, destinationX);
     }
 
     private static void ApplyMatrixRgba8Fallback(PixelView source, ReadOnlySpan<float> m, PixelView destination,
-        int destinationY, int rows, int sourceOffset)
+        int destinationY, int rows, int sourceOffset, int firstOutput, int outputColumns, int destinationX)
     {
         var records = _matrixRecords ??= new float[3 * 256 * 4];
         const float scale = 1f / 255f;
@@ -232,27 +236,32 @@ internal static class PointLut
 
         var offsets = Vector128.Create(m[3], m[7], m[11], 0f);
 
-        if (RowParallel.IsInline(source.Width, rows))
+        if (RowParallel.IsInline(outputColumns, rows))
         {
             RowParallel.NoteInline();
-            ApplyMatrixRgba8Rows(source, destination, destinationY, sourceOffset, records, offsets, 0, rows);
+            ApplyMatrixRgba8Rows(source, destination, destinationY, sourceOffset, records, offsets, 0, rows,
+                firstOutput, outputColumns, destinationX);
             return;
         }
-        ApplyMatrixRgba8Parallel(source, destination, destinationY, rows, sourceOffset, records, offsets);
+        ApplyMatrixRgba8Parallel(source, destination, destinationY, rows, sourceOffset, records, offsets,
+            firstOutput, outputColumns, destinationX);
     }
 
     private static void ApplyMatrixRgba8Parallel(PixelView source, PixelView destination, int destinationY, int rows,
-        int sourceOffset, float[] records, Vector128<float> offsets)
+        int sourceOffset, float[] records, Vector128<float> offsets, int firstOutput, int outputColumns,
+        int destinationX)
     {
-        RowParallel.For(source.Width, rows, (start, end) =>
-            ApplyMatrixRgba8Rows(source, destination, destinationY, sourceOffset, records, offsets, start, end));
+        RowParallel.For(outputColumns, rows, (start, end) =>
+            ApplyMatrixRgba8Rows(source, destination, destinationY, sourceOffset, records, offsets, start, end,
+                firstOutput, outputColumns, destinationX));
     }
 
     // Grayscale builds three identical matrix rows; the record lanes are then identical too, so the
     // general path already produces the same byte three times. That used to be a separate scalar
     // branch — it is now just the vector path, which is why it no longer needs special-casing.
     private static void ApplyMatrixRgba8Rows(PixelView source, PixelView destination, int destinationY,
-        int sourceOffset, float[] records, Vector128<float> offsets, int start, int end)
+        int sourceOffset, float[] records, Vector128<float> offsets, int start, int end, int firstOutput,
+        int outputColumns, int destinationX)
     {
         var useVector = Vector128.IsHardwareAccelerated && !ForceScalarMatrixPack;
         var scaleVector = Vector128.Create(255f);
@@ -262,9 +271,9 @@ internal static class PointLut
 
         for (var y = start; y < end; y++)
         {
-            var from = source.Row(sourceOffset + y);
-            var to = destination.Row(destinationY + y);
-            var length = source.Width * 4;
+            var from = source.Row(sourceOffset + y).Slice(firstOutput * 4, outputColumns * 4);
+            var to = destination.Row(destinationY + y).Slice(destinationX * 4, outputColumns * 4);
+            var length = outputColumns * 4;
             var i = 0;
             var vectorEnd = useVector ? length - length % 16 : 0;
             for (; i < vectorEnd; i += 16)
@@ -303,38 +312,43 @@ internal static class PointLut
     // One lane per packed pixel. The three channels share the same normalized input and
     // accumulate R, G, B, offset in scalar order. Alpha bypasses float conversion entirely.
     private static void ApplyMatrix256(PixelView source, ReadOnlySpan<float> matrix, PixelView destination,
-        int destinationY, int rows, int sourceOffset)
+        int destinationY, int rows, int sourceOffset, int firstOutput, int outputColumns, int destinationX)
     {
         var red = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(matrix));
         var green = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(matrix), 4);
         var blue = Vector128.LoadUnsafe(ref MemoryMarshal.GetReference(matrix), 8);
         var monochrome = red == green && green == blue;
-        if (RowParallel.IsInline(source.Width, rows))
+        if (RowParallel.IsInline(outputColumns, rows))
         {
             RowParallel.NoteInline();
-            ApplyMatrix256Rows(source, destination, destinationY, sourceOffset, red, green, blue, monochrome, 0, rows);
+            ApplyMatrix256Rows(source, destination, destinationY, sourceOffset, red, green, blue, monochrome, 0, rows,
+                firstOutput, outputColumns, destinationX);
             return;
         }
-        ApplyMatrix256Parallel(source, destination, destinationY, rows, sourceOffset, red, green, blue, monochrome);
+        ApplyMatrix256Parallel(source, destination, destinationY, rows, sourceOffset, red, green, blue, monochrome,
+            firstOutput, outputColumns, destinationX);
     }
 
     private static void ApplyMatrix256Parallel(PixelView source, PixelView destination, int destinationY, int rows,
-        int sourceOffset, Vector128<float> red, Vector128<float> green, Vector128<float> blue, bool monochrome)
+        int sourceOffset, Vector128<float> red, Vector128<float> green, Vector128<float> blue, bool monochrome,
+        int firstOutput, int outputColumns, int destinationX)
     {
-        RowParallel.For(source.Width, rows, (start, end) =>
-            ApplyMatrix256Rows(source, destination, destinationY, sourceOffset, red, green, blue, monochrome, start, end));
+        RowParallel.For(outputColumns, rows, (start, end) =>
+            ApplyMatrix256Rows(source, destination, destinationY, sourceOffset, red, green, blue, monochrome,
+                start, end, firstOutput, outputColumns, destinationX));
     }
 
     private static void ApplyMatrix256Rows(PixelView source, PixelView destination, int destinationY, int sourceOffset,
-        Vector128<float> red, Vector128<float> green, Vector128<float> blue, bool monochrome, int start, int end)
+        Vector128<float> red, Vector128<float> green, Vector128<float> blue, bool monochrome, int start, int end,
+        int firstOutput, int outputColumns, int destinationX)
     {
         var scale = Vector256.Create(1f / 255f);
         var mask = Vector256.Create(255);
         for (var y = start; y < end; y++)
         {
-            var from = source.Row(sourceOffset + y);
-            var to = destination.Row(destinationY + y);
-            var length = from.Length;
+            var from = source.Row(sourceOffset + y).Slice(firstOutput * 4, outputColumns * 4);
+            var to = destination.Row(destinationY + y).Slice(destinationX * 4, outputColumns * 4);
+            var length = outputColumns * 4;
             var full = length - (length % Vector256<byte>.Count);
             // The tail reuses the final complete group. Compute it before writing anything: when the
             // source and destination are the same row that overlapping window must still hold the
