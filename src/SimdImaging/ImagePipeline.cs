@@ -90,7 +90,7 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
 
     /// <summary>Guided filter.</summary>
     public ImagePipeline GuidedFilter(int radius = 4, float epsilon = 1e-4f, int bandRows = 128) =>
-        Step(PlanOps.GuidedFilter(radius, epsilon));
+        Step(PlanOps.GuidedFilter(radius, epsilon, bandRows));
 
     /// <summary>Guided filter with a caller-supplied guide image.</summary>
     public ImagePipeline GuidedFilter(Image guide, int radius = 4, float epsilon = 1e-4f, int bandRows = 128)
@@ -535,9 +535,7 @@ public sealed class ImagePipeline : ImageOpPipeline<ImagePipeline>
             only.Operator.Kernels.WholeImage is { } direct &&
             input.Representation == ImageRepresentation.Working)
         {
-            var directBuffer = only.Operator.Kernels.OwnedResult is { } owned
-                ? owned(input[0].Pixels.View, _pool)
-                : direct(input[0].Pixels.View);
+            var directBuffer = direct(input[0].Pixels.View, _pool);
             var directResult = input.ReplaceBuffer(directBuffer);
             if (!ReferenceEquals(input, _source))
                 input.Dispose();

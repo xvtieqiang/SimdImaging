@@ -752,9 +752,9 @@ public sealed class ProcessingPlan
                     {
                         var degree = segment.Workers;
                         using var topLevel = RowParallel.EnterTopLevel(degree);
-                        if (step.Definition.Kernels.OwnedResult is { } ownedResult)
+                        if (step.Definition.Kernels.WholeImage is { } wholeImage)
                         {
-                            destination = ownedResult(current, execPool);
+                            destination = wholeImage(current, execPool);
                             pending = destination;
                             if (destination.Width != width || destination.Height != height ||
                                 destination.Format != current.Format)

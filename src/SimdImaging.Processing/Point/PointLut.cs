@@ -69,7 +69,22 @@ internal static class PointLut
     internal static WorkingBuffer ApplyRgba16(PixelView source, IPixelPool? pool, PointOps.RowTransform transform)
     {
         var lut = _lutShorts ??= new ushort[4 * 65536];
+        FillRgba16Table(lut, transform);
 
+        var destination = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
+        ApplyRgba16Into(lut, source, destination.View, 0, source.Height, 0, 0, source.Width, 0);
+        return destination;
+    }
+
+    internal static ushort[] BuildRgba16Table(PointOps.RowTransform transform)
+    {
+        var lut = new ushort[4 * 65536];
+        FillRgba16Table(lut, transform);
+        return lut;
+    }
+
+    private static void FillRgba16Table(Span<ushort> lut, PointOps.RowTransform transform)
+    {
         Span<byte> onePixel = stackalloc byte[8];
         Span<float> oneRow = stackalloc float[4];
         Span<byte> oneResult = stackalloc byte[8];
@@ -91,18 +106,9 @@ internal static class PointLut
             lut[131072 + value] = MemoryMarshal.Read<ushort>(oneResult[4..]);
             lut[196608 + value] = MemoryMarshal.Read<ushort>(oneResult[6..]);
         }
-
-        var destination = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
-        ApplyRgba16Into(lut, source, destination.View, 0, source.Height, 0, 0, source.Width, 0);
-        return destination;
     }
 
-    internal static void ApplyRgba16Into(PixelView source, PixelView destination, int destinationY, int rows,
-        int sourceRowOffset, PointOps.RowTransform transform, int firstOutput, int outputColumns, int destinationX) =>
-        ApplyRgba16Into(BuildRgba16Table(transform), source, destination, destinationY, rows, sourceRowOffset,
-            firstOutput, outputColumns, destinationX);
-
-    private static void ApplyRgba16Into(ushort[] lut, PixelView source, PixelView destination, int destinationY,
+    internal static void ApplyRgba16Into(ushort[] lut, PixelView source, PixelView destination, int destinationY,
         int rows, int sourceRowOffset, int firstOutput, int outputColumns, int destinationX)
     {
         if (RowParallel.IsInline(outputColumns, rows))
@@ -114,35 +120,6 @@ internal static class PointLut
         }
         ApplyRgba16Parallel(lut, source, destination, destinationY, rows, sourceRowOffset, firstOutput, outputColumns,
             destinationX);
-    }
-
-    private static ushort[] BuildRgba16Table(PointOps.RowTransform transform)
-    {
-        var lut = _lutShorts ??= new ushort[4 * 65536];
-
-        Span<byte> onePixel = stackalloc byte[8];
-        Span<float> oneRow = stackalloc float[4];
-        Span<byte> oneResult = stackalloc byte[8];
-
-        for (var value = 0; value < 65536; value++)
-        {
-            var sample = (ushort)value;
-            MemoryMarshal.Write(onePixel, in sample);
-            MemoryMarshal.Write(onePixel[2..], in sample);
-            MemoryMarshal.Write(onePixel[4..], in sample);
-            MemoryMarshal.Write(onePixel[6..], in sample);
-
-            Pixels.ReadRowRaw(onePixel, 1, WorkingFormat.Rgba16, oneRow);
-            transform(oneRow, 1);
-            Pixels.WriteRowRaw(oneRow, 1, WorkingFormat.Rgba16, oneResult);
-
-            lut[value] = MemoryMarshal.Read<ushort>(oneResult);
-            lut[65536 + value] = MemoryMarshal.Read<ushort>(oneResult[2..]);
-            lut[131072 + value] = MemoryMarshal.Read<ushort>(oneResult[4..]);
-            lut[196608 + value] = MemoryMarshal.Read<ushort>(oneResult[6..]);
-        }
-
-        return lut;
     }
 
     private static void ApplyRgba16Parallel(ushort[] lut, PixelView source, PixelView destination, int destinationY,

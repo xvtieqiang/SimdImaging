@@ -59,7 +59,8 @@ public sealed record RegionOptions
 
     private readonly long _maxSegmentBytes = 64L << 20;
 
-    /// <summary>Where the result buffer is rented. Null uses <see cref="ArrayPixelPool.Shared"/>.</summary>
+    /// <summary>Where the result buffer is rented. Null falls back to <see cref="TranscodeOptions.Load"/>'s pool,
+    /// then to <see cref="ArrayPixelPool.Shared"/>.</summary>
     public IPixelPool? Pool { get; init; }
 }
 
@@ -228,11 +229,12 @@ public sealed partial class Image
         var layout = source.Layout;
         // The target is already included in the compiled peak. The row executor borrows this buffer.
         using var regionLease = compiled.Workspace.Reserve(execute, "complete region working set", out var regionOptions);
-        var buffer = WorkingBuffer.Rent(region.Width, region.Height, source.Format, options.Region?.Pool);
+        var pool = options.Region?.Pool ?? options.Load.Pool;
+        var buffer = WorkingBuffer.Rent(region.Width, region.Height, source.Format, pool);
         try
         {
             var result = CompiledPlanExecutor.ExecuteRegion(compiled, source, region, buffer.View,
-                regionOptions, options.Region?.Pool);
+                regionOptions, pool);
             if (!result.Succeeded)
                 throw new NotSupportedException(
                     $"The plan refused the region at step '{result.RefusingStep}' ({result.Refusal}); the compiled " +

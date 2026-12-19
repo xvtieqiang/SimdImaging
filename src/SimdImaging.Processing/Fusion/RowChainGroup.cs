@@ -8,7 +8,7 @@ namespace SimdImaging.Processing.Fusion;
 /// owner once. Forward and region inputs publish one immutable source block before the owners advance.</summary>
 internal sealed class RowChainGroup : IDisposable, RowChain.IRowInput
 {
-    internal readonly record struct Layout(bool ByRows,int Owners,int CoreColumns,int ReadColumns,int WorkspaceRows,
+    internal readonly record struct Layout(bool ByRows, int Owners, int CoreColumns, int ReadColumns, int WorkspaceRows,
         int HaloX, int HaloY, int BlockRows, long WindowBytes, WorkingSetBudget.Scratch Scratch, RowChain.Storage Storage)
     {
         internal long ScratchBytes => Scratch.PeakBytes;
@@ -27,21 +27,21 @@ internal sealed class RowChainGroup : IDisposable, RowChain.IRowInput
     private readonly IRowBorrowSource? _borrow;
     private PixelView _sourceCache;
     private readonly CancellationToken _cancellation;
-    private readonly int _left,_height;
+    private readonly int _left, _height;
     private int _next, _publishedThrough;
     private bool _disposed;
 
-    internal static Layout Plan(int width,int height,WorkingFormat format,IReadOnlyList<PlanStep> steps,
-        int first,int count,int block,int degree,int sourceWidth=0,bool pumped=false,int targetHeight=0,
+    internal static Layout Plan(int width, int height, WorkingFormat format, IReadOnlyList<PlanStep> steps,
+        int first, int count, int block, int degree, int sourceWidth = 0, bool pumped = false, int targetHeight = 0,
         ImageRect[]? bounds = null, long available = long.MaxValue,
         Action<Layout, ScheduleCost>? visit = null, bool borrowSource = false)
     {
-        block=Math.Min(block,height);
-        if(sourceWidth==0) sourceWidth=width;
-        if(targetHeight==0) targetHeight=height;
-        var hx=0;var hy=0;
-        for(var i=first;i<first+count;i++) {hx=checked(hx+steps[i].HaloX);hy=checked(hy+steps[i].HaloY);}
-        var resolved=RowParallel.ResolveDegree(degree);
+        block = Math.Min(block, height);
+        if (sourceWidth == 0) sourceWidth = width;
+        if (targetHeight == 0) targetHeight = height;
+        var hx = 0; var hy = 0;
+        for (var i = first; i < first + count; i++) { hx = checked(hx + steps[i].HaloX); hy = checked(hy + steps[i].HaloY); }
+        var resolved = RowParallel.ResolveDegree(degree);
         var pixelBytes = format.BytesPerPixel();
         if (!pumped && hx == 0 && hy == 0)
         {
@@ -57,7 +57,8 @@ internal sealed class RowChainGroup : IDisposable, RowChain.IRowInput
             {
                 var temporary = RowChain.BindScratch(steps, first, count, width, height, block, format, workers, width);
                 var layout = new Layout(true, workers, width, width, inPlace ? 0 : block, 0, 0, block,
-                    checked(windowBytes * workers), temporary, default) { InPlace = inPlace };
+                    checked(windowBytes * workers), temporary, default)
+                { InPlace = inPlace };
                 if (workers > 1 && checked(layout.WindowBytes + temporary.PeakBytes) > available) continue;
                 var price = ScheduleCost.Columns(steps, first, count, width, targetHeight, format, layout, pumped, bounds);
                 visit?.Invoke(layout, price);
@@ -118,59 +119,59 @@ internal sealed class RowChainGroup : IDisposable, RowChain.IRowInput
     private static bool CanShareInput(int owners, int haloY, int width, int capacity, RowChain.Storage storage) =>
         owners == 1 && haloY == 0 && width <= capacity && (storage.Windows > 0 || !storage.BorrowFirst);
 
-    internal RowChainGroup(RowChain.IRowInput input,PixelView? frame,IReadOnlyList<PlanStep> steps,
-        int first,int count,WorkingFormat format,Layout layout,int left,int top,int width,
-        CancellationToken cancellation,IPixelPool? pool)
+    internal RowChainGroup(RowChain.IRowInput input, PixelView? frame, IReadOnlyList<PlanStep> steps,
+        int first, int count, WorkingFormat format, Layout layout, int left, int top, int width,
+        CancellationToken cancellation, IPixelPool? pool)
     {
         Width = width;
         _borrow = layout.BorrowSource ? (input as RowChain.ForwardInput)?.Source as IRowBorrowSource : null;
         if (layout.BorrowSource && _borrow is null)
             throw new InvalidOperationException("A borrowed source window requires a borrowable row source.");
-        _layout=layout;_left=left;_next=top;_height=input.Height;
+        _layout = layout; _left = left; _next = top; _height = input.Height;
         _publishedThrough = Math.Max(0, top - layout.HaloY);
         _cancellation = cancellation;
-        _chains=new RowChain[layout.Owners];
+        _chains = new RowChain[layout.Owners];
         _coreLeft = new int[layout.Owners];
-        if (layout.WorkspaceRows > 0) _workspace=new FusedWorkspace(layout.ReadColumns,layout.WorkspaceRows,format,layout.Owners,pool);
+        if (layout.WorkspaceRows > 0) _workspace = new FusedWorkspace(layout.ReadColumns, layout.WorkspaceRows, format, layout.Owners, pool);
         try
         {
-            if(frame is null)
+            if (frame is null)
             {
-                _source=input;
+                _source = input;
                 if (_borrow is not null && layout.HaloY > 0)
                     _borrowWindow = WorkingBuffer.Rent(input.Width, Math.Min(input.Height, layout.HaloY + 1), format, pool);
                 if (_borrow is null)
                 {
-                var inputRows=(int)Math.Min(input.Height,(long)layout.BlockRows+2L*layout.HaloY);
-                if(CanShareInput(layout.Owners,layout.HaloY,input.Width,layout.ReadColumns,layout.Storage))
-                    _sourceCache=_workspace!.Window(0).Slice(new ImageRect(0,0,input.Width,inputRows));
-                else
-                {
-                    _sourceWindow=WorkingBuffer.Rent(input.Width,inputRows,format,pool);
-                    _sourceCache=_sourceWindow.View;
+                    var inputRows = (int)Math.Min(input.Height, (long)layout.BlockRows + 2L * layout.HaloY);
+                    if (CanShareInput(layout.Owners, layout.HaloY, input.Width, layout.ReadColumns, layout.Storage))
+                        _sourceCache = _workspace!.Window(0).Slice(new ImageRect(0, 0, input.Width, inputRows));
+                    else
+                    {
+                        _sourceWindow = WorkingBuffer.Rent(input.Width, inputRows, format, pool);
+                        _sourceCache = _sourceWindow.View;
+                    }
                 }
-                }
-                _readers=new RowChain.WindowInput[layout.Owners];
+                _readers = new RowChain.WindowInput[layout.Owners];
             }
-            for(var i=first;i<first+count;i++) steps[i].Definition.Kernels.Prepare?.Invoke(input.Width, input.Height, format);
-            for(var owner=0;owner<layout.Owners;owner++)
+            for (var i = first; i < first + count; i++) steps[i].Definition.Kernels.Prepare?.Invoke(input.Width, input.Height, format);
+            for (var owner = 0; owner < layout.Owners; owner++)
             {
                 var x = left + (layout.ByRows ? 0 : (int)((long)owner * width / layout.Owners));
                 var core = layout.ByRows ? width : left + (int)((long)(owner + 1) * width / layout.Owners) - x;
-                var from=Math.Max(0,x-layout.HaloX);
-                var to=(int)Math.Min(input.Width,(long)x+core+layout.HaloX);
-                var cols=to-from;
+                var from = Math.Max(0, x - layout.HaloX);
+                var to = (int)Math.Min(input.Width, (long)x + core + layout.HaloX);
+                var cols = to - from;
                 _coreLeft[owner] = x;
                 var arena = _workspace is null ? default :
                     _workspace.Window(owner).Slice(new ImageRect(0, 0, cols, layout.WorkspaceRows));
                 RowChain.IWindow reader;
-                if(frame is {} image) reader=new RowChain.ViewInput(image,from,cols);
-                else reader=_readers![owner]=new RowChain.WindowInput(cols,input.Height,from);
-                _chains[owner]=new RowChain(reader,steps,first,count,layout.BlockRows,
-                    arena,top,cancellation,x-from,core,layout.ByRows,layout.Storage,layout.InPlace);
+                if (frame is { } image) reader = new RowChain.ViewInput(image, from, cols);
+                else reader = _readers![owner] = new RowChain.WindowInput(cols, input.Height, from);
+                _chains[owner] = new RowChain(reader, steps, first, count, layout.BlockRows,
+                    arena, top, cancellation, x - from, core, layout.ByRows, layout.Storage, layout.InPlace);
             }
         }
-        catch {foreach(var chain in _chains) chain?.Dispose();_sourceWindow?.Dispose();_borrowWindow?.Dispose();_workspace?.Dispose();throw;}
+        catch { foreach (var chain in _chains) chain?.Dispose(); _sourceWindow?.Dispose(); _borrowWindow?.Dispose(); _workspace?.Dispose(); throw; }
     }
 
     // A partition boundary writes directly into the next group's published input block. The
@@ -183,18 +184,18 @@ internal sealed class RowChainGroup : IDisposable, RowChain.IRowInput
         CopyTo(destination, destinationY, rows);
     }
 
-    internal int Blocks {get;private set;}
-    internal int Workers=>_layout.Owners;
+    internal int Blocks { get; private set; }
+    internal int Workers => _layout.Owners;
 
     private void RunOwner(int owner, PixelView destination, int destinationY, int rows) =>
         _chains[owner].ProduceBlock(rows, destination, _coreLeft[owner] - _left, destinationY);
 
-    internal void CopyFrame(PixelView destination,int rows)
+    internal void CopyFrame(PixelView destination, int rows)
     {
-        if(_source is not null) throw new InvalidOperationException("A forward input must publish its rows before its owners run.");
-        RowParallel.ForBands(_layout.Owners,(start,end)=>
+        if (_source is not null) throw new InvalidOperationException("A forward input must publish its rows before its owners run.");
+        RowParallel.ForBands(_layout.Owners, (start, end) =>
         {
-            for(var owner=start;owner<end;owner++)
+            for (var owner = start; owner < end; owner++)
             {
                 if (_layout.ByRows)
                 {
@@ -204,18 +205,18 @@ internal sealed class RowChainGroup : IDisposable, RowChain.IRowInput
                     _chains[owner].CopyIndependentRows(destination, first, (int)limit);
                     continue;
                 }
-                for(var y=0;y<rows;y+=_layout.BlockRows)
+                for (var y = 0; y < rows; y += _layout.BlockRows)
                 {
                     _cancellation.ThrowIfCancellationRequested();
-                    RunOwner(owner,destination,y,Math.Min(_layout.BlockRows,rows-y));
+                    RunOwner(owner, destination, y, Math.Min(_layout.BlockRows, rows - y));
                 }
             }
-        },_layout.Owners,_cancellation);
-        Blocks+=(rows+_layout.BlockRows-1)/_layout.BlockRows;
-        RowParallel.LastWorkerCount=_layout.Owners;
+        }, _layout.Owners, _cancellation);
+        Blocks += (rows + _layout.BlockRows - 1) / _layout.BlockRows;
+        RowParallel.LastWorkerCount = _layout.Owners;
     }
 
-    internal void CopyTo(PixelView destination,int destinationY,int rows)
+    internal void CopyTo(PixelView destination, int destinationY, int rows)
     {
         if (_borrow is not null)
         {
@@ -223,11 +224,11 @@ internal sealed class RowChainGroup : IDisposable, RowChain.IRowInput
             RowParallel.LastWorkerCount = _layout.Owners;
             return;
         }
-        while(rows>0)
+        while (rows > 0)
         {
             _cancellation.ThrowIfCancellationRequested();
-            var take=Math.Min(rows,_layout.BlockRows);
-            if(_source is not null)
+            var take = Math.Min(rows, _layout.BlockRows);
+            if (_source is not null)
             {
                 // Every owner retains its own tail or ring. Only publish previously unread rows.
                 var bottom = (int)Math.Min(_height, (long)_next + take + _layout.HaloY);
@@ -240,14 +241,14 @@ internal sealed class RowChainGroup : IDisposable, RowChain.IRowInput
                     _publishedThrough = bottom;
                 }
             }
-            var outputY=destinationY;
-            RowParallel.ForBands(_layout.Owners,(start,end)=>
+            var outputY = destinationY;
+            RowParallel.ForBands(_layout.Owners, (start, end) =>
             {
-                for(var owner=start;owner<end;owner++) RunOwner(owner,destination,outputY,take);
-            },_layout.Owners,_cancellation);
-            _next+=take;destinationY+=take;rows-=take;Blocks++;
+                for (var owner = start; owner < end; owner++) RunOwner(owner, destination, outputY, take);
+            }, _layout.Owners, _cancellation);
+            _next += take; destinationY += take; rows -= take; Blocks++;
         }
-        RowParallel.LastWorkerCount=_layout.Owners;
+        RowParallel.LastWorkerCount = _layout.Owners;
     }
 
     // Copies borrow ready slices from the producing resize without a staging buffer. A slice may be
@@ -326,9 +327,9 @@ internal sealed class RowChainGroup : IDisposable, RowChain.IRowInput
 
     public void Dispose()
     {
-        if(_disposed) return;_disposed=true;
-        foreach(var chain in _chains) chain?.Dispose();
-        _sourceWindow?.Dispose();_borrowWindow?.Dispose();_workspace?.Dispose();
+        if (_disposed) return; _disposed = true;
+        foreach (var chain in _chains) chain?.Dispose();
+        _sourceWindow?.Dispose(); _borrowWindow?.Dispose(); _workspace?.Dispose();
         if (_source is RowChainGroup upstream) upstream.Dispose();
     }
 }

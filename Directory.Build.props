@@ -8,8 +8,8 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <InvariantGlobalization>true</InvariantGlobalization>
 
-    <!-- Nothing has been published yet (0 tags, 0 releases, 0 packages), so this number is a label, not a
-         contract: it moves when a release is cut, never per change. See AGENTS.md § Versioning. The perf
+    <!-- 0.1.0-alpha was published on 2026-11-29, so the number names a shipped shape rather than an unreleased
+         one; it still moves only when a release is cut, never per change. See AGENTS.md § Versioning. The perf
          baseline keys on the tree hash of src/, so editing this file does not invalidate a stored baseline. -->
     <VersionPrefix>0.1.0</VersionPrefix>
     <VersionSuffix>alpha</VersionSuffix>

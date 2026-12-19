@@ -76,6 +76,10 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
     private CompiledExecutionPlan? _streamPlan;
     private bool _ran;
 
+    // The region pool is the more specific choice; otherwise the load pool is the transcode's pool for both
+    // decoded pixels and plan buffers. Null falls back to the shared pool at the rent site.
+    private IPixelPool? Pool => _options.Region?.Pool ?? _options.Load.Pool;
+
     private ImageTranscode(string? path, Stream? stream)
     {
         _path = path;
@@ -756,8 +760,7 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
         if (_streamPlan is { } planned)
         {
             _predictedBytes = planned.Workspace.BoundedBytes;
-            return CompiledPlanExecutor.CreateStreamChain(planned, source, _options.Execute,
-                _options.Region?.Pool);
+            return CompiledPlanExecutor.CreateStreamChain(planned, source, _options.Execute, Pool);
         }
 
         var recipe = CurrentRecipe();
@@ -778,7 +781,7 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
                 $"The stream pre-flight accepted a plan the compiler refused ({compiled.StreamRefusal}).");
 
         _predictedBytes = compiled.Workspace.BoundedBytes;
-        return CompiledPlanExecutor.CreateStreamChain(compiled, source, _options.Execute, _options.Region?.Pool);
+        return CompiledPlanExecutor.CreateStreamChain(compiled, source, _options.Execute, Pool);
     }
 
     /// <summary>
@@ -819,7 +822,7 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
 
             _predictedBytes = compiled.Workspace.BoundedBytes;
             var buffer = CompiledPlanExecutor.ExecuteFrame(compiled, current[0].Pixels.View,
-                _options.Region?.Pool, _options.Execute);
+                Pool, _options.Execute);
             var result = current.ReplaceBuffer(buffer);
             current.Dispose();
             return result;
@@ -904,7 +907,7 @@ public sealed class ImageTranscode : ImageOpPipeline<ImageTranscode>
             // The region owner group has been released. Its result is the resize input, already in both peaks.
             _predictedBytes = Math.Max(predicted, compiled.Workspace.BoundedBytes);
             var buffer = CompiledPlanExecutor.ExecuteFrame(compiled, regionImage[0].Pixels.View,
-                _options.Region?.Pool, _options.Execute);
+                Pool, _options.Execute);
             var resized = regionImage.ReplaceBuffer(buffer);
             regionImage.Dispose();
             return resized;

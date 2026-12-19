@@ -108,7 +108,7 @@ public sealed partial class Image : IDisposable
         };
     }
 
-    /// <summary>Number of frames. One in this milestone; multi-frame arrives with the frame reader.</summary>
+    /// <summary>Number of frames.</summary>
     public int FrameCount => _frames.Length;
 
     /// <summary>What the file said about itself: geometry, stored depth, orientation, frame count and density.
@@ -521,7 +521,6 @@ public sealed partial class Image : IDisposable
             frame.Dispose();
     }
 
-    /// <summary>Turns an operator's output buffer into a new image with this image's metadata and colour signalling.</summary>
     /// <summary>
     /// Applies a chain to this image in place, returning it.
     /// </summary>

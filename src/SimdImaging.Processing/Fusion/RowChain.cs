@@ -50,13 +50,13 @@ internal sealed class RowChain : IDisposable
     private readonly FloatScratch.ExecutionLease _scratch;
     private bool _disposed;
 
-    internal RowChain(IWindow input,IReadOnlyList<PlanStep> steps,int first,int count,int blockRows,
-        PixelView workspace,int top,CancellationToken cancellation,int coreLeft,int coreWidth, bool byRows, Storage storage,
+    internal RowChain(IWindow input, IReadOnlyList<PlanStep> steps, int first, int count, int blockRows,
+        PixelView workspace, int top, CancellationToken cancellation, int coreLeft, int coreWidth, bool byRows, Storage storage,
         bool inPlace)
     {
         _storage = storage;
         _inPlace = inPlace;
-        _input=input;_steps=steps;_first=first;_blockRows=blockRows;_next=top;_cancellation=cancellation;
+        _input = input; _steps = steps; _first = first; _blockRows = blockRows; _next = top; _cancellation = cancellation;
         if (byRows)
         {
             _a = workspace;
@@ -66,11 +66,11 @@ internal sealed class RowChain : IDisposable
             _scratch = FloatScratch.RentExecution();
             return;
         }
-        var windowRows=WindowRows(steps,first,count,input.Height,blockRows);
+        var windowRows = WindowRows(steps, first, count, input.Height, blockRows);
         if (storage.Windows > 0) _a = workspace.Slice(new ImageRect(0, 0, input.Width, windowRows));
         _b = storage.Windows == 2 ? workspace.Slice(new ImageRect(0, windowRows, input.Width, windowRows)) : _a;
-        _state=new State[count];
-        _bottom=new int[count];
+        _state = new State[count];
+        _bottom = new int[count];
         _left = new int[count + 1];
         _width = new int[count + 1];
         _left[count] = coreLeft;
@@ -82,12 +82,12 @@ internal sealed class RowChain : IDisposable
             _left[i] = Math.Max(0, coreLeft - supportX);
             _width[i] = (int)Math.Min(input.Width, (long)coreLeft + coreWidth + supportX) - _left[i];
         }
-        var offset=storage.Windows*windowRows;
-        for(var i=0;i<count;i++)
+        var offset = storage.Windows * windowRows;
+        for (var i = 0; i < count; i++)
         {
-            var rows=TailRows(steps[first+i], input.Height, i == 0 && storage.BorrowFirst);
-            _state[i]=new State(rows>0 ? workspace.Slice(new ImageRect(0,offset,input.Width,rows)) : default);
-            offset+=rows;
+            var rows = TailRows(steps[first + i], input.Height, i == 0 && storage.BorrowFirst);
+            _state[i] = new State(rows > 0 ? workspace.Slice(new ImageRect(0, offset, input.Width, rows)) : default);
+            offset += rows;
         }
         // Every stage starts at the first row required by its downstream support. The first
         // block fills that entire dependency range in one pass, rather than recursively splitting
@@ -99,7 +99,7 @@ internal sealed class RowChain : IDisposable
             next = Math.Max(0, next - steps[first + i].HaloY);
         }
         _inputNext = next;
-        _scratch=FloatScratch.RentExecution();
+        _scratch = FloatScratch.RentExecution();
     }
 
     private readonly int _independentCount;
@@ -314,11 +314,11 @@ internal sealed class RowChain : IDisposable
         _scratch.Dispose();
     }
 
-    internal static int WindowRows(IReadOnlyList<PlanStep> steps,int first,int count,int height,int block)
+    internal static int WindowRows(IReadOnlyList<PlanStep> steps, int first, int count, int height, int block)
     {
-        var halo=0;
-        for(var i=first;i<first+count;i++) halo=checked(halo+steps[i].HaloY);
-        return (int)Math.Min(height,(long)block+2L*halo);
+        var halo = 0;
+        for (var i = first; i < first + count; i++) halo = checked(halo + steps[i].HaloY);
+        return (int)Math.Min(height, (long)block + 2L * halo);
     }
 
     // A separable stage has already consumed the retained rows into its horizontal ring.
@@ -327,14 +327,14 @@ internal sealed class RowChain : IDisposable
         borrowedFirst || step.Definition.Kernels.SeparableKernel is not null
             ? 0 : (int)Math.Min(height, 2L * step.HaloY);
 
-    internal static int WorkspaceRows(IReadOnlyList<PlanStep> steps,int first,int count,int height,int block, Storage storage)
+    internal static int WorkspaceRows(IReadOnlyList<PlanStep> steps, int first, int count, int height, int block, Storage storage)
     {
         if (storage.Windows == 0) return 0;
-        var rows=checked(storage.Windows*WindowRows(steps,first,count,height,block));
+        var rows = checked(storage.Windows * WindowRows(steps, first, count, height, block));
         var padding = 0;
-        for(var i=first;i<first+count;i++)
+        for (var i = first; i < first + count; i++)
         {
-            rows=checked(rows + TailRows(steps[i], height, i == first && storage.BorrowFirst));
+            rows = checked(rows + TailRows(steps[i], height, i == first && storage.BorrowFirst));
             if (steps[i].HaloX > 0) padding = 1;
         }
         // Cropped column views retain the full final stride. The last owner needs a padding
@@ -380,30 +380,30 @@ internal sealed class RowChain : IDisposable
         return new(checked(temporary + retained + tables), checked(perWorker + retained / owners), checked(shared + tables), unknown);
     }
 
-    internal static void CopyRows(PixelView source,int from,PixelView destination,int to,int rows)
+    internal static void CopyRows(PixelView source, int from, PixelView destination, int to, int rows)
     {
-        if(rows==0) return;
-        var bytes=source.RowBytes;
-        if(source.Stride==bytes && destination.Stride==bytes)
-            source.Span.Slice(from*bytes,rows*bytes).CopyTo(destination.Span.Slice(to*bytes));
-        else if(source.Span.Overlaps(destination.Span,out var offset) &&
-            (long)offset+(long)to*destination.Stride>(long)from*source.Stride)
-            for(var y=rows-1;y>=0;y--) source.Row(from+y).CopyTo(destination.Row(to+y));
-        else for(var y=0;y<rows;y++) source.Row(from+y).CopyTo(destination.Row(to+y));
+        if (rows == 0) return;
+        var bytes = source.RowBytes;
+        if (source.Stride == bytes && destination.Stride == bytes)
+            source.Span.Slice(from * bytes, rows * bytes).CopyTo(destination.Span.Slice(to * bytes));
+        else if (source.Span.Overlaps(destination.Span, out var offset) &&
+            (long)offset + (long)to * destination.Stride > (long)from * source.Stride)
+            for (var y = rows - 1; y >= 0; y--) source.Row(from + y).CopyTo(destination.Row(to + y));
+        else for (var y = 0; y < rows; y++) source.Row(from + y).CopyTo(destination.Row(to + y));
     }
 
     private sealed class State(PixelView tail)
     {
-        internal readonly PixelView Tail=tail;
-        internal int Top,Next;
+        internal readonly PixelView Tail = tail;
+        internal int Top, Next;
         internal FilterOps.SeparableRowState? Separable;
     }
 
     internal interface IRowInput
     {
-        int Width {get;}
-        int Height {get;}
-        void Copy(int y,PixelView destination,int destinationY,int rows);
+        int Width { get; }
+        int Height { get; }
+        void Copy(int y, PixelView destination, int destinationY, int rows);
     }
 
     internal interface IWindow : IRowInput
@@ -413,69 +413,69 @@ internal sealed class RowChain : IDisposable
         int Top { get; }
     }
 
-    internal sealed class ViewInput(PixelView image,int x=0,int width=0):IWindow
+    internal sealed class ViewInput(PixelView image, int x = 0, int width = 0) : IWindow
     {
         public PixelView Image => image;
         public int X => x;
         public int Top => 0;
-        public int Width=>width==0 ? image.Width : width;
-        public int Height=>image.Height;
-        public void Copy(int y,PixelView destination,int destinationY,int rows)
+        public int Width => width == 0 ? image.Width : width;
+        public int Height => image.Height;
+        public void Copy(int y, PixelView destination, int destinationY, int rows)
         {
-            var bytes=Width*image.Format.BytesPerPixel();
-            var start=x*image.Format.BytesPerPixel();
-            for(var row=0;row<rows;row++) image.Row(y+row).Slice(start,bytes).CopyTo(destination.Row(destinationY+row));
+            var bytes = Width * image.Format.BytesPerPixel();
+            var start = x * image.Format.BytesPerPixel();
+            for (var row = 0; row < rows; row++) image.Row(y + row).Slice(start, bytes).CopyTo(destination.Row(destinationY + row));
         }
     }
 
-    internal sealed class WindowInput(int width,int height,int x):IWindow
+    internal sealed class WindowInput(int width, int height, int x) : IWindow
     {
         internal PixelView Window;
         public PixelView Image => Window;
         public int X => x;
         public int Top { get; internal set; }
-        public int Width=>width;
-        public int Height=>height;
-        public void Copy(int y,PixelView destination,int destinationY,int rows)
+        public int Width => width;
+        public int Height => height;
+        public void Copy(int y, PixelView destination, int destinationY, int rows)
         {
-            if(y<Top || (long)y+rows>Top+Image.Height)
+            if (y < Top || (long)y + rows > Top + Image.Height)
                 throw new InvalidOperationException("A row chain escaped its supplied source window.");
-            var pixelBytes=Image.Format.BytesPerPixel();
-            for(var row=0;row<rows;row++)
-                Image.Row(y-Top+row).Slice(x*pixelBytes,width*pixelBytes).CopyTo(destination.Row(destinationY+row));
+            var pixelBytes = Image.Format.BytesPerPixel();
+            for (var row = 0; row < rows; row++)
+                Image.Row(y - Top + row).Slice(x * pixelBytes, width * pixelBytes).CopyTo(destination.Row(destinationY + row));
         }
     }
 
-    internal sealed class ForwardInput(IRowSource source,CancellationToken cancellation):IRowInput
+    internal sealed class ForwardInput(IRowSource source, CancellationToken cancellation) : IRowInput
     {
         internal IRowSource Source => source;
         private int _row;
-        public int Width=>source.Width;
-        public int Height=>source.Height;
-        public void Copy(int y,PixelView destination,int destinationY,int rows)
+        public int Width => source.Width;
+        public int Height => source.Height;
+        public void Copy(int y, PixelView destination, int destinationY, int rows)
         {
-            if(y!=_row) throw new InvalidOperationException("A forward row chain requested rows out of order.");
-            while(rows>0)
+            if (y != _row) throw new InvalidOperationException("A forward row chain requested rows out of order.");
+            while (rows > 0)
             {
                 cancellation.ThrowIfCancellationRequested();
-                var target=destination.Slice(new ImageRect(0,destinationY,Width,rows));
-                var read=source.ReadRows(target.Span,target.Stride,rows);
-                if(read<=0 || read>rows)
+                var target = destination.Slice(new ImageRect(0, destinationY, Width, rows));
+                var read = source.ReadRows(target.Span, target.Stride, rows);
+                if (read <= 0 || read > rows)
                 {
                     cancellation.ThrowIfCancellationRequested();
                     throw new InvalidDataException($"The row source ended or returned an invalid count at row {_row} of {Height}.");
                 }
-                _row+=read;destinationY+=read;rows-=read;
+                _row += read; destinationY += read; rows -= read;
             }
         }
     }
 
-    internal sealed class RegionInput(IRegionSource source,int x,int width):IRowInput
+    internal sealed class RegionInput(IRegionSource source, int x, int width) : IRowInput
     {
-        public int Width=>width;
-        public int Height=>source.Height;
-        public void Copy(int y,PixelView destination,int destinationY,int rows)=>
-            source.ReadRegion(new ImageRect(x,y,width,rows),
-                destination.Slice(new ImageRect(0,destinationY,width,rows)));
+        public int Width => width;
+        public int Height => source.Height;
+        public void Copy(int y, PixelView destination, int destinationY, int rows) =>
+            source.ReadRegion(new ImageRect(x, y, width, rows),
+                destination.Slice(new ImageRect(0, destinationY, width, rows)));
     }
 }

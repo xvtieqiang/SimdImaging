@@ -9,18 +9,6 @@ namespace SimdImaging;
 /// background colour for the corners the source does not cover.</summary>
 public sealed partial class Image
 {
-    
-
-    
-
-    
-
-    
-
-    
-
-    
-
     // Canvas expansion for an arbitrary-angle rotation, extracted verbatim from Rotate so the
     // frozen legacy path and the WithOptions path share one definition. Pure code motion.
     // Internal rather than private because a gain-map pair derives its gain canvas from this one, not

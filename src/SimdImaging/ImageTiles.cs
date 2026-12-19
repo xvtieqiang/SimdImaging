@@ -325,7 +325,8 @@ public sealed partial class Image
             using var destination = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write,
                 FileShare.None);
             return ProcessTilesTo(source, destination, FormatFromExtension(Path.GetExtension(destinationPath)),
-                plan, tileWidth, tileHeight, options.Execute, options.Save, options.Region?.Pool, cancellationToken);
+                plan, tileWidth, tileHeight, options.Execute, options.Save,
+                options.Region?.Pool ?? options.Load.Pool, cancellationToken);
         });
     }
 

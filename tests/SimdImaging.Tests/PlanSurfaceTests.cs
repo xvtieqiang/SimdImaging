@@ -45,16 +45,37 @@ public class PlanSurfaceTests
         pool.Live.ShouldBe(0, "every buffer the pipeline rented must be back");
     }
 
+    /// <summary>A single-step pipeline must rent its result from the caller's pool, not from the shared one.</summary>
+    [Fact]
+    public void SingleStepPipeline_RentsFromTheCallersPool()
+    {
+        using var image = Image.Create(16, 12, WorkingFormat.Rgba8);
+        var pool = new CountingPool();
+
+        using (var result = image.Pipe(pool).Invert().ToImage())
+            result.Width.ShouldBe(16);
+        pool.Rents.ShouldBeGreaterThan(0, "the result buffer must come from the supplied pool");
+        pool.Live.ShouldBe(0);
+
+        using (var result = image.Pipe(pool).GaussianBlur(1f).ToImage())
+            result.Width.ShouldBe(16);
+        pool.Rents.ShouldBeGreaterThan(0, "the filter result must come from the supplied pool");
+        pool.Live.ShouldBe(0);
+    }
+
     /// <summary>Counts what is checked out, so "released" is a number rather than a hope.</summary>
     private sealed class CountingPool : IPixelPool
     {
         private int _live;
+        private int _rents;
 
         public int Live => Volatile.Read(ref _live);
+        public int Rents => Volatile.Read(ref _rents);
 
         public IMemoryOwner<byte> Rent(int length)
         {
             Interlocked.Increment(ref _live);
+            Interlocked.Increment(ref _rents);
             return new Owner(this, ArrayPool<byte>.Shared.Rent(length));
         }
 

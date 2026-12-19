@@ -188,7 +188,7 @@ public sealed class ContractConformanceTests
                 using var image = TestImages.Gradient(64, 48, format);
                 if (!expected.SameFormat)
                 {
-                    using var direct = expected.Factory().Kernels.WholeImage!(image[0].Pixels.View);
+                    using var direct = expected.Factory().Kernels.WholeImage!(image[0].Pixels.View, null);
                     direct.Width.ShouldBe(64, $"{expected.Name}/{format}: width");
                     direct.Height.ShouldBe(48, $"{expected.Name}/{format}: height");
                     direct.Format.ShouldBe(WorkingFormat.Rgba32F, $"{expected.Name}/{format}: output format");
@@ -288,7 +288,7 @@ public sealed class ContractConformanceTests
 
             using var image = TestImages.Gradient(40, 32, WorkingFormat.Rgba8);
             using var planned = new ProcessingPlan().Add(op).Execute(image[0].Pixels.View);
-            using var whole = direct(image[0].Pixels.View);
+            using var whole = direct(image[0].Pixels.View, null);
 
             Rows(planned.View).ShouldBe(Rows(whole.View), $"{expected.Name}: plan vs whole-image form");
         }

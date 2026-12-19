@@ -192,7 +192,7 @@ public sealed class WorkspacePlanTests
             requirements: ExecutionRequirements.WholeImage, outputFormat: WorkingFormat.Rgba32F);
         var op = new ImageOp(contract, new KernelImplementations(
             (_, _, _, _) => { },
-            wholeImage: source => WorkingBuffer.Rent(source.Width, source.Height, WorkingFormat.Rgba32F)));
+            wholeImage: (source, _) => WorkingBuffer.Rent(source.Width, source.Height, WorkingFormat.Rgba32F)));
         var compileOptions = FrameOptions(width, height) with
         {
             Execute = new ExecuteOptions { MaxDegreeOfParallelism = 1 },

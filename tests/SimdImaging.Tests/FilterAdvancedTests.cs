@@ -377,5 +377,6 @@ public class FilterAdvancedTests
         using var source = Solid(5, 5, 10);
         Should.Throw<ArgumentOutOfRangeException>(() => source.Pipe().GuidedFilter(0).ToImage());
         Should.Throw<ArgumentOutOfRangeException>(() => source.Pipe().GuidedFilter(1, 0f).ToImage());
+        Should.Throw<ArgumentOutOfRangeException>(() => source.Pipe().GuidedFilter(3, 0.01f, bandRows: 0));
     }
 }

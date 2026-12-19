@@ -13,11 +13,3 @@ public enum WatermarkPosition : byte
     BottomRight,
     Center,
 }
-
-/// <summary>Image-onto-image compositing.</summary>
-public sealed partial class Image
-{
-    
-
-    
-}

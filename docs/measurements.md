@@ -2086,3 +2086,21 @@ Semi-planar（NV12）接入后，同一末尾位置补一个读数（同机、�
 - `gainmap resize 1080p->720p` 按 11-28 的待办改为 `gainmap resize 1440p->1080p`（10.1 ms，阈值 44%）；原 0.9 MP 场景的 JIT 分层双峰不再出现。
 - 5 轮录制初版 41/45 设闸。随后校验跑在不同轮次暴露尾部：`icc 1080p lut16 grid=33`（+48.5% / +84.7%）、`median 1080p 3x3`（+34~45%）、`gaussian blur 4K sigma=3`（+26~39%）、`dehaze 1080p r=7 refine=20`（+28.8%）、`convolve 1080p 5x5 (direct)`（+31.2%）、`morph 1080p 3x3`（+67.6%）、`fusion 1080p x3`（+36.2%）。按「降级而不是抬阈值」把这 7 条改为 `null`，最终 **34 设闸 / 11 `null`**，阈值范围 20–52%。
 - 降级后连续两次 `check-baseline.sh` PASS：`enforced=34`，最差 **+16.0% / +16.1%**（`oil paint 4K r=2` / `icc 1080p matrix/trc`）。校验失败项在不同轮次间变化，且探针显示机器不慢（alu x0.79–1.05），与 `known-gaps.md` 记录的这台机器噪声地板一致：场景取 best-of-3 而探针取 best-of-7，间歇负载下探针会先找到空窗。录制时 `src/` 有未提交改动，提交后 `sourceSha` 只会触发一行 warn，比较仍照常进行。
+
+## 源码走查问题修复（2026-12-20）
+
+- **单步 Pipeline 保留自定义池**：`KernelImplementations` 只保留一个池感知的 `WholeImage` 委托（删除 `OwnedResult` 分支），`ImagePipeline.Flush` 的单步快路径直接调用 `WholeImage(view, _pool)`，不再有默认池/自定义池的兼容分支；`ProcessingPlan` 的整步路径同样传入执行池。默认 `pool = null` 仍等价于共享池。
+- **`GuidedFilter` 的 `bandRows` 真正生效**：`PlanOps.GuidedFilter` 改为单一声明 `(radius, epsilon = 1e-4f, bandRows = 128)`，删除内部重载；`ImagePipeline.GuidedFilter` 透传参数。默认 128 与底层 `GuidedFilterOps` 默认值一致，所以默认输出/耗时不变。`FilterAdvancedTests` 的 `GuidedFilter_BandSizeDoesNotChangeTheResult` 现在实际覆盖不同 band 高度，并补了 `bandRows: 0` 校验。
+- **Rgba16 点算子 LUT 改为步骤级共享**：`PointTable`/`LutPoint` 各持有一个 `Lazy<ushort[]>`，`PointLut.BuildRgba16Table` 分配独立只读表，`PointOps.ApplyLutInto` 在 Rgba16 大 band 路径复用该表；不再每个 band 重建 512 KiB 表。工作区声明保持原来的 `PerWorker 512 KiB`（保守上界，预测峰值不变），实际表从每 worker 各建一份变为全步骤共享一份；`LargeRgba16PointStep` 与新增多 band 测试覆盖。
+- **清理空 partial 文件**：删除 `ImageAnalysisOps.cs`、`ImageCanvasOps.cs`、`ImageColorSpaceOps.cs`、`ImageFilterOps.cs`、`ImageHdrOps.cs`、`ImagePointOps.cs`（均为 API 收敛后只剩空白的文件）；整理 `ImageOps.cs`、`ImageGeometryOps.cs`、`ImageComposeOps.cs` 的空白与空 partial。
+- **Transcode 池回退**：`ImageTranscode`、`ImageRegion`、`ImageTiles` 使用 `RegionOptions.Pool ?? LoadOptions.Pool`，非 region 转码的计划输出不再忽略 `LoadOptions.Pool`；两者均为 null 时仍走共享池。
+- **源码/文档漂移**：修正 `Image.cs` 多帧注释与重复 `<summary>`、`PlanOps.GuidedFilter` 重复 `<summary>`、`Directory.Build.props` 发布状态注释、`AGENTS.md` 历史算子方法数量表述、`known-gaps.md` 的 m16 计数与 `sourceSha` 跳过说法。
+- **格式整理**：`RowChainGroup.cs`、`RowChain.cs`、`FusedExecutor.cs` 用 `dotnet format whitespace` 规范化（仅空白变化）。
+- **验证**：重建 **0 warning**；测试 **2770 通过、9 跳过**；公共 API 快照一致（仅 `PlanOps.GuidedFilter` 增加 `bandRows` 参数的一行 diff）。
+- **前后对比（同一台机器，HEAD `4235ae0` 为 before，当前树为 after）**：
+  - `perf16 1920x1080`：Rgba16 超越判定 **4.6290× → 4.8966×**（7/7 领先）；单算子分配均为 0–16 KiB 量级，无分配回退。
+  - `perfpipe 1920x1080`：流水线判定 **3.5956× → 4.7350×**（5/5）；随机链时间 **3.1854× → 3.4370×**（48/48），分配 **2.7344× → 2.7296×**（48/48，基本持平；一次 after 运行的 `blur-point` 分配读到 506 KiB，复跑回到 119 KiB，与 before 一致，属进程级分配读数噪声）。
+  - `scheduleab 1920 1080 16 5 point5 Rgba8`：auto **4.707 → 3.733 ms**，step **6.614 → 5.642 ms**，force **4.393 → 3.326 ms**；预测峰值 **16,788,528 B**、池峰值 **8,294,400 B** 前后完全一致。
+  - `scheduleab 3840 2160 16 9 point5 Rgba16`：auto **67.060 → 64.471 ms**（另一次 65.208 → 73.803，方向随机器负载翻转）；预测峰值 **133,693,488 B**、池峰值 **66,355,200 B** 前后完全一致。该尺寸默认 band 面积 3840×64=245,760 B < 512 KiB，不触发 Rgba16 LUT 路径，代码路径相同。
+  - Rgba16 大 band 探针（1024×1024，`BandRows=512`，`Gamma(2.2)`，degree 1）：before 中位 **13.3–28.3 ms**（min 10.3–11.7 ms），after 中位 **3.51–3.70 ms**（min 3.18–3.40 ms），约 **3.8–7.6×**；预测峰值 **17,301,504 B**、`PerWorkerBytes` **524,288 B** 前后一致。
+- **性能门禁说明**：`gates.sh --perf` 在本机后台服务持续占核（alu 探针 x1.33–1.77）时，多次在不同未改动场景失败（`crop`、`dt`、`median`、`convolve`、`resize`），属于已知机器噪声；上述前后对比均直接运行同一套对比程序并记录原始报告。

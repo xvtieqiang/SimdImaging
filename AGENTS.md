@@ -176,11 +176,11 @@ bash tests/SimdImaging.AotSmoke/run.sh            # needs the C++ workload (see 
 ## Superseding a path
 
 - **A change that replaces a path deletes the old one in the same commit.** The failure mode is not forgetting to
-  delete; it is telling yourself the old path is still useful "just in case". This library has ninety-nine operator
-  methods on `Image` and sixty-seven on `ImagePipeline` that do the same thing with the same names: `image.Contrast(x)`
-  allocates once and runs one plan, `image.Pipe().Contrast(x).ToImage()` fuses, and nothing at a call site says which
-  is seven times faster. A generator was then written to keep three copies of every declaration in step — machinery
-  invented to manage a duplication that should not have existed.
+  delete; it is telling yourself the old path is still useful "just in case". This library used to have ninety-nine
+  operator methods on `Image` and sixty-seven on `ImagePipeline` that did the same thing with the same names:
+  `image.Contrast(x)` allocated once and ran one plan, `image.Pipe().Contrast(x).ToImage()` fused, and nothing at a
+  call site said which was seven times faster. A generator was then written to keep three copies of every
+  declaration in step — machinery invented to manage a duplication that should not have existed.
 - **A `Force*` switch is legitimate only when both sides must keep existing** — the scalar twins, which CI runs with
   HW intrinsics disabled. A switch that exists so a benchmark can compare an old implementation against the one that
   replaced it is debt: the number it produces belongs in `docs/measurements.md` as one paragraph, and the branch

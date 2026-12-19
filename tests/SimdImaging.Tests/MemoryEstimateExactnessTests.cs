@@ -278,6 +278,21 @@ public sealed class MemoryEstimateExactnessTests : IDisposable
         pool.OutstandingBytes.ShouldBe(0);
     }
 
+    [Fact]
+    public void MultiBandRgba16PointStep_ReusesTheSharedTableAndMatchesDirect()
+    {
+        const int width = 1024, height = 1024;
+        using var image = TestImages.Gradient(width, height, WorkingFormat.Rgba16);
+        var plan = new ProcessingPlan { BandRows = 512 }.Add(PlanOps.Invert());
+        var options = new ExecuteOptions { MaxDegreeOfParallelism = 1 };
+        var estimate = MemoryEstimator.Estimate(image[0].Pixels.View, plan, options);
+        using var result = plan.ExecuteWithOptions(image[0].Pixels.View, options);
+        using var direct = PointOps.Invert(image[0].Pixels.View);
+
+        result.View.Span.SequenceEqual(direct.View.Span).ShouldBeTrue();
+        estimate.PerWorkerBytes.ShouldBe(4L * 65536 * sizeof(ushort));
+    }
+
     [Theory]
     [InlineData(WorkingFormat.Rgba16)]
     [InlineData(WorkingFormat.Rgba32F)]

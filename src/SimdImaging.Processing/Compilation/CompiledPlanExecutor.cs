@@ -87,7 +87,7 @@ internal static class CompiledPlanExecutor
                         var format = (OperatorStep)step;
                         var kernels = format.Operator.Kernels;
                         next = format.Second is { } second && kernels.WholeImageSecond is { } two
-                            ? two(current, second) : kernels.WholeImage!(current);
+                            ? two(current, second) : kernels.WholeImage!(current, pool);
                     }
                 }
                 owned?.Dispose();

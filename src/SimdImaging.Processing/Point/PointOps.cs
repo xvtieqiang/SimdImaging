@@ -257,7 +257,8 @@ public static class PointOps
     /// calling the operator on a band and copying the result.
     /// </summary>
     internal static void ApplyLutInto(PixelView source, PixelView destination, int destinationY, int rows,
-        int sourceRowOffset, RowTransform transform, int firstOutput = 0, int outputColumns = 0, int destinationX = 0)
+        int sourceRowOffset, RowTransform transform, int firstOutput, int outputColumns, int destinationX,
+        Lazy<ushort[]> table)
     {
         if (outputColumns <= 0)
             outputColumns = source.Width - firstOutput;
@@ -278,7 +279,7 @@ public static class PointOps
 
         if (source.Format == WorkingFormat.Rgba16 && (long)source.Width * rows >= Lut16PixelFloor)
         {
-            PointLut.ApplyRgba16Into(source, destination, destinationY, rows, sourceRowOffset, transform, firstOutput,
+            PointLut.ApplyRgba16Into(table.Value, source, destination, destinationY, rows, sourceRowOffset, firstOutput,
                 outputColumns, destinationX);
             return;
         }

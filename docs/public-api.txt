@@ -1744,7 +1744,7 @@
   SimdImaging.Processing.PlanOps.Glow(System.Single threshold, System.Single sigma, System.Single amount) -> SimdImaging.Processing.ImageOp
   SimdImaging.Processing.PlanOps.Grayscale(System.Boolean bt709) -> SimdImaging.Processing.ImageOp
   SimdImaging.Processing.PlanOps.GuidedBy(System.Int32 radius, System.Single epsilon, System.Int32 bandRows) -> SimdImaging.Processing.ImageOp
-  SimdImaging.Processing.PlanOps.GuidedFilter(System.Int32 radius, System.Single epsilon) -> SimdImaging.Processing.ImageOp
+  SimdImaging.Processing.PlanOps.GuidedFilter(System.Int32 radius, System.Single epsilon, System.Int32 bandRows) -> SimdImaging.Processing.ImageOp
   SimdImaging.Processing.PlanOps.HueRotate(System.Single degrees) -> SimdImaging.Processing.ImageOp
   SimdImaging.Processing.PlanOps.IccTransform(System.ReadOnlySpan<System.Byte> sourceProfile, System.ReadOnlySpan<System.Byte> destinationProfile) -> SimdImaging.Processing.ImageOp
   SimdImaging.Processing.PlanOps.Invert() -> SimdImaging.Processing.ImageOp
