@@ -2033,7 +2033,7 @@ Semi-planar（NV12）接入后，同一末尾位置补一个读数（同机、�
 
 - `SeparableTemporaryBytes` 去掉栈上 tap 索引/权重项；`Convolve3x3PlanScratchBytes` 由 16 行改为实际 4 行；`GradientPlanScratchBytes` 改为 2 个 packed 行 + 3 个 luma 行的 11×width；`Sharpen` 的 worker 声明改为 `max(blur, combine rows)`，64 KiB 合并表按 whole-image 共享只计一次；`Median3x3`/`Morph3x3`/`Convolve3x3`/`Sharpen` 的临时缓冲统一走 `FloatScratch` 单次租用。
 - `MemoryEstimateExactnessTests` 增加 `AlignedOperatorScratchMatchesActiveFloatScratch`：对 `Emboss`/`Sobel`/`Median3x3`/`Erode3x3`/`Sharpen` × 3 格式，声明值与实际活跃 `FloatScratch` 加已知堆/共享表项逐字节相等（`Emboss` 另计 9 个权重 float，`Sharpen` Rgba8 另计 64 KiB 表）。
-- 既有 78 组 `OutputBytes + PlanScratchBytes == CountingPool.PeakBytes` 继续全部通过；`WithResize` 的重复计入修复保持不变。点算子内部从 `ArrayPixelPool.Shared` 租用的 band 缓冲仍不在 `CountingPool` 可见范围内，`PeakBytes` 对这类算子仍是安全上界而非逐字节实测。
+- 既有 78 组 `OutputBytes + PlanScratchBytes == CountingPool.PeakBytes` 继续全部通过；`WithResize` 的重复计入修复保持不变。点算子内部从 `ArrayPixelPool.Shared` 租用的 band 缓冲仍不在 `CountingPool` 可见范围内，`PeakBytes` 对这类算子仍是安全上界而非逐字节实测（2026-12-19 已由点算子直写解决，见下一节）。
 
 ### 4. 验证
 
@@ -2041,3 +2041,48 @@ Semi-planar（NV12）接入后，同一末尾位置补一个读数（同机、�
 - SIMD 三档（默认 / 关闭 AVX2 / 关闭硬件 intrinsic）各 **2397 通过**，`AotSmoke` body SHA-256 三档一致：`18d6382df740fdc98adc03766dd2957ad2f2d9b70a56b19f587346be15558110`。
 - NativeAOT AVX2 与默认 SSE2 两次发布均与 JIT 输出哈希一致（同一 `18d6382d…55110`）；AVX2 发布报告 `avx2=True`，默认发布 `avx2=False`，两者 `dynamic-code-supported=False`。
 - 该哈希与优化前文档记录一致，说明 `AotSmoke` 覆盖的算子输出逐字节未变。
+
+## 点算子直写与内存估算精确化（2026-12-19）
+
+### 1. 点步骤不再物化 band 缓冲
+
+`PlanOps` 的全部点算子（`PointTable`、`LutPoint`、`FloatPoint`、`MatrixPoint`、`PointChain`、`MapToPalette`、`Linearize`/`Delinearize`、`ColorBlindness`、`Premultiply`/`Unpremultiply`、`ReplaceBackground` 等）改为直接写入执行器目标：
+
+- 新增 `PointOps.ApplyLutInto` / `ApplyInto`，以及 `PointLut.ApplyRgba8Into` / `ApplyRgba16Into`，支持 `destinationY`、`sourceRowOffset`、`firstOutput`、`outputColumns`、`destinationX`；`PointOps.ApplyLut` 的 Rgba8/Rgba16 表路径选择与旧实现一致（Rgba16 仍按 band 面积 `width × rows` 与 `Lut16PixelFloor` 比较）。
+- `PlanOps.Point` 统一使用 `PlanSteps.Neighborhood(..., into)` + `IntoColumnsKernel`；`PlanKernel`、`Into`、`IntoColumns` 三条路径都直接写目标，不再调用 `PlanSteps.Point` 的 `@operator(band)` + `CopyRows`。`PlanSteps.Point` 保留给 ad-hoc/测试内核。
+- `PointTable` 的 Rgba8 字节表改由 `PointLut.BuildByteTable(transform)` 在栈上跑 256 值 ramp 构建（`PhysicalRun.Compose` 的准备字节从 `(1 + probes + 3) × 1024` 降为 `(1 + probes) × 1024`），所有 Rgba8 尺寸都使用预建表；`TablePixelFloor` 不再需要。Rgba16/Rgba32F 走 `ApplyLutInto`。
+- `Levels`/`Curves` 的 1024 项 LUT、`TransferOps` 的 4097 项表、`ColorBlindness` 的 3×3 矩阵、`MapToPalette` 的 32768 字节 lookup、`PointChain(params)` 的 4×256 表都在计划构造时建立，按 whole-image 共享项声明；`PointChain(PointChainTable)` 使用调用方持有的表，声明为 0。
+- `PointOps` 的公开方法改为复用内部 `RowTransform` 工厂（`LightnessRow`、`GammaRow`、`LevelsRow`、`ClampRow`、`AlphaThresholdRow`、`VibranceRow`、`TemperatureRow`、`TintRow`、`ColorBalanceRow`、`ChannelSwapRow`、`BlackWhiteRow`、`OpacityRow`、`PosterizeRow`、`CurvesRow` 等）；`AlphaOps`/`BackgroundOps`/`ColorBlindnessOps` 提供对应行变换，`TransferOps`/`PaletteQuantizer`/`FilterOps` 提供 `ApplyInto`。公开方法输出与改前逐字节一致，`PointLutTests`/`PointDirectParityTests`/`ContractConformanceTests` 等全量测试通过。
+- `Point` 步骤的 scratch 声明改为实际执行量：Rgba8 LUT 路径每个 worker 1024 B（`_lutBytes`）或共享 1024 B（`PointTable` 预建表）；Rgba16 大 band（`width × rows ≥ 512K`）每个 worker 512 KiB（`_lutShorts`）；其余格式每个 worker `width × 16` B 的 `FloatScratch` 行。`MatrixPoint` 声明 Rgba8 每个 worker 12,288 B（`_matrixRecords`）+ 共享 48 B 系数，非 Rgba8 每个 worker `width × 16` + 共享 48 B。
+
+### 2. 内存估算与执行逐字节对应
+
+- `MemoryEstimateExactnessTests.BufferTermsEqualTheExecutedPoolPeak` 的 78 组继续全部通过（`OutputBytes + PlanScratchBytes == CountingPool.PeakBytes`）。
+- 新增 `PointOperators_WriteDirectlyAndMatchThePool`（368 个用例：32 个点算子 × 3 格式 × degree 1/16 × auto/stepwise；`point-chain` 仅 Rgba8）：每个用例断言 `pool.PeakBytes == OutputBytes + PlanScratchBytes`、`PlanScratchBytes == 0`、`pool.Rents == 1`、`OutstandingBytes == 0`。全部通过。
+- 新增 `PointOperatorScratchEqualsActiveFloatScratch`（Rgba16/Rgba32F × 19 个纯行变换点算子）：在 `FloatScratch.DisableReuseForTests = true` 下断言 `OperatorScratchBytes == FloatScratch.PeakLiveBytes`，全部通过。
+- 新增 `LargeRgba16PointStep_UsesTheTablePathWithoutPooledScratch`：1024×512 Rgba16 `Invert`（`BandRows=512`）走 512 KiB 表路径，输出与 `PointOps.Invert` 逐字节一致，`PerWorkerBytes == 524,288`、`PlanScratchBytes == 0`、`pool.PeakBytes == OutputBytes`、`pool.Rents == 1`。
+- `FloatScratch.DisableReuseForTests` 是新增的测试钩子：`FloatScratch` 的 best-fit 复用会把较大的池化数组（如 8,988 floats）交给较小请求（6,420 floats），`PeakLiveBytes` 按数组容量计数，因而可能比声明值多出 10,272 B（`mixed` Rgba16/Rgba32F：声明 123,264 B = Gaussian ring 56,496 + Box ring 25,680 + Sharpen ring+row 41,088；旧测量 133,536 B）。关闭复用后按请求长度计数，声明与活跃量逐字节相等；生产路径的复用策略不变。
+- 结论：**点算子不再从 `ArrayPixelPool.Shared` 旁路租用 band 缓冲**；`CountingPool` 现在能看到点算子的全部像素缓冲，`PeakBytes` 对点算子也是逐字节精确的。`FloatScratch` 的池容量超额仍属于未建模的保留/容量项，不计入 `PeakBytes` 的精确等式。
+
+### 3. 实测
+
+同机（AMD Ryzen 7 7735H，16 逻辑处理器，Windows 10.0.19045，.NET 10.0.14，AVX2）：
+
+- `perfpipe`（`benchmarks/SimdImaging.Comparison/results/2026-12-19.perfpipe.md`）：E 组 5/5 领先，流水线判定 **5.4705×**；`point-3` 39 KiB/op、`point-5` 39 KiB/op、`point-5-steps` 47 KiB/op、`point-5-collapsed` 8 KiB/op、`blur-point` 31 KiB/op。随机链 48/48 领先，时间 **3.6180×**、分配 **2.7616×**（分配中位：含滤波 32K/op，纯点 7K/op）。绝对值随机器负载漂移，只作方向与分配量级参考。
+- `scheduleab 1920 1080 16 5`（ms/call，中位；`step/auto > 1` 表示自动更快）：`point5` 2.233 vs 3.870（**1.733×**，池峰值 8.29 vs 16.59 MB），`point12` 5.686 vs 8.851（**1.557×**），`mixed` 9.338 vs 10.886（1.166×），`sharpen3` 9.748 vs 10.032（1.029×），`median3` 12.611 vs 11.041（0.876×），`cut10_23` 27.648 vs 24.387（0.882×，单轮读数，前一轮为持平）。`median3` 的 1080p 自动/逐步差异仍是已记录的调度启发式边界；本轮点步骤改动不改变该链的调度结构。
+
+### 4. 验证
+
+- 完整重建 **0 warning**；测试 **2768 通过、9 跳过**；公共 API 快照一致。
+- SIMD 三档（默认 / 关闭 AVX2 / 关闭硬件 intrinsic）各 **2768 通过、9 跳过**。
+- NativeAOT AVX2 与默认 SSE2 两次发布均与 JIT 输出逐行一致（181 条哈希，含 `point.inplace.*`、`pointchain`）；AVX2 发布报告 `avx2=True`，默认发布 `avx2=False`，两者 `dynamic-code-supported=False`。
+
+## 性能基线重录与录制脚本（2026-12-19）
+
+同机（AMD Ryzen 7 7735H，16 逻辑处理器，Windows 10.0.19045，.NET 10.0.14，AVX2）：
+
+- 新增 `benchmarks/record-baseline.sh`：按 `benchmarks/baselines/README.md` 的协议连跑 N 次（默认 5）`--no-build`，每次带自己的 `calibration`；合并 `value` 与 `calibration` 为均值，逐场景按各次 calibration 归一化后取最大相对偏差 `S`，阈值 `max(20, ceil(3×S))`，`S > 20%` 留 `null`。默认拒绝脏 `src/` 树与覆盖已有文件（`--allow-dirty` / `--force` 才放行）。
+- 用它重录 `benchmarks/baselines/windows-10.0.19045-x64-16-m18.json`（`sourceSha` 为 `5317186a…-dirty`，`repeats=3`，45 场景，`calibration` memory 9.859 / alu 72.208 ms）。旧的两份 m16 基线（主基线 + tile 基线）已删除；新文件覆盖全部 45 场景，包括原先单独成文件的 2 条 tile 场景。
+- `gainmap resize 1080p->720p` 按 11-28 的待办改为 `gainmap resize 1440p->1080p`（10.1 ms，阈值 44%）；原 0.9 MP 场景的 JIT 分层双峰不再出现。
+- 5 轮录制初版 41/45 设闸。随后校验跑在不同轮次暴露尾部：`icc 1080p lut16 grid=33`（+48.5% / +84.7%）、`median 1080p 3x3`（+34~45%）、`gaussian blur 4K sigma=3`（+26~39%）、`dehaze 1080p r=7 refine=20`（+28.8%）、`convolve 1080p 5x5 (direct)`（+31.2%）、`morph 1080p 3x3`（+67.6%）、`fusion 1080p x3`（+36.2%）。按「降级而不是抬阈值」把这 7 条改为 `null`，最终 **34 设闸 / 11 `null`**，阈值范围 20–52%。
+- 降级后连续两次 `check-baseline.sh` PASS：`enforced=34`，最差 **+16.0% / +16.1%**（`oil paint 4K r=2` / `icc 1080p matrix/trc`）。校验失败项在不同轮次间变化，且探针显示机器不慢（alu x0.79–1.05），与 `known-gaps.md` 记录的这台机器噪声地板一致：场景取 best-of-3 而探针取 best-of-7，间歇负载下探针会先找到空窗。录制时 `src/` 有未提交改动，提交后 `sourceSha` 只会触发一行 warn，比较仍照常进行。

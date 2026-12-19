@@ -1,0 +1,464 @@
+{
+  "machine": "Microsoft Windows 10.0.19045|X64|16",
+  "date": "2026-12-19",
+  "gitSha": "d5c360c",
+  "sourceSha": "5317186a6fb960d844210941ac36961354eb729b-dirty",
+  "protocol": "best-of-N warm single process; SimdImaging.Benchmarks; slow=0; norm=max(mem,alu)",
+  "repeats": 3,
+  "calibration": {
+    "memory": 9.859,
+    "alu": 72.208
+  },
+  "entries": [
+    {
+      "scenario": "resize 4K->1080p bicubic",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 20.469,
+      "unit": "ms",
+      "thresholdPercent": 45.0,
+      "megapixelsPerSecond": 101.75,
+      "allocatedBytes": 8066
+    },
+    {
+      "scenario": "resize 4K->1080p lanczos3",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 20.843,
+      "unit": "ms",
+      "thresholdPercent": 26.0,
+      "megapixelsPerSecond": 99.57,
+      "allocatedBytes": 8027
+    },
+    {
+      "scenario": "crop 1000x1000",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 0.242,
+      "unit": "ms",
+      "thresholdPercent": 26.0,
+      "megapixelsPerSecond": 4139.54,
+      "allocatedBytes": 7472
+    },
+    {
+      "scenario": "tile invert 512x512",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 25.047,
+      "unit": "ms",
+      "thresholdPercent": 21.0,
+      "megapixelsPerSecond": 331.34,
+      "allocatedBytes": 419557
+    },
+    {
+      "scenario": "tile gaussian 512x512",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 161.467,
+      "unit": "ms",
+      "thresholdPercent": null,
+      "megapixelsPerSecond": 53.9,
+      "allocatedBytes": 416123
+    },
+    {
+      "scenario": "quantize 4K -> 64 colours",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 31.609,
+      "unit": "ms",
+      "thresholdPercent": 28.0,
+      "megapixelsPerSecond": 262.86,
+      "allocatedBytes": 976245
+    },
+    {
+      "scenario": "quantize 4K -> 64 (wu)",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 58.567,
+      "unit": "ms",
+      "thresholdPercent": 27.0,
+      "megapixelsPerSecond": 141.79,
+      "allocatedBytes": 1478562
+    },
+    {
+      "scenario": "quantize 4K -> 64 (octree)",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 162.654,
+      "unit": "ms",
+      "thresholdPercent": 25.0,
+      "megapixelsPerSecond": 51.02,
+      "allocatedBytes": 90682
+    },
+    {
+      "scenario": "reduce colors 4K -> 64 dithered",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 508.358,
+      "unit": "ms",
+      "thresholdPercent": 26.0,
+      "megapixelsPerSecond": 16.32,
+      "allocatedBytes": 272672
+    },
+    {
+      "scenario": "fill 4K ellipse path (aa)",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 38.745,
+      "unit": "ms",
+      "thresholdPercent": null,
+      "megapixelsPerSecond": 222.66,
+      "allocatedBytes": 48464
+    },
+    {
+      "scenario": "stroke 4K ellipse path (aa, w=6)",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 16.266,
+      "unit": "ms",
+      "thresholdPercent": 25.0,
+      "megapixelsPerSecond": 510.15,
+      "allocatedBytes": 236464
+    },
+    {
+      "scenario": "clip 4K ellipse path (aa)",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 62.651,
+      "unit": "ms",
+      "thresholdPercent": null,
+      "megapixelsPerSecond": 134.87,
+      "allocatedBytes": 48456
+    },
+    {
+      "scenario": "oil paint 4K r=2",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 83.187,
+      "unit": "ms",
+      "thresholdPercent": 40.0,
+      "megapixelsPerSecond": 99.93,
+      "allocatedBytes": 101010
+    },
+    {
+      "scenario": "guided filter 4K r=4",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 383.222,
+      "unit": "ms",
+      "thresholdPercent": 28.0,
+      "megapixelsPerSecond": 21.65,
+      "allocatedBytes": 11155821
+    },
+    {
+      "scenario": "guided.cross 4K r=4",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 453.749,
+      "unit": "ms",
+      "thresholdPercent": 28.0,
+      "megapixelsPerSecond": 18.29,
+      "allocatedBytes": 2361688
+    },
+    {
+      "scenario": "gaussian blur 4K sigma=3",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 13.999,
+      "unit": "ms",
+      "thresholdPercent": null,
+      "megapixelsPerSecond": 595.26,
+      "allocatedBytes": 4669
+    },
+    {
+      "scenario": "chroma 4:2:0 4K",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 181.993,
+      "unit": "ms",
+      "thresholdPercent": 22.0,
+      "megapixelsPerSecond": 45.59,
+      "allocatedBytes": 1115592
+    },
+    {
+      "scenario": "bilateral 4K r=2",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 181.108,
+      "unit": "ms",
+      "thresholdPercent": 39.0,
+      "megapixelsPerSecond": 46.05,
+      "allocatedBytes": 375286
+    },
+    {
+      "scenario": "dt 1080p 8px checker",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 34.427,
+      "unit": "ms",
+      "thresholdPercent": 23.0,
+      "megapixelsPerSecond": 60.26,
+      "allocatedBytes": 47800
+    },
+    {
+      "scenario": "nlm 1080p S=3 P=1 h=0.1",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 523.176,
+      "unit": "ms",
+      "thresholdPercent": 32.0,
+      "megapixelsPerSecond": 3.97,
+      "allocatedBytes": 4334
+    },
+    {
+      "scenario": "nlm 1080p S=5 P=2 h=0.1",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 1701.817,
+      "unit": "ms",
+      "thresholdPercent": 20.0,
+      "megapixelsPerSecond": 1.22,
+      "allocatedBytes": 4245
+    },
+    {
+      "scenario": "median 1080p 3x3",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 8.156,
+      "unit": "ms",
+      "thresholdPercent": null,
+      "megapixelsPerSecond": 255.05,
+      "allocatedBytes": 4547
+    },
+    {
+      "scenario": "median 1080p 5x5",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 43.807,
+      "unit": "ms",
+      "thresholdPercent": 20.0,
+      "megapixelsPerSecond": 47.48,
+      "allocatedBytes": 56784
+    },
+    {
+      "scenario": "median 1080p 7x7",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 46.072,
+      "unit": "ms",
+      "thresholdPercent": 25.0,
+      "megapixelsPerSecond": 45.19,
+      "allocatedBytes": 74256
+    },
+    {
+      "scenario": "median 1080p 9x9",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 59.696,
+      "unit": "ms",
+      "thresholdPercent": 37.0,
+      "megapixelsPerSecond": 34.99,
+      "allocatedBytes": 91587
+    },
+    {
+      "scenario": "convolve 1080p 5x5 (direct)",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 30.214,
+      "unit": "ms",
+      "thresholdPercent": null,
+      "megapixelsPerSecond": 68.73,
+      "allocatedBytes": 248762
+    },
+    {
+      "scenario": "convolve 1080p 5x5 (plan)",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 68.692,
+      "unit": "ms",
+      "thresholdPercent": 20.0,
+      "megapixelsPerSecond": 30.25,
+      "allocatedBytes": 2261203
+    },
+    {
+      "scenario": "morph 1080p 3x3",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 7.183,
+      "unit": "ms",
+      "thresholdPercent": null,
+      "megapixelsPerSecond": 290.45,
+      "allocatedBytes": 4565
+    },
+    {
+      "scenario": "morph 1080p 15x15",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 87.499,
+      "unit": "ms",
+      "thresholdPercent": 20.0,
+      "megapixelsPerSecond": 23.77,
+      "allocatedBytes": 17109200
+    },
+    {
+      "scenario": "fusion 1080p x3",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 316.861,
+      "unit": "ms",
+      "thresholdPercent": null,
+      "megapixelsPerSecond": 6.56,
+      "allocatedBytes": 343112688
+    },
+    {
+      "scenario": "dehaze 1080p r=7 refine=20",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 291.765,
+      "unit": "ms",
+      "thresholdPercent": null,
+      "megapixelsPerSecond": 7.11,
+      "allocatedBytes": 33416370
+    },
+    {
+      "scenario": "ll 1080p L=5 S=32",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 1058.357,
+      "unit": "ms",
+      "thresholdPercent": 20.0,
+      "megapixelsPerSecond": 1.96,
+      "allocatedBytes": 151393968
+    },
+    {
+      "scenario": "rl 1080p sigma=1.5 it=10",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 177.975,
+      "unit": "ms",
+      "thresholdPercent": 20.0,
+      "megapixelsPerSecond": 11.67,
+      "allocatedBytes": 149563
+    },
+    {
+      "scenario": "rl.motion 1080p len=15 it=10",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 141.484,
+      "unit": "ms",
+      "thresholdPercent": 20.0,
+      "megapixelsPerSecond": 14.68,
+      "allocatedBytes": 149643
+    },
+    {
+      "scenario": "seam 1080p remove 50 columns",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 193.702,
+      "unit": "ms",
+      "thresholdPercent": 25.0,
+      "megapixelsPerSecond": 10.47,
+      "allocatedBytes": 6347075
+    },
+    {
+      "scenario": "icc 1080p lut16 grid=33",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 39.856,
+      "unit": "ms",
+      "thresholdPercent": null,
+      "megapixelsPerSecond": 52.28,
+      "allocatedBytes": 223589
+    },
+    {
+      "scenario": "icc 1080p lut16 grid=2",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 37.438,
+      "unit": "ms",
+      "thresholdPercent": 52.0,
+      "megapixelsPerSecond": 56.1,
+      "allocatedBytes": 8038
+    },
+    {
+      "scenario": "icc 1080p matrix/trc",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 32.832,
+      "unit": "ms",
+      "thresholdPercent": 42.0,
+      "megapixelsPerSecond": 63.85,
+      "allocatedBytes": 16989
+    },
+    {
+      "scenario": "gainmap.reconstruct 1080p",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 22.674,
+      "unit": "ms",
+      "thresholdPercent": 38.0,
+      "megapixelsPerSecond": 92.19,
+      "allocatedBytes": 2627
+    },
+    {
+      "scenario": "gainmap resize 1440p->1080p",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 10.114,
+      "unit": "ms",
+      "thresholdPercent": 44.0,
+      "megapixelsPerSecond": 207.07,
+      "allocatedBytes": 15701
+    },
+    {
+      "scenario": "composite 1080p overlay",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 36.566,
+      "unit": "ms",
+      "thresholdPercent": 20.0,
+      "megapixelsPerSecond": 227.54,
+      "allocatedBytes": 77344
+    },
+    {
+      "scenario": "import 4K yuv420 surface",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 13.137,
+      "unit": "ms",
+      "thresholdPercent": 34.0,
+      "megapixelsPerSecond": 638.09,
+      "allocatedBytes": 4254
+    },
+    {
+      "scenario": "import 4K rgba8 surface",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 3.41,
+      "unit": "ms",
+      "thresholdPercent": 20.0,
+      "megapixelsPerSecond": 2436.66,
+      "allocatedBytes": 3299
+    },
+    {
+      "scenario": "export 4K rgba8 surface",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 4.649,
+      "unit": "ms",
+      "thresholdPercent": 26.0,
+      "megapixelsPerSecond": 1789.53,
+      "allocatedBytes": 40
+    },
+    {
+      "scenario": "import 4K nv12 surface",
+      "size": "as named",
+      "metric": "milliseconds",
+      "value": 13.825,
+      "unit": "ms",
+      "thresholdPercent": null,
+      "megapixelsPerSecond": 607.9,
+      "allocatedBytes": 4058
+    }
+  ]
+}

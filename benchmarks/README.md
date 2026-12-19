@@ -71,6 +71,7 @@ dotnet run -c Release --project benchmarks/SimdImaging.Benchmarks -- scheduleab 
 | `bash benchmarks/simd-tiers.sh [--aot]` | 在 AVX2 / Vector128 / 标量三档下跑全量并用 body SHA 比对 |
 | `bash benchmarks/repeat.sh <模式> <宽x高> <轮次>` | 多轮取中位，标出真落后与噪声 |
 | `bash benchmarks/check-baseline.sh` | 与 `baselines/*.json` 的记录值比，越阈值即失败 |
+| `bash benchmarks/record-baseline.sh --out PATH` | 按协议连跑 N 次（默认 5）录制基线：均值 + 归一化偏差推阈值，默认拒绝脏树与覆盖已有文件 |
 
 ## 冷启动
 

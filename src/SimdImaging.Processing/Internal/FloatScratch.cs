@@ -72,6 +72,9 @@ internal static partial class FloatScratch
     [ThreadStatic]
     private static long _peakLiveBytes;
 
+    /// <summary>Test hook: bypass reuse so live accounting measures requested lengths, not pooled capacities.</summary>
+    [ThreadStatic] internal static bool DisableReuseForTests;
+
     /// <summary>Bytes this thread has rented and not yet returned. Diagnostic; not part of the pools' budget.</summary>
     /// <remarks>
     /// Live bytes answer the question the declared scratch cannot answer about itself: what one operator actually
@@ -99,6 +102,15 @@ internal static partial class FloatScratch
 
     public static float[] Rent(int length)
     {
+        if (DisableReuseForTests)
+        {
+            _misses++;
+            _allocations++;
+            var exact = GC.AllocateUninitializedArray<float>(length);
+            TrackRent(exact.Length);
+            return exact;
+        }
+
         var free = _free ??= new List<float[]>();
         // Best fit, not first fit: a small row request must not steal the 16 MB resize buffer, or every
         // resize call reallocates its scratch and the whole pool is pointless.
@@ -139,6 +151,8 @@ internal static partial class FloatScratch
     {
         var bytes = (long)buffer.Length * sizeof(float);
         _liveBytes -= bytes;
+        if (DisableReuseForTests)
+            return;
 
         // Too large to keep: the caller takes the reallocating path rather than pinning a buffer the size
         // of the image for the life of the process.

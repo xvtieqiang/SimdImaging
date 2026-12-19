@@ -56,137 +56,101 @@ public static class PlanOps
     }
 
     /// <summary>
-    /// Point steps need no per-pixel scratch beyond a row buffer that already exists in the executor, so they
-    /// declare zero rather than nothing: zero is a claim, null is an admission.
+    /// A point step writes directly into the executor's destination: the row transform or table reads the
+    /// source band and fills the owned columns, so no materialised band buffer or copy exists.
     /// </summary>
-    private static ImageOp Point(string name, Func<PixelView, WorkingBuffer> op,
+    private static ImageOp Point(string name, Func<PixelView, WorkingBuffer> op, IntoColumnsKernel intoColumns,
+        WorkspaceModel workspace, WorkingFormatMask formats = WorkingFormatMask.All, PixelSemantics? semantics = null)
+    {
+        IntoKernel into = (source, destination, destinationY, rows, offset) =>
+            intoColumns(source, destination, destinationY, rows, offset, 0, source.Width, 0);
+        return Create(name, OpCategory.Point, IdentityFootprint.Instance, workspace,
+            new KernelImplementations(PlanSteps.Neighborhood(op, 0, 0, into), op, into, inPlace: true,
+                intoColumns: intoColumns), formats, semantics: semantics);
+    }
+
+    private static ImageOp LutPoint(string name, PointOps.RowTransform transform, Func<PixelView, WorkingBuffer> op,
         WorkingFormatMask formats = WorkingFormatMask.All, PixelSemantics? semantics = null,
-        bool wholeImage = true) =>
-        Create(name, OpCategory.Point, IdentityFootprint.Instance, WorkspaceModel.Of(PointScratch),
-            new KernelImplementations(PlanSteps.Point(op), wholeImage ? op : null, inPlace: true), formats,
-            semantics: semantics);
-
-    /// <summary>
-    /// A point step that writes its destination directly on Rgba8: the operator is run once over a 256-pixel probe to
-    /// build its byte table, and the table is what the kernel applies. The probe is the operator itself, so the table
-    /// cannot drift from the arithmetic it replaces — there is no second definition of the transform to keep in step.
-    /// </summary>
-    private static ImageOp PointTable(string name,Func<PixelView,WorkingBuffer> op,
-        WorkingFormatMask formats=WorkingFormatMask.All,PixelSemantics? semantics=null)
+        Func<int, int, WorkingFormat, long>? wholeImage = null)
     {
-        if(ForceAdapterPoint) return Point(name,op,formats,semantics);
-        var table=new Lazy<byte[]>(()=>BuildByteTable(op),LazyThreadSafetyMode.ExecutionAndPublication);
-        var kernel=PlanSteps.PointTable(table,op,TablePixelFloor);
-        return Create(name,OpCategory.Point,IdentityFootprint.Instance,WorkspaceModel.Of(PointTableScratch),
-            new KernelImplementations(kernel,op,PlanSteps.PointTableInto(table,kernel),
-                prepare:(_,_,format)=>{if(format==WorkingFormat.Rgba8) _=table.Value;}, byteTable: table,
-                tablePreparationBytes: ByteTablePreparationBytes, inPlace: true), formats, semantics: semantics);
-    }
-
-    /// <summary>
-    /// Pixels below which the table is not worth building. Measured at 27 us per table against a 4K step's 5 ms and a
-    /// 320x240 step's 40 us: at 4K the table pays for itself forty-five times over, at 320x240 it barely does. The
-    /// floor sits between the two, and it is the same device as <see cref="PointOps.Lut16PixelFloor"/> for the same
-    /// reason - a table whose build costs more than the work it replaces is not an optimisation.
-    /// </summary>
-    private const long TablePixelFloor = 128 * 1024;
-
-    // One probe input, one probe output, a temporary byte LUT and the cached table.
-    private const long ByteTablePreparationBytes = 4L * 4 * 256;
-
-    /// <summary>
-    /// Routes table-backed point steps through the general adapter instead. A measurement switch with the same job as
-    /// <c>PointOps.ForceScalarPoint</c>: without it the old path disappears with the change that removed it, and the
-    /// only number anyone can quote afterwards is the one from before the change.
-    /// </summary>
-    internal static bool ForceAdapterPoint;
-
-    /// <summary>Runs the operator over one row of every possible byte value and packs the answer as 4 x 256.</summary>
-    private static byte[] BuildByteTable(Func<PixelView, WorkingBuffer> op)
-    {
-        var table = new byte[4 * 256];
-        using var probe = WorkingBuffer.Rent(256, 1, WorkingFormat.Rgba8, pool: null);
-        var row = probe.View.Row(0);
-        for (var value = 0; value < 256; value++)
-        {
-            row[value * 4] = (byte)value;
-            row[(value * 4) + 1] = (byte)value;
-            row[(value * 4) + 2] = (byte)value;
-            row[(value * 4) + 3] = (byte)value;
-        }
-
-        // One row of 256 pixels is not parallel work: without this the operator inside the probe enters RowParallel
-        // and overwrites the worker count the band split just reported for the image actually being processed.
-        RowParallel.EnterNested();
-        WorkingBuffer result;
-        try
-        {
-            result = op(probe.View);
-        }
-        finally
-        {
-            RowParallel.ExitNested();
-        }
-
-        using var owned = result;
-        var output = result.View.Row(0);
-        for (var value = 0; value < 256; value++)
-        {
-            table[value] = output[value * 4];
-            table[256 + value] = output[(value * 4) + 1];
-            table[512 + value] = output[(value * 4) + 2];
-            table[768 + value] = output[(value * 4) + 3];
-        }
-
-        return table;
-    }
-
-    /// <summary>
-    /// What a point step actually allocates, which is not always nothing: a 16-bit image above
-    /// <see cref="PointOps.Lut16PixelFloor"/> builds a 4 × 65536-entry table (512 KiB) because building it beats the
-    /// float path. Declaring zero there made the estimator promise memory the step would then take.
-    /// </summary>
-    private static long PointScratch(int width, int height, int rows, WorkingFormat format)
-    {
-        // PlanSteps.Point materialises the operator's result for the current band, then copies it into the
-        // executor-owned destination. PointOps may also keep a worker-local LUT/row buffer while doing so.
-        var resultBytes = checked((long)width * rows * format.BytesPerPixel());
-        var workerBytes = checked((long)width * 4 * sizeof(float));
-        var lookupBytes = format switch
-        {
-            WorkingFormat.Rgba16 when (long)width * height >= PointOps.Lut16PixelFloor =>
-                4L * 65536 * sizeof(ushort),
-            WorkingFormat.Rgba8 => (4L * 256) + (3L * 256 * 4 * sizeof(float)),
-            _ => 0L,
-        };
-
-        if (format == WorkingFormat.Rgba16 && (long)width * height >= PointOps.Lut16PixelFloor)
-            workerBytes = 0; // the 16-bit LUT path does not rent a float row
-
-        return checked(resultBytes + workerBytes + lookupBytes);
-    }
-
-    private static long PointTableScratch(int width, int height, int rows, WorkingFormat format)
-    {
-        // Large Rgba8 table-backed steps write directly into the executor destination. Other formats and
-        // small images fall back to the ordinary operator, which materialises one band result.
-        if (format == WorkingFormat.Rgba8 && (long)width * height >= TablePixelFloor)
-            return ByteTablePreparationBytes;
-
-        var resultBytes = checked((long)width * rows * format.BytesPerPixel());
-        var workerBytes = format == WorkingFormat.Rgba16 &&
-            (long)width * height >= PointOps.Lut16PixelFloor
-                ? 0L
-                : checked((long)width * 4 * sizeof(float));
-        var lookupBytes = format switch
+        IntoColumnsKernel intoColumns = (source, destination, destinationY, rows, offset, firstOutput, outputColumns,
+                destinationX) =>
+            PointOps.ApplyLutInto(source, destination, destinationY, rows, offset, transform, firstOutput,
+                outputColumns, destinationX);
+        var perWorker = (int width, int _, int rows, WorkingFormat format) => format switch
         {
             WorkingFormat.Rgba8 => 4L * 256,
-            WorkingFormat.Rgba16 when (long)width * height >= PointOps.Lut16PixelFloor =>
-                4L * 65536 * sizeof(ushort),
-            _ => 0L,
+            WorkingFormat.Rgba16 when (long)width * rows >= PointOps.Lut16PixelFloor => 4L * 65536 * sizeof(ushort),
+            _ => (long)width * 4 * sizeof(float),
         };
-        return checked(resultBytes + workerBytes + lookupBytes);
+        var workspace = wholeImage is null
+            ? WorkspaceModel.Of(perWorker)
+            : WorkspaceModel.OfMixed(perWorker, (width, height, _, format) => wholeImage(width, height, format));
+        return Point(name, op, intoColumns, workspace, formats, semantics);
     }
+
+    private static ImageOp FloatPoint(string name, PointOps.RowTransform transform, Func<PixelView, WorkingBuffer> op,
+        WorkingFormatMask formats = WorkingFormatMask.All, PixelSemantics? semantics = null,
+        Func<int, int, WorkingFormat, long>? wholeImage = null)
+    {
+        IntoColumnsKernel intoColumns = (source, destination, destinationY, rows, offset, firstOutput, outputColumns,
+                destinationX) =>
+            PointOps.ApplyInto(source, destination, destinationY, rows, offset, transform, firstOutput,
+                outputColumns, destinationX);
+        var perWorker = (int width, int _, int _, WorkingFormat _) => (long)width * 4 * sizeof(float);
+        var workspace = wholeImage is null
+            ? WorkspaceModel.Of(perWorker)
+            : WorkspaceModel.OfMixed(perWorker, (width, height, _, format) => wholeImage(width, height, format));
+        return Point(name, op, intoColumns, workspace, formats, semantics);
+    }
+
+    /// <summary>
+    /// A point step that writes its destination directly on Rgba8: the transform runs once over a 256-value ramp to
+    /// build a byte table, and the table is what the kernel applies. The table is built from the same row transform
+    /// the operator uses, so it cannot drift from the arithmetic it replaces.
+    /// </summary>
+    private static ImageOp PointTable(string name, PointOps.RowTransform transform, Func<PixelView, WorkingBuffer> op,
+        WorkingFormatMask formats = WorkingFormatMask.All, PixelSemantics? semantics = null)
+    {
+        if (ForceAdapterPoint)
+            return LutPoint(name, transform, op, formats, semantics);
+
+        var table = new Lazy<byte[]>(() => PointLut.BuildByteTable(transform), LazyThreadSafetyMode.ExecutionAndPublication);
+        IntoColumnsKernel intoColumns = (source, destination, destinationY, rows, offset, firstOutput, outputColumns,
+                destinationX) =>
+        {
+            if (source.Format == WorkingFormat.Rgba8)
+                PlanSteps.ApplyTable(source, destination, firstOutput, destinationX, outputColumns, offset,
+                    destinationY, rows, table.Value);
+            else
+                PointOps.ApplyLutInto(source, destination, destinationY, rows, offset, transform, firstOutput,
+                    outputColumns, destinationX);
+        };
+        var perWorker = (int width, int _, int rows, WorkingFormat format) =>
+            format == WorkingFormat.Rgba8 ? 0L
+            : format == WorkingFormat.Rgba16 && (long)width * rows >= PointOps.Lut16PixelFloor
+                ? 4L * 65536 * sizeof(ushort)
+                : (long)width * 4 * sizeof(float);
+        var workspace = WorkspaceModel.OfMixed(perWorker,
+            (_, _, _, format) => format == WorkingFormat.Rgba8 ? 4L * 256 : 0L);
+        IntoKernel into = (source, destination, destinationY, rows, offset) =>
+            intoColumns(source, destination, destinationY, rows, offset, 0, source.Width, 0);
+        return Create(name, OpCategory.Point, IdentityFootprint.Instance, workspace,
+            new KernelImplementations(PlanSteps.Neighborhood(op, 0, 0, into), op, into,
+                prepare: (_, _, format) => { if (format == WorkingFormat.Rgba8) _ = table.Value; },
+                byteTable: table, tablePreparationBytes: ByteTablePreparationBytes, inPlace: true,
+                intoColumns: intoColumns), formats, semantics: semantics);
+    }
+
+    // The cached byte table is the only preparation allocation: the ramp and probe rows live on the stack.
+    private const long ByteTablePreparationBytes = 4L * 256;
+
+    /// <summary>
+    /// Routes table-backed point steps through the general row-transform path instead. A measurement switch with the
+    /// same job as <c>PointOps.ForceScalarPoint</c>: without it the old path disappears with the change that removed it,
+    /// and the only number anyone can quote afterwards is the one from before the change.
+    /// </summary>
+    internal static bool ForceAdapterPoint;
 
     private static WorkingFormatMask FormatMask(WorkingFormat format) => format switch
     {
@@ -291,31 +255,38 @@ public static class PlanOps
     private static ImageOp MatrixPoint(string name, Func<PixelView, WorkingBuffer> owned, Func<float[]> matrix)
     {
         var coefficients = new Lazy<float[]>(matrix);
-        IntoKernel into = (source, destination, destinationY, rows, offset) =>
-            PointOps.ColorMatrixInto(source, coefficients.Value, destination, destinationY, rows, offset);
         IntoColumnsKernel intoColumns = (source, destination, destinationY, rows, offset, firstOutput, outputColumns,
                 destinationX) =>
             PointOps.ColorMatrixInto(source, coefficients.Value, destination, destinationY, rows, offset,
                 firstOutput, outputColumns, destinationX);
-        var workspace = WorkspaceModel.Of((width, _, _, format) => format == WorkingFormat.Rgba8
-            ? 3L * 256 * 4 * sizeof(float)
-            : (long)width * 4 * sizeof(float) + 12 * sizeof(float));
-        return Create(name, OpCategory.Point, IdentityFootprint.Instance, workspace,
-            new KernelImplementations(PlanSteps.Neighborhood(owned, 0, 0, into), owned, into, inPlace: true,
-                intoColumns: intoColumns));
+        var workspace = WorkspaceModel.OfMixed(
+            (width, _, _, format) => format == WorkingFormat.Rgba8
+                ? 3L * 256 * 4 * sizeof(float)
+                : (long)width * 4 * sizeof(float),
+            (_, _, _, _) => 12L * sizeof(float));
+        return Point(name, owned, intoColumns, workspace);
     }
 
     /// <summary>Brightness by <paramref name="amount"/>.</summary>
-    public static ImageOp Brightness(float amount) => PointTable(nameof(PointOps.Brightness), v => PointOps.Brightness(v, amount));
+    public static ImageOp Brightness(float amount)
+    {
+        if (!float.IsFinite(amount))
+            throw new ArgumentOutOfRangeException(nameof(amount), amount, "Brightness must be finite.");
+        return PointTable(nameof(PointOps.Brightness), PointOps.BrightnessRow(amount),
+            v => PointOps.Brightness(v, amount));
+    }
 
     /// <summary>Contrast about the mid-point.</summary>
-    public static ImageOp Contrast(float amount) => PointTable(nameof(PointOps.Contrast), v => PointOps.Contrast(v, amount));
+    public static ImageOp Contrast(float amount) =>
+        PointTable(nameof(PointOps.Contrast), PointOps.ContrastRow(amount), v => PointOps.Contrast(v, amount));
 
     /// <summary>Gamma correction; above one darkens.</summary>
-    public static ImageOp Gamma(float gamma) => PointTable(nameof(PointOps.Gamma), v => PointOps.Gamma(v, gamma));
+    public static ImageOp Gamma(float gamma) =>
+        PointTable(nameof(PointOps.Gamma), PointOps.GammaRow(gamma), v => PointOps.Gamma(v, gamma));
 
     /// <summary>Inverts the colour channels, leaving alpha.</summary>
-    public static ImageOp Invert() => PointTable(nameof(PointOps.Invert), v => PointOps.Invert(v));
+    public static ImageOp Invert() =>
+        PointTable(nameof(PointOps.Invert), PointOps.InvertRow(), v => PointOps.Invert(v));
 
     /// <summary>BT.601 luma, alpha untouched.</summary>
     public static ImageOp Grayscale(bool bt709 = false) =>
@@ -333,12 +304,16 @@ public static class PlanOps
             () => PointOps.SaturationCoefficients(amount, bt709));
 
     /// <summary>Quantizes each channel to <paramref name="levels"/> steps.</summary>
-    public static ImageOp Posterize(int levels) => PointTable(nameof(PointOps.Posterize), v => PointOps.Posterize(v, levels));
+    public static ImageOp Posterize(int levels) =>
+        PointTable(nameof(PointOps.Posterize), PointOps.PosterizeRow(levels), v => PointOps.Posterize(v, levels));
 
     /// <summary>Remaps the tone curve between a black and a white point.</summary>
     public static ImageOp Levels(float inputBlack, float inputWhite, float gamma = 1f,
         float outputBlack = 0f, float outputWhite = 1f) =>
-        Point(nameof(PointOps.Levels), v => PointOps.Levels(v, inputBlack, inputWhite, gamma, outputBlack, outputWhite));
+        LutPoint(nameof(PointOps.Levels),
+            PointOps.LevelsRow(inputBlack, inputWhite, gamma, outputBlack, outputWhite),
+            v => PointOps.Levels(v, inputBlack, inputWhite, gamma, outputBlack, outputWhite),
+            wholeImage: (_, _, _) => 1024L * sizeof(float));
 
     /// <summary>Gaussian blur; support is <c>ceil(3σ)</c>, which is where the halo comes from.</summary>
     public static ImageOp GaussianBlur(float sigma)
@@ -493,13 +468,17 @@ public static class PlanOps
             work: new OperatorWork(active == weights.Length ? WorkKind.Dense : WorkKind.Sparse, active));
     }
 
-    /// <summary>
-    /// Several per-channel point transforms collapsed into one table and one pass.
-    /// </summary>
     /// <summary>A pre-built point chain table.</summary>
-    public static ImageOp PointChain(PointChainTable table) =>
-        Point(nameof(FilterOps.Apply), v => FilterOps.Apply(v, table),
+    public static ImageOp PointChain(PointChainTable table)
+    {
+        ArgumentNullException.ThrowIfNull(table);
+        IntoColumnsKernel intoColumns = (source, destination, destinationY, rows, offset, firstOutput, outputColumns,
+                destinationX) =>
+            FilterOps.ApplyInto(source, destination, destinationY, rows, offset, table, firstOutput, outputColumns,
+                destinationX);
+        return Point(nameof(FilterOps.Apply), v => FilterOps.Apply(v, table), intoColumns, WorkspaceModel.None,
             WorkingFormatMask.Rgba8, PixelSemantics.EncodedInteger);
+    }
 
     /// <summary>
     /// Several per-channel point transforms collapsed into one table and one pass (8-bit).
@@ -512,12 +491,14 @@ public static class PlanOps
             throw new ArgumentException("A chain needs at least one transform.", nameof(transforms));
 
         var chain = transforms.ToArray();
-        Func<PixelView, WorkingBuffer> op = v => FilterOps.PointChain(v, chain);
-        return Create("point-chain", OpCategory.Point, IdentityFootprint.Instance,
-            WorkspaceModel.Of((width, _, rows, format) =>
-                (long)width * rows * format.BytesPerPixel()),
-            new KernelImplementations(PlanSteps.Point(op), inPlace: true),
-            WorkingFormatMask.Rgba8, semantics: PixelSemantics.EncodedInteger);
+        var table = PointChainTable.Create(chain);
+        IntoColumnsKernel intoColumns = (source, destination, destinationY, rows, offset, firstOutput, outputColumns,
+                destinationX) =>
+            FilterOps.ApplyInto(source, destination, destinationY, rows, offset, table, firstOutput, outputColumns,
+                destinationX);
+        return Point("point-chain", v => FilterOps.Apply(v, table), intoColumns,
+            WorkspaceModel.Of((_, _, _, _) => 4L * 256, WorkspaceScope.WholeImage),
+            WorkingFormatMask.Rgba8, PixelSemantics.EncodedInteger);
     }
 
     /// <summary>
@@ -649,109 +630,147 @@ public static class PlanOps
     /// <summary>Warm or cool shift.</summary>
     /// <param name="amount">Positive warms, negative cools.</param>
     public static ImageOp Temperature(float amount) =>
-        Point(nameof(PointOps.Temperature), v => PointOps.Temperature(v, amount));
+        LutPoint(nameof(PointOps.Temperature), PointOps.TemperatureRow(amount),
+            v => PointOps.Temperature(v, amount));
 
     /// <summary>Tone curve through the given points.</summary>
     /// <param name="points">Control points, at least two.</param>
     public static ImageOp Curves(ReadOnlySpan<CurvePoint> points)
     {
         var copy = points.ToArray();
-        return Point(nameof(PointOps.Curves), v => PointOps.Curves(v, copy));
+        return LutPoint(nameof(PointOps.Curves), PointOps.CurvesRow(copy), v => PointOps.Curves(v, copy),
+            wholeImage: (_, _, _) => 1024L * sizeof(float));
     }
 
     /// <summary>Saturation weighted towards the colours that are already saturated.</summary>
     /// <param name="amount">0 is greyscale, 1 is identity.</param>
     /// <param name="bt709">Use BT.709 luma instead of BT.601.</param>
     public static ImageOp Vibrance(float amount, bool bt709 = false) =>
-        Point(nameof(PointOps.Vibrance), v => PointOps.Vibrance(v, amount, bt709));
+        FloatPoint(nameof(PointOps.Vibrance), PointOps.VibranceRow(amount, bt709),
+            v => PointOps.Vibrance(v, amount, bt709));
 
     /// <summary>Multiplies colour by alpha, leaving alpha itself unchanged.</summary>
     public static ImageOp Premultiply() =>
-        Point(nameof(AlphaOps.Premultiply), v => AlphaOps.Premultiply(v));
+        FloatPoint(nameof(AlphaOps.Premultiply), AlphaOps.PremultiplyRow(), v => AlphaOps.Premultiply(v));
 
     /// <summary>Divides colour by alpha, leaving alpha itself unchanged.</summary>
     public static ImageOp Unpremultiply() =>
-        Point(nameof(AlphaOps.Unpremultiply), v => AlphaOps.Unpremultiply(v));
+        FloatPoint(nameof(AlphaOps.Unpremultiply), AlphaOps.UnpremultiplyRow(), v => AlphaOps.Unpremultiply(v));
 
     /// <summary>A 4x4 (or 4x5) colour matrix, copied so the step outlives the call.</summary>
     public static ImageOp ColorMatrix(ReadOnlySpan<float> matrix)
     {
         var copy = matrix.ToArray();
-        return Point(nameof(PointOps.ColorMatrix), v => PointOps.ColorMatrix(v, copy));
+        PointOps.ValidateMatrix(copy);
+        return MatrixPoint(nameof(PointOps.ColorMatrix), v => PointOps.ColorMatrix(v, copy), () => copy);
     }
 
     /// <summary>Rotates hue by <paramref name="degrees"/>, preserving alpha.</summary>
-    public static ImageOp HueRotate(float degrees) =>
-        Point(nameof(PointOps.HueRotate), v => PointOps.HueRotate(v, degrees));
+    public static ImageOp HueRotate(float degrees)
+    {
+        var coefficients = PointOps.HueRotateCoefficients(degrees);
+        return MatrixPoint(nameof(PointOps.HueRotate), v => PointOps.HueRotate(v, degrees), () => coefficients);
+    }
 
     /// <summary>Thresholds alpha at <paramref name="threshold"/>, leaving colour unchanged.</summary>
     public static ImageOp AlphaThreshold(float threshold = 0.5f) =>
-        Point(nameof(PointOps.AlphaThreshold), v => PointOps.AlphaThreshold(v, threshold),
+        LutPoint(nameof(PointOps.AlphaThreshold), PointOps.AlphaThresholdRow(threshold),
+            v => PointOps.AlphaThreshold(v, threshold),
             semantics: PixelSemantics.EncodedFloat with { Alpha = AlphaPolicy.Recomputes });
 
     /// <summary>Tints towards <paramref name="tint"/> by <paramref name="amount"/>.</summary>
     public static ImageOp Tint(RgbaColor tint, float amount = 0.5f) =>
-        Point(nameof(PointOps.Tint), v => PointOps.Tint(v, tint, amount));
+        LutPoint(nameof(PointOps.Tint), PointOps.TintRow(tint, amount), v => PointOps.Tint(v, tint, amount));
 
     /// <summary>Per-tonal-range colour shifts.</summary>
     public static ImageOp ColorBalance(ColorBalanceShifts shadows, ColorBalanceShifts midtones,
         ColorBalanceShifts highlights, bool bt709 = false) =>
-        Point(nameof(PointOps.ColorBalance), v => PointOps.ColorBalance(v, shadows, midtones, highlights, bt709));
+        FloatPoint(nameof(PointOps.ColorBalance),
+            PointOps.ColorBalanceRow(shadows, midtones, highlights, bt709),
+            v => PointOps.ColorBalance(v, shadows, midtones, highlights, bt709));
 
     /// <summary>Swaps colour channels by index.</summary>
     public static ImageOp ChannelSwap(int redSource, int greenSource, int blueSource) =>
-        Point(nameof(PointOps.ChannelSwap), v => PointOps.ChannelSwap(v, redSource, greenSource, blueSource));
+        FloatPoint(nameof(PointOps.ChannelSwap),
+            PointOps.ChannelSwapRow(redSource, greenSource, blueSource),
+            v => PointOps.ChannelSwap(v, redSource, greenSource, blueSource));
 
     /// <summary>Replaces pixels near <paramref name="background"/> with <paramref name="replacement"/>.</summary>
     public static ImageOp ReplaceBackground(RgbaColor background, RgbaColor replacement, float tolerance = 0.1f,
         float feather = 0.05f) =>
-        Point(nameof(BackgroundOps.ReplaceBackground),
+        FloatPoint(nameof(BackgroundOps.ReplaceBackground),
+            BackgroundOps.ReplaceBackgroundRow(background, replacement, tolerance, feather),
             v => BackgroundOps.ReplaceBackground(v, background, replacement, tolerance, feather));
 
     /// <summary>Luma threshold to black and white.</summary>
     public static ImageOp BlackWhite(float threshold = 0.5f, bool bt709 = false) =>
-        Point(nameof(PointOps.BlackWhite), v => PointOps.BlackWhite(v, threshold, bt709));
+        FloatPoint(nameof(PointOps.BlackWhite), PointOps.BlackWhiteRow(threshold, bt709),
+            v => PointOps.BlackWhite(v, threshold, bt709));
 
     /// <summary>Clamps every channel to <c>[low, high]</c>.</summary>
     public static ImageOp Clamp(float low, float high) =>
-        Point(nameof(PointOps.Clamp), v => PointOps.Clamp(v, low, high));
+        LutPoint(nameof(PointOps.Clamp), PointOps.ClampRow(low, high), v => PointOps.Clamp(v, low, high));
 
     /// <summary>Scales alpha by <paramref name="opacity"/>.</summary>
     public static ImageOp Opacity(float opacity) =>
-        Point(nameof(PointOps.Opacity), v => PointOps.Opacity(v, opacity));
+        LutPoint(nameof(PointOps.Opacity), PointOps.OpacityRow(opacity), v => PointOps.Opacity(v, opacity));
 
     /// <summary>Multiplies lightness by <paramref name="factor"/>.</summary>
     public static ImageOp Lightness(float factor) =>
-        Point(nameof(PointOps.Lightness), v => PointOps.Lightness(v, factor));
+        LutPoint(nameof(PointOps.Lightness), PointOps.LightnessRow(factor), v => PointOps.Lightness(v, factor));
 
     /// <summary>Luma threshold at <paramref name="threshold"/>.</summary>
     public static ImageOp Threshold(float threshold, bool bt709 = false) =>
-        Point(nameof(PointOps.Threshold), v => PointOps.Threshold(v, threshold, bt709));
+        FloatPoint(nameof(PointOps.Threshold), PointOps.ThresholdRow(threshold, bt709),
+            v => PointOps.Threshold(v, threshold, bt709));
 
     /// <summary>Encoded samples to linear light under <paramref name="curve"/>.</summary>
     public static ImageOp Linearize(TransferCurve curve = TransferCurve.Srgb) =>
-        Point(nameof(TransferOps.Linearize), v => TransferOps.Linearize(v, curve),
+        TransferPoint(nameof(TransferOps.Linearize), curve, toLinear: true,
             semantics: PixelSemantics.EncodedFloat with { Domain = PixelDomain.Linear });
 
     /// <summary>Linear light back to encoded samples under <paramref name="curve"/>.</summary>
     public static ImageOp Delinearize(TransferCurve curve = TransferCurve.Srgb) =>
-        Point(nameof(TransferOps.Delinearize), v => TransferOps.Delinearize(v, curve));
+        TransferPoint(nameof(TransferOps.Delinearize), curve, toLinear: false);
 
     /// <summary>Simulates (or corrects) a colour-vision deficiency.</summary>
     public static ImageOp ColorBlindness(ColorVisionDeficiency kind = ColorVisionDeficiency.Protanopia,
         float severity = 1f, bool correct = false) =>
-        Point(nameof(ColorBlindnessOps.ColorBlindness),
-            v => ColorBlindnessOps.ColorBlindness(v, kind, severity, correct));
+        FloatPoint(nameof(ColorBlindnessOps.ColorBlindness),
+            ColorBlindnessOps.ColorBlindnessRow(kind, severity, correct),
+            v => ColorBlindnessOps.ColorBlindness(v, kind, severity, correct),
+            wholeImage: (_, _, _) => 9L * sizeof(float));
 
     /// <summary>Maps every pixel to the nearest colour in <paramref name="palette"/>.</summary>
     public static ImageOp MapToPalette(ColorPalette palette)
     {
         ArgumentNullException.ThrowIfNull(palette);
-        Func<PixelView, WorkingBuffer> op = v => PaletteQuantizer.Apply(v, palette);
-        return Create("map-to-palette", OpCategory.Point, IdentityFootprint.Instance,
-            WorkspaceModel.Of((width, _, rows, format) =>
-                32768L + (16L * width) + ((long)width * rows * format.BytesPerPixel())),
-            new KernelImplementations(PlanSteps.Point(op), op, inPlace: true));
+        var lookup = PaletteQuantizer.BuildLookup(palette);
+        IntoColumnsKernel intoColumns = (source, destination, destinationY, rows, offset, firstOutput, outputColumns,
+                destinationX) =>
+            PaletteQuantizer.ApplyInto(source, destination, destinationY, rows, offset, palette, lookup, firstOutput,
+                outputColumns, destinationX);
+        var workspace = WorkspaceModel.OfMixed(
+            (width, _, _, format) => format == WorkingFormat.Rgba8 ? 0L : (long)width * 4 * sizeof(float),
+            (_, _, _, _) => 32768L);
+        return Point("map-to-palette", v => PaletteQuantizer.Apply(v, palette), intoColumns, workspace);
+    }
+
+    private static ImageOp TransferPoint(string name, TransferCurve curve, bool toLinear,
+        PixelSemantics? semantics = null)
+    {
+        var table = TransferOps.CreateTable(curve, toLinear);
+        IntoColumnsKernel intoColumns = (source, destination, destinationY, rows, offset, firstOutput, outputColumns,
+                destinationX) =>
+            TransferOps.ApplyInto(source, destination, destinationY, rows, offset, table, firstOutput, outputColumns,
+                destinationX);
+        var workspace = WorkspaceModel.OfMixed(
+            (width, _, _, _) => table is null ? 0L : (long)width * 4 * sizeof(float),
+            (_, _, _, _) => table is null ? 0L : (long)table.Length * sizeof(float));
+        Func<PixelView, WorkingBuffer> op = toLinear
+            ? v => TransferOps.Linearize(v, curve)
+            : v => TransferOps.Delinearize(v, curve);
+        return Point(name, op, intoColumns, workspace, semantics: semantics);
     }
 
     /// <summary>Maps to the 216-colour web-safe palette.</summary>

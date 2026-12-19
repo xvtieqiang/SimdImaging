@@ -372,25 +372,24 @@ public class MemoryEstimateTests : IDisposable
         estimate.PeakBytes.ShouldBe(Math.Max((2 * full) + 32000, (3 * full) + 4000));
     }
     [Fact]
-    public void PointAdapterWorkspace_IncludesItsMaterialisedBandResult()
+    public void PointAdapterWorkspace_IncludesOnlyTheWorkerRow()
     {
         const int width = 80;
         const int rows = 24;
-        var resultBytes = (long)width * rows * WorkingFormat.Rgba32F.BytesPerPixel();
         var declared = PlanOps.Threshold(0.5f).Scratch!(width, rows, rows, WorkingFormat.Rgba32F);
 
-        declared.ShouldBeGreaterThanOrEqualTo(resultBytes + (width * 4L * sizeof(float)));
+        declared.ShouldBe(width * 4L * sizeof(float));
     }
 
     [Fact]
-    public void PointChainWorkspace_IncludesItsMaterialisedBandResult()
+    public void PointChainWorkspace_IncludesOnlyTheChainTable()
     {
         const int width = 80;
         const int rows = 24;
         var declared = PlanOps.PointChain(PointOps.InvertRow(), PointOps.BrightnessRow(0.1f))
             .Scratch!(width, rows, rows, WorkingFormat.Rgba8);
 
-        declared.ShouldBe((long)width * rows * WorkingFormat.Rgba8.BytesPerPixel());
+        declared.ShouldBe(4L * 256);
     }
 
     [Fact]

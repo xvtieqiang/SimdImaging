@@ -337,10 +337,10 @@ gather（LL、ICC CLUT）。它们不是"没来得及写"，是**按现有契约
 
 | 项 | 现状 |
 |---|---|
-| 基线文件 | `benchmarks/baselines/` 下两份：`windows-10.0.19045-x64-16-m16.json`（29 个主场景，15/29 设闸，阈值 25–53%）与 `...-m16-tile.json`（2 条 tile 场景，阈值 30% / 35%）。脚本对**每份**基线都判；`value` 取同一源码树五次 `best-of-3` 的均值，设闸条数随录制时的噪声浮动。m15 文件已删除——留两份等于双重判定 |
+| 基线文件 | `benchmarks/baselines/windows-10.0.19045-x64-16-m18.json`（2026-12-19 重录：45 场景，34 设闸，阈值 20–52%，11 条 `null`；旧的两份 m16 文件已删除，见下方「性能基线的录制」） |
 | 为什么不再判绝对毫秒 | 2026-11-15 实测：同一份源码、同一台机器，04:00 与 07:00 两跑，**黑盒参照 ImageSharp 4.1.3 的 resize-bicubic 从 12.5 → 19.3 ms（1.54×）**，我方同项 4.97 → 7.91 ms（1.59×），29 场景整表慢 1.2–1.8×。参照不受本库代码影响，故变的是机器。绝对毫秒在这种漂移下只能二选一：误报，或把真回退埋在膨胀的基线里 |
 | 归一化 | 每跑在首尾各测一次两个**不调用本库**的探针（256 MB 并行流式求和 / 32M 次 xorshift），各取 best-of-7、再取两端更快的读数。判定用 `got_raw / degradation` 对 `baseline.value`，`degradation = max(run.mem/base.mem, run.alu/base.alu)`——哪种资源被抢就按哪种校正；探针不动时 `degradation = 1`，等价于按原始读数判。失败行同时打印 raw 与 normalised，读的人能分清「机器漂」与「代码回退」 |
-| 阈值来源 | 五次运行各自先按自己的 calibration 归一化，取五次的最大相对偏差 `S`；`threshold = max(20, ceil(3 × S))`，即门槛至少是实测噪声的 2.5 倍；`S > 20%` 留 `null`。11-14 那版「一对记录 ≤10% 才设 15%」已废弃——它用**一对**记录把当天恰好安静的 15 个场景当成稳定场景 |
+| 阈值来源 | 五次运行各自先按自己的 calibration 归一化，取五次的最大相对偏差 `S`；`threshold = max(20, ceil(3 × S))`，即门槛至少是实测噪声的 3 倍；`S > 20%` 留 `null`。11-14 那版「一对记录 ≤10% 才设 15%」已废弃——它用**一对**记录把当天恰好安静的 15 个场景当成稳定场景 |
 | **三跑低估尾部 → 改五跑（2026-11-15 实测）** | 三跑 + `max(15, 2.5×S)` 的第一版在**校验跑**上连续翻车：crop +42.9%、fill +44.6%、clip +31.5%，随后 dt +23.5%、guided +26.7%、lanczos3 **+76.9%**——都超出三跑给的阈值（31–36 / 21 / 20 / 34）。根因不是代码，是**三次样本估不到尾部**。处置：改为**五跑 + `max(20, 3×S)`**（门槛至少是实测噪声的 3 倍、且不低于 20%），并把这六个场景里仍不收敛的降为 `null`（lanczos3 的双峰另有独立证据：30.8 / 54.1 / 89.7 / 53.9 四条读数）。改后连续两次校验最差 **+0.4% / +0.1%**。教训：**阈值只能挡住它见过的抖动，样本量比系数更要紧**。
 | **指纹随提交变化（已修，2026-11-15）** | 发现 `AssemblyInformationalVersion` 里嵌了 commit SHA（`0.1.0-alpha+fb503174…`），于是**任何提交之后重新构建都会换指纹**，基线随每次提交失效——这与「同一份源码」的前提冲突，是门禁长期不可用的真实原因，不是偶发。处置：`Directory.Build.props` 加 `IncludeSourceRevisionInInformationalVersion=false`，指纹从此只随源码变；`gitSha` 仍记在基线 JSON 里，可追溯性不丢 |
 | 自检 | `--self-test` 把阈值压到 0 并要求**非零退出**：实测 `comparable-baselines=1 enforced=29`、exit=1。正常模式 exit=0、两份基线合计 `enforced=17`（29 主场景 15 + tile 2），连续两次校验最差 **+0.4% / +0.1%** |
@@ -1242,8 +1242,17 @@ Apache-2.0 免密钥、全库 NativeAOT 零 P/Invoke、16-bit 全链路不塌精
 
 - **`SimdImaging.Benchmarks` 不写阈值**：`BaselineJson.Write` 恒写 `thresholdPercent: null`，所以「跑一遍保存 JSON」
   得到的基线一条都不设闸。`check-baseline.sh` 现在对这种情况直接 FAIL（此前会打印 `PASS (0 enforced)`）。
-- **没有录制脚本**：阈值要按「五次运行归一化后的偏差 `max(20, ceil(3×S))`」推出，目前靠手工；m16 与 m16-tile
-  两份基线已入库，重录前应先补一个 `record-baseline.sh`。
+- **录制脚本已补（2026-12-19）**：`benchmarks/record-baseline.sh` 按协议连跑 N 次（默认 5）`--no-build`，合并
+  `value`/`calibration` 均值，按每次 calibration 归一化后的最大相对偏差推阈值 `max(20, ceil(3×S))`，`S > 20%` 留 `null`；
+  默认拒绝脏 `src/` 树与覆盖已有文件（`--allow-dirty` / `--force` 才放行）。已用它重录
+  `windows-10.0.19045-x64-16-m18.json`（45 场景，覆盖原主基线与 tile 基线），旧的两份 m16 文件已删除。
+- **m18 的校验与降级（2026-12-19）**：5 轮录制初版 41/45 设闸；随后校验跑在不同轮次暴露了尾部
+  （`icc lut16 grid=33` +48.5% / +84.7%、`median 1080p 3x3` +34~45%、`gaussian blur 4K` +26~39%、
+  `dehaze` +28.8%、`convolve 5x5 (direct)` +31.2%、`morph 1080p 3x3` +67.6%、`fusion 1080p x3` +36.2%），
+  按「降级而不是抬阈值」把这 7 条改为 `null`，最终 **34 设闸 / 11 `null`**。降级后连续两次校验 PASS，最差
+  **+16.0% / +16.1%**（`oil paint 4K r=2` / `icc 1080p matrix/trc`）。`gainmap resize` 场景按 11-28 的待办改为
+  `1440p->1080p`（10.1 ms，阈值 44%），双峰消失。录制时 `src/` 有未提交改动，`sourceSha` 带 `-dirty`；
+  提交后 `check-baseline.sh` 只会打印一行源码树不同的 warn，仍照常判定。
 - **噪声地板**：2026-11-25 连跑四次，两次失败、失败项不同（`quantize` +30.6%、`stroke` +25.9%），都在阈值附近。
   在把这台机器换成更安静的之前，性能门禁的结论要按「多次运行」读，不要按单次。
 
@@ -1584,7 +1593,7 @@ SIMD 查表先例——`PointLut.ApplyRgba8` 也是标量——所以这不是�
 
 `gates.sh --perf` 连红两次，两条都不是代码回退，第三条是查出来的真问题。
 
-- **`gainmap resize 1080p->720p`（已降级为 `null`）**：同一 binary 一小时内的三次读数是 9.44 / 4.77 / 4.63 ms，三次的
+- **`gainmap resize 1080p->720p`（已降级为 `null`；2026-12-19 改为 `1440p->1080p` 后重新设闸 44%）**：同一 binary 一小时内的三次读数是 9.44 / 4.77 / 4.63 ms，三次的
   calibration 一致（alu 66.3 / 65.3 / 63.8），S ≈ 68%，而门槛是 38%——门槛低于噪声，按 `benchmarks/baselines/README.md`
   的规则该降级。它现在比基线（5.89）更快。`DOTNET_TieredCompilation=0` 下两次读到 5.04 / 5.76 ms，双峰消失，指向
   0.9 MP 复合场景被固定成本与 JIT 分层左右。
@@ -1736,4 +1745,4 @@ FMA 合并、不跨 lane 求和，四个像素只是同一条式子的宽度。�
 ## 自动调度与内存估算复核（2026-12-18）
 
 - **自动调度已收敛到噪声范围，但仍是启发式**：经过列偏移执行、便携复制曲线、帧链块高和 128 像素列宽下限后，`sharpen3`/`median3`/`mixed`/`gauss3`/`gaussBox`/`stepsResize` 在 640×360 与 1080p 多数选择逐步，4K 多数选择融合，`cut10_23` 全尺寸切 2 段，纯点链始终融合。多次 7/15 轮交错测量中，自动与较快一侧的差异多在 5–10% 的机器噪声内；个别链（1080p `median3`/`motion`、640×360 `gauss3`）仍会在噪声边缘翻转。模型结构（便携复制曲线的 1/12 MiB 拐点、列宽下限、dispatch 计费）是经验值，不是从机器无关的第一性原理推导；`scheduleab` 用于每次改动后复核方向。
-- **内存估算：缓冲项精确，scratch 声明已对齐可观测部分**：`OutputBytes + PlanScratchBytes == CountingPool.PeakBytes` 仍全部通过；`WithResize` 重复计入已修。`SeparableTemporaryBytes` 去掉栈上 tap 项、`Convolve3x3` 改为 4 行、`Gradient` 改为 11×width、`Sharpen` 改为 `max(blur, combine)` 并把 64 KiB 表按共享只计一次；`AlignedOperatorScratchMatchesActiveFloatScratch` 对 Emboss/Sobel/Median3x3/Erode3x3/Sharpen × 3 格式验证声明与实际活跃 `FloatScratch` 加已知堆/共享项逐字节相等。仍存在的边界：点算子内部从 `ArrayPixelPool.Shared` 租用的 band 缓冲不被 `CountingPool` 观测，`PeakBytes` 对这类算子仍是安全上界；未声明证书的 ad-hoc 算子仍保留独立窗口并可能高估。
+- **内存估算：点算子直写后缓冲项对全部内置点算子精确**：`OutputBytes + PlanScratchBytes == CountingPool.PeakBytes` 继续全部通过，并新增 `PointOperators_WriteDirectlyAndMatchThePool`（368 个用例，32 个点算子 × 3 格式 × degree 1/16 × auto/stepwise；`point-chain` 仅 Rgba8）验证 `pool.Rents == 1`、`PlanScratchBytes == 0`、`OutstandingBytes == 0`。点步骤不再从 `ArrayPixelPool.Shared` 租用 band 缓冲：`PlanOps` 的全部内置点算子都提供 `Into`/`IntoColumns` 直写，`PointTable` 的 Rgba8 表由 `PointLut.BuildByteTable(transform)` 在栈上构建（`TablePixelFloor` 已删除），`PhysicalRun.Compose` 的准备字节降为 `(1 + probes) × 1024`。`PointOperatorScratchEqualsActiveFloatScratch` 对 19 个纯行变换点算子 × Rgba16/Rgba32F 在 `FloatScratch.DisableReuseForTests` 下断言声明与活跃 `FloatScratch` 逐字节相等；`DeclaredScratchCoversActiveFloatScratchAndPeak` 的 `mixed` 声明 123,264 B 与关闭复用后的活跃量相等（旧测量 133,536 B 含池化数组超额 10,272 B）。仍存在的边界：`FloatScratch` 的 best-fit 复用会按池化数组容量而非请求长度计数，`PeakBytes` 不建模这部分容量；未声明直写证书的 ad-hoc 算子仍走 `PlanSteps.Point`/`Neighborhood` 的 band 缓冲路径，其 `PeakBytes` 仍是安全上界。

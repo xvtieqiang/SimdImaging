@@ -19,15 +19,14 @@ public static class BackgroundOps
     /// <param name="pool">Where the destination is rented.</param>
     /// <exception cref="ArgumentOutOfRangeException">A distance is negative.</exception>
     public static WorkingBuffer ReplaceBackground(PixelView source, RgbaColor background, RgbaColor replacement,
-        float tolerance = 0.1f, float feather = 0.05f, IPixelPool? pool = null)
+        float tolerance = 0.1f, float feather = 0.05f, IPixelPool? pool = null) =>
+        PointOps.ApplyTransform(source, pool, ReplaceBackgroundRow(background, replacement, tolerance, feather));
+
+    internal static PointOps.RowTransform ReplaceBackgroundRow(RgbaColor background, RgbaColor replacement,
+        float tolerance, float feather)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(tolerance);
         ArgumentOutOfRangeException.ThrowIfNegative(feather);
-
-        var width = source.Width;
-        var stride = width * 4;
-        var destination = WorkingBuffer.Rent(width, source.Height, source.Format, pool);
-        var row = new float[stride];
 
         var backgroundR = background.R / 255f;
         var backgroundG = background.G / 255f;
@@ -37,10 +36,8 @@ public static class BackgroundOps
         var replacementB = replacement.B / 255f;
         var edge = tolerance + feather;
 
-        for (var y = 0; y < source.Height; y++)
+        return (row, width) =>
         {
-            Pixels.ReadRowRaw(source.Row(y), width, source.Format, row);
-
             for (var x = 0; x < width; x++)
             {
                 var offset = x * 4;
@@ -59,10 +56,6 @@ public static class BackgroundOps
                 row[offset + 1] += (replacementG - row[offset + 1]) * weight;
                 row[offset + 2] += (replacementB - row[offset + 2]) * weight;
             }
-
-            Pixels.WriteRowRaw(row, width, source.Format, destination.View.Row(y));
-        }
-
-        return destination;
+        };
     }
 }

@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using SimdImaging.Abstractions;
 using SimdImaging.Processing;
 using SimdImaging.Processing.Geometry;
 using SimdImaging.Processing.Internal;
@@ -145,9 +146,11 @@ public sealed class MemoryEstimateExactnessTests : IDisposable
         const int width = 321, height = 193;
         using var image = TestImages.Gradient(width, height, format);
         var previousDegree = RowParallel.DegreeOverride;
+        var previousNoReuse = FloatScratch.DisableReuseForTests;
         try
         {
             RowParallel.DegreeOverride = 1;
+            FloatScratch.DisableReuseForTests = true;
             foreach (var planName in new[] { "point5", "blur3", "cut10_23", "mixed", "sharpen3", "median3" })
             {
                 var plan = Plans.Single(item => item.Name == planName).Build(width, height);
@@ -170,6 +173,146 @@ public sealed class MemoryEstimateExactnessTests : IDisposable
         finally
         {
             RowParallel.DegreeOverride = previousDegree;
+            FloatScratch.DisableReuseForTests = previousNoReuse;
+        }
+    }
+
+    private static readonly (string Name, Func<ImageOp> Build)[] PointOperators =
+    [
+        ("brightness", () => PlanOps.Brightness(0.1f)),
+        ("contrast", () => PlanOps.Contrast(1.2f)),
+        ("gamma", () => PlanOps.Gamma(1.2f)),
+        ("invert", () => PlanOps.Invert()),
+        ("posterize", () => PlanOps.Posterize(8)),
+        ("grayscale", () => PlanOps.Grayscale()),
+        ("sepia", () => PlanOps.Sepia(0.6f)),
+        ("saturation", () => PlanOps.Saturation(1.4f)),
+        ("levels", () => PlanOps.Levels(0.05f, 0.95f, 1.1f)),
+        ("temperature", () => PlanOps.Temperature(0.2f)),
+        ("curves", () => PlanOps.Curves([new CurvePoint(0f, 0f), new CurvePoint(0.5f, 0.6f), new CurvePoint(1f, 1f)])),
+        ("vibrance", () => PlanOps.Vibrance(0.3f)),
+        ("premultiply", () => PlanOps.Premultiply()),
+        ("unpremultiply", () => PlanOps.Unpremultiply()),
+        ("color-matrix", () => PlanOps.ColorMatrix(
+            [0.9f, 0.1f, 0f, 0.02f, 0f, 1.1f, -0.1f, 0f, 0.05f, 0f, 0.8f, -0.01f])),
+        ("hue-rotate", () => PlanOps.HueRotate(37f)),
+        ("alpha-threshold", () => PlanOps.AlphaThreshold(0.4f)),
+        ("tint", () => PlanOps.Tint(new RgbaColor(20, 200, 90, 255), 0.4f)),
+        ("color-balance", () => PlanOps.ColorBalance(new ColorBalanceShifts(0.1f, 0f, -0.1f),
+            new ColorBalanceShifts(0f, 0.05f, 0f), new ColorBalanceShifts(-0.05f, 0f, 0.05f))),
+        ("channel-swap", () => PlanOps.ChannelSwap(2, 0, 1)),
+        ("replace-background", () => PlanOps.ReplaceBackground(new RgbaColor(0, 0, 0, 255),
+            new RgbaColor(255, 255, 255, 255))),
+        ("black-white", () => PlanOps.BlackWhite(0.5f)),
+        ("clamp", () => PlanOps.Clamp(0.1f, 0.9f)),
+        ("opacity", () => PlanOps.Opacity(0.6f)),
+        ("lightness", () => PlanOps.Lightness(1.2f)),
+        ("threshold", () => PlanOps.Threshold(0.5f)),
+        ("linearize", () => PlanOps.Linearize(TransferCurve.Srgb)),
+        ("delinearize", () => PlanOps.Delinearize(TransferCurve.Srgb)),
+        ("color-blindness", () => PlanOps.ColorBlindness(ColorVisionDeficiency.Deuteranopia, 0.8f)),
+        ("map-to-palette", () => PlanOps.MapToPalette(PaletteQuantizer.WebSafe)),
+        ("point-chain-table", () => PlanOps.PointChain(PointChainTable.Create(PointOps.InvertRow()))),
+        ("point-chain", () => PlanOps.PointChain(PointOps.ContrastRow(1.2f), PointOps.InvertRow())),
+    ];
+
+    public static IEnumerable<object[]> PointOperatorCases()
+    {
+        foreach (var format in new[] { WorkingFormat.Rgba8, WorkingFormat.Rgba16, WorkingFormat.Rgba32F })
+        foreach (var (name, _) in PointOperators)
+        {
+            if ((name is "point-chain" or "point-chain-table") && format != WorkingFormat.Rgba8)
+                continue;
+            foreach (var degree in new[] { 1, 16 })
+            foreach (var mode in new[] { "auto", "stepwise" })
+                yield return [format, name, degree, mode];
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(PointOperatorCases))]
+    public void PointOperators_WriteDirectlyAndMatchThePool(WorkingFormat format, string opName, int degree, string mode)
+    {
+        const int width = 321, height = 239;
+        var op = PointOperators.Single(item => item.Name == opName).Build();
+        var plan = new ProcessingPlan().Add(op);
+        using var image = TestImages.Gradient(width, height, format);
+        var options = new ExecuteOptions { MaxDegreeOfParallelism = degree };
+        if (mode == "stepwise") options = options with { AllowFusion = false };
+
+        var estimate = MemoryEstimator.Estimate(image[0].Pixels.View, plan, options);
+        var pool = new SimdImaging.Processing.Fusion.CountingPool(ArrayPixelPool.Shared);
+        using (var result = plan.ExecuteWithOptions(image[0].Pixels.View, options, pool))
+        {
+            result.Width.ShouldBe(width);
+            result.Height.ShouldBe(height);
+        }
+
+        estimate.HasEstimatedTerms.ShouldBeTrue();
+        pool.PeakBytes.ShouldBe(estimate.OutputBytes + estimate.PlanScratchBytes,
+            $"{opName} {format} degree={degree} mode={mode}: pool peak must equal output plus plan scratch");
+        pool.Rents.ShouldBe(1, $"{opName} {format} degree={degree} mode={mode}: only the destination is rented");
+        estimate.PlanScratchBytes.ShouldBe(0, $"{opName} {format} degree={degree} mode={mode}: no band window");
+        pool.OutstandingBytes.ShouldBe(0);
+    }
+
+    [Fact]
+    public void LargeRgba16PointStep_UsesTheTablePathWithoutPooledScratch()
+    {
+        const int width = 1024, height = 512;
+        using var image = TestImages.Gradient(width, height, WorkingFormat.Rgba16);
+        var plan = new ProcessingPlan { BandRows = height }.Add(PlanOps.Invert());
+        var options = new ExecuteOptions { MaxDegreeOfParallelism = 1 };
+        var estimate = MemoryEstimator.Estimate(image[0].Pixels.View, plan, options);
+        var pool = new SimdImaging.Processing.Fusion.CountingPool(ArrayPixelPool.Shared);
+        using (var result = plan.ExecuteWithOptions(image[0].Pixels.View, options, pool))
+        {
+            using var direct = PointOps.Invert(image[0].Pixels.View);
+            result.View.Span.SequenceEqual(direct.View.Span).ShouldBeTrue();
+        }
+
+        estimate.PerWorkerBytes.ShouldBe(4L * 65536 * sizeof(ushort));
+        estimate.PlanScratchBytes.ShouldBe(0);
+        pool.PeakBytes.ShouldBe(estimate.OutputBytes);
+        pool.Rents.ShouldBe(1);
+        pool.OutstandingBytes.ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(WorkingFormat.Rgba16)]
+    [InlineData(WorkingFormat.Rgba32F)]
+    public void PointOperatorScratchEqualsActiveFloatScratch(WorkingFormat format)    {
+        const int width = 321, height = 239;
+        var names = new[]
+        {
+            "invert", "brightness", "contrast", "gamma", "posterize", "temperature", "clamp",
+            "alpha-threshold", "tint", "opacity", "lightness", "vibrance", "threshold", "color-balance",
+            "channel-swap", "black-white", "premultiply", "unpremultiply", "replace-background",
+        };
+        var previousDegree = RowParallel.DegreeOverride;
+        var previousNoReuse = FloatScratch.DisableReuseForTests;
+        try
+        {
+            RowParallel.DegreeOverride = 1;
+            FloatScratch.DisableReuseForTests = true;
+            using var image = TestImages.Gradient(width, height, format);
+            foreach (var name in names)
+            {
+                var plan = new ProcessingPlan().Add(PointOperators.Single(item => item.Name == name).Build());
+                var options = new ExecuteOptions { MaxDegreeOfParallelism = 1, ForceFusion = true };
+                MemoryBudget.Trim();
+                FloatScratch.ResetForTests();
+                var estimate = MemoryEstimator.Estimate(image[0].Pixels.View, plan, options);
+                using var result = plan.ExecuteWithOptions(image[0].Pixels.View, options);
+
+                estimate.OperatorScratchBytes.ShouldBe(FloatScratch.PeakLiveBytes,
+                    $"{name} {format}: declared {estimate.OperatorScratchBytes}, active {FloatScratch.PeakLiveBytes}");
+            }
+        }
+        finally
+        {
+            RowParallel.DegreeOverride = previousDegree;
+            FloatScratch.DisableReuseForTests = previousNoReuse;
         }
     }
 }

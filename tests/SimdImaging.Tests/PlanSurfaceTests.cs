@@ -150,14 +150,14 @@ public class PointScratchEstimateTests
     [Fact]
     public void Rgba16AboveTheFloor_DeclaresTheTable()
     {
-        var estimate = MemoryEstimator.Estimate(1920, 1080, WorkingFormat.Rgba16, OnePointStep().Steps, new ExecuteOptions());
+        var estimate = MemoryEstimator.Estimate(1920, 1080, WorkingFormat.Rgba16, OnePointStep().Steps,
+            new ExecuteOptions(), bandRows: 1080);
 
         estimate.PerWorkerBytes.ShouldBeGreaterThanOrEqualTo(512 * 1024);
         estimate.UndeclaredSteps.ShouldBe(0);
     }
 
-    /// <summary>Below the floor the operator stays on the float path: it materialises a band result, but no
-    /// 512 KiB table.</summary>
+    /// <summary>Below the floor the operator stays on the float path: it rents a worker row, but no 512 KiB table.</summary>
     [Fact]
     public void Rgba16BelowTheFloor_DeclaresNoTable()
     {
@@ -167,12 +167,13 @@ public class PointScratchEstimateTests
         estimate.PerWorkerBytes.ShouldBeLessThan(512 * 1024);
     }
 
-    /// <summary>Eight-bit builds a small 4 KiB table instead of the 16-bit one, at any size.</summary>
+    /// <summary>Eight-bit builds a small 4 x 256 table once per step instead of the 16-bit one, at any size.</summary>
     [Fact]
     public void Rgba8_DeclaresTheSmallTable()
     {
         var estimate = MemoryEstimator.Estimate(1920, 1080, WorkingFormat.Rgba8, OnePointStep().Steps, new ExecuteOptions());
 
-        estimate.PerWorkerBytes.ShouldBe(4L * 4 * 256);
+        estimate.PerWorkerBytes.ShouldBe(0);
+        estimate.WholeImageScratchBytes.ShouldBe(4L * 256);
     }
 }

@@ -136,7 +136,7 @@ public sealed class TileExecutionTests
         const long tileBytes = (long)size * size * 4;
         const long windowBytes = (long)size * 4 * 4; // four rows in the published block
         var step = PlanOps.Invert();
-        const long scratchBytes = 4L * 1024; // probe input and output, temporary LUT and cached table
+        const long scratchBytes = 4L * 256; // the cached byte table
         using var image = TestImages.Gradient(size, size, WorkingFormat.Rgba8);
         var workspace = new WorkspaceManager(tileBytes + windowBytes + scratchBytes);
 

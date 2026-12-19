@@ -100,11 +100,12 @@ public sealed class WorkspacePlanTests
         var recipe = Recipe(PlanOps.Invert(), GeometrySteps.Crop(crop), PlanOps.Invert());
         var sourceBytes = (long)width * height * WorkingFormat.Rgba8.BytesPerPixel();
         var croppedBytes = (long)crop.Width * crop.Height * WorkingFormat.Rgba8.BytesPerPixel();
-        // The first section holds the retained source, its destination and the point step's declared scratch
-        // (band result, worker row and lookup table); that is the measured peak.
+        // The first section holds the retained source, its destination and the point step's declared scratch;
+        // the crop section holds the retained source plus the crop's input and output frames. That is the peak.
         var firstScratch = PlanOps.Invert().Contract.Workspace
             .EstimatePerWorker(width, height, height, WorkingFormat.Rgba8);
-        var expectedPeak = sourceBytes + sourceBytes + firstScratch;
+        var expectedPeak = Math.Max(sourceBytes + sourceBytes + firstScratch,
+            sourceBytes + sourceBytes + croppedBytes);
         var compileOptions = FrameOptions(width, height) with
         {
             Execute = new ExecuteOptions { MaxWorkingBytes = expectedPeak },

@@ -468,6 +468,40 @@ public static class FilterOps
         return destination;
     }
 
+    internal static void ApplyInto(PixelView source, PixelView destination, int destinationY, int rows,
+        int sourceRowOffset, PointChainTable table, int firstOutput, int outputColumns, int destinationX)
+    {
+        var bytes = table.Bytes;
+        if (RowParallel.IsInline(outputColumns, rows))
+        {
+            RowParallel.NoteInline();
+            ApplyIntoRows(source, destination, destinationY, sourceRowOffset, bytes, 0, rows, firstOutput,
+                outputColumns, destinationX);
+            return;
+        }
+        RowParallel.For(outputColumns, rows, (start, end) =>
+            ApplyIntoRows(source, destination, destinationY, sourceRowOffset, bytes, start, end, firstOutput,
+                outputColumns, destinationX));
+    }
+
+    private static void ApplyIntoRows(PixelView source, PixelView destination, int destinationY, int sourceRowOffset,
+        byte[] bytes, int start, int end, int firstOutput, int outputColumns, int destinationX)
+    {
+        var length = outputColumns * 4;
+        for (var y = start; y < end; y++)
+        {
+            var from = source.Row(sourceRowOffset + y).Slice(firstOutput * 4, length);
+            var to = destination.Row(destinationY + y).Slice(destinationX * 4, length);
+            for (var i = 0; i < length; i += 4)
+            {
+                to[i] = bytes[from[i]];
+                to[i + 1] = bytes[256 + from[i + 1]];
+                to[i + 2] = bytes[512 + from[i + 2]];
+                to[i + 3] = bytes[768 + from[i + 3]];
+            }
+        }
+    }
+
     /// <summary>3×3 median into a destination the caller owns.</summary>
     internal static void Median3x3Into(PixelView source, PixelView destination, int destinationY, int rows,
         int sourceRowOffset, int firstOutput = 0, int outputColumns = 0, int destinationX = 0)

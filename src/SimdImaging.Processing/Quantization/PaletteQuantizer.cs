@@ -157,6 +157,89 @@ public static class PaletteQuantizer
         return destination;
     }
 
+    internal static void ApplyInto(PixelView source, PixelView destination, int destinationY, int rows,
+        int sourceRowOffset, ColorPalette palette, byte[] lookup, int firstOutput, int outputColumns,
+        int destinationX)
+    {
+        if (source.Format == WorkingFormat.Rgba8)
+        {
+            if (RowParallel.IsInline(outputColumns, rows))
+            {
+                RowParallel.NoteInline();
+                ApplyRgba8Rows(source, destination, destinationY, sourceRowOffset, palette, lookup, 0, rows,
+                    firstOutput, outputColumns, destinationX);
+                return;
+            }
+            RowParallel.For(outputColumns, rows, (start, end) =>
+                ApplyRgba8Rows(source, destination, destinationY, sourceRowOffset, palette, lookup, start, end,
+                    firstOutput, outputColumns, destinationX));
+            return;
+        }
+
+        if (RowParallel.IsInline(outputColumns, rows))
+        {
+            RowParallel.NoteInline();
+            ApplyFloatRows(source, destination, destinationY, sourceRowOffset, palette, lookup, 0, rows,
+                firstOutput, outputColumns, destinationX);
+            return;
+        }
+        RowParallel.For(outputColumns, rows, (start, end) =>
+            ApplyFloatRows(source, destination, destinationY, sourceRowOffset, palette, lookup, start, end,
+                firstOutput, outputColumns, destinationX));
+    }
+
+    private static void ApplyRgba8Rows(PixelView source, PixelView destination, int destinationY, int sourceRowOffset,
+        ColorPalette palette, byte[] lookup, int start, int end, int firstOutput, int outputColumns, int destinationX)
+    {
+        var bytes = outputColumns * 4;
+        for (var y = start; y < end; y++)
+        {
+            var row = source.Row(sourceRowOffset + y).Slice(firstOutput * 4, bytes);
+            var output = destination.Row(destinationY + y).Slice(destinationX * 4, bytes);
+            for (var x = 0; x < outputColumns; x++)
+            {
+                var o = x * 4;
+                var bin = ((row[o] >> 3) << 10) | ((row[o + 1] >> 3) << 5) | (row[o + 2] >> 3);
+                var color = palette[lookup[bin]];
+                output[o] = color.R;
+                output[o + 1] = color.G;
+                output[o + 2] = color.B;
+                output[o + 3] = row[o + 3];
+            }
+        }
+    }
+
+    private static void ApplyFloatRows(PixelView source, PixelView destination, int destinationY, int sourceRowOffset,
+        ColorPalette palette, byte[] lookup, int start, int end, int firstOutput, int outputColumns, int destinationX)
+    {
+        var row = FloatScratch.Rent(outputColumns * 4);
+        var pixelBytes = source.Format.BytesPerPixel();
+        try
+        {
+            for (var y = start; y < end; y++)
+            {
+                var from = source.Row(sourceRowOffset + y).Slice(firstOutput * pixelBytes, outputColumns * pixelBytes);
+                var to = destination.Row(destinationY + y).Slice(destinationX * pixelBytes, outputColumns * pixelBytes);
+                Pixels.ReadRowRaw(from, outputColumns, source.Format, row);
+                for (var x = 0; x < outputColumns; x++)
+                {
+                    var o = x * 4;
+                    var bin = ((ToByte(row[o]) >> 3) << 10) | ((ToByte(row[o + 1]) >> 3) << 5) | (ToByte(row[o + 2]) >> 3);
+                    var color = palette[lookup[bin]];
+                    row[o] = color.R / 255f;
+                    row[o + 1] = color.G / 255f;
+                    row[o + 2] = color.B / 255f;
+                }
+
+                Pixels.WriteRowRaw(row, outputColumns, source.Format, to);
+            }
+        }
+        finally
+        {
+            FloatScratch.Return(row);
+        }
+    }
+
     internal static byte[] BuildLookup(ColorPalette palette)
     {
         // One nearest-colour lookup per histogram bin; pixels then cost a table read.

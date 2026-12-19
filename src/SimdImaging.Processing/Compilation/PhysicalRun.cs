@@ -109,8 +109,8 @@ internal sealed class PhysicalRun
             }
             return table;
         });
-        // One composed table, one table per generated transform and one serial probe's two rows and LUT.
-        var bytes = (1L + probes + (probes == 0 ? 0 : 3)) * 1024;
+        // One composed table and one table per generated transform; the ramp and probe rows live on the stack.
+        var bytes = (1L + probes) * 1024;
         return new PlanStep(ImageOp.PointLut(string.Join(" + ", names), composed, bytes));
     }
 }

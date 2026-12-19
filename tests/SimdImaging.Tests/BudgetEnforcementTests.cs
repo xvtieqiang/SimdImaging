@@ -108,10 +108,10 @@ public sealed class BudgetEnforcementTests
         var source = new ViewRegionSource(image[0].Pixels.View);
         var plan = new ProcessingPlan().Add(PlanOps.Invert());
 
-        // The published block and the byte-table preparation overlap the target tile.
+        // The published block and the cached byte table overlap the target tile.
         Should.Throw<InvalidOperationException>(() =>
             Image.ProcessTiles(source, new DiscardSink(16, 16), plan, 16, 16,
-                new ExecuteOptions { MaxWorkingBytes = 2500, MaxDegreeOfParallelism = 1 }, null, out _));
+                new ExecuteOptions { MaxWorkingBytes = 2303, MaxDegreeOfParallelism = 1 }, null, out _));
     }
 
     [Fact]
@@ -121,13 +121,13 @@ public sealed class BudgetEnforcementTests
         var source = new ViewRegionSource(image[0].Pixels.View);
         var plan = new ProcessingPlan().Add(PlanOps.Invert());
 
-        // A 16x16 target, four published rows and the 4 KiB table preparation fit exactly without the result.
+        // A 16x16 target, four published rows and the 1 KiB cached byte table fit exactly without the result.
         // Require tiles: Auto may legitimately select a cheaper whole-frame plan within this ceiling.
         Should.Throw<InvalidOperationException>(() =>
             Image.ProcessTiles(source, plan, 16, 16,
                 new ExecuteOptions
                 {
-                    MaxWorkingBytes = 1024 + 256 + 4096, MaxDegreeOfParallelism = 1,
+                    MaxWorkingBytes = 1024 + 256 + 1024, MaxDegreeOfParallelism = 1,
                     Policy = ExecutionPolicy.RequireTiled,
                 }, null, out _));
     }

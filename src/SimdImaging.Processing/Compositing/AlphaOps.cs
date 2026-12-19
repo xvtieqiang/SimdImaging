@@ -9,49 +9,35 @@ namespace SimdImaging.Processing;
 public static class AlphaOps
 {
     /// <summary>Multiplies colour by alpha.</summary>
-    public static WorkingBuffer Premultiply(PixelView source, IPixelPool? pool = null)
+    public static WorkingBuffer Premultiply(PixelView source, IPixelPool? pool = null) =>
+        PointOps.ApplyTransform(source, pool, PremultiplyRow());
+
+    internal static PointOps.RowTransform PremultiplyRow() => (row, width) =>
     {
-        var destination = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
-        var row = new float[source.Width * 4];
-        for (var y = 0; y < source.Height; y++)
+        for (var i = 0; i < width * 4; i += 4)
         {
-            Pixels.ReadRowRaw(source.Row(y), source.Width, source.Format, row);
-            for (var i = 0; i < source.Width * 4; i += 4)
-            {
-                var alpha = row[i + 3];
-                row[i] *= alpha;
-                row[i + 1] *= alpha;
-                row[i + 2] *= alpha;
-            }
-
-            Pixels.WriteRowRaw(row, source.Width, source.Format, destination.View.Row(y));
+            var alpha = row[i + 3];
+            row[i] *= alpha;
+            row[i + 1] *= alpha;
+            row[i + 2] *= alpha;
         }
-
-        return destination;
-    }
+    };
 
     /// <summary>Divides colour by alpha; a zero alpha yields zero colour.</summary>
-    public static WorkingBuffer Unpremultiply(PixelView source, IPixelPool? pool = null)
+    public static WorkingBuffer Unpremultiply(PixelView source, IPixelPool? pool = null) =>
+        PointOps.ApplyTransform(source, pool, UnpremultiplyRow());
+
+    internal static PointOps.RowTransform UnpremultiplyRow() => (row, width) =>
     {
-        var destination = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
-        var row = new float[source.Width * 4];
-        for (var y = 0; y < source.Height; y++)
+        for (var i = 0; i < width * 4; i += 4)
         {
-            Pixels.ReadRowRaw(source.Row(y), source.Width, source.Format, row);
-            for (var i = 0; i < source.Width * 4; i += 4)
-            {
-                var alpha = row[i + 3];
-                var inverse = alpha > 0f ? 1f / alpha : 0f;
-                row[i] *= inverse;
-                row[i + 1] *= inverse;
-                row[i + 2] *= inverse;
-            }
-
-            Pixels.WriteRowRaw(row, source.Width, source.Format, destination.View.Row(y));
+            var alpha = row[i + 3];
+            var inverse = alpha > 0f ? 1f / alpha : 0f;
+            row[i] *= inverse;
+            row[i + 1] *= inverse;
+            row[i + 2] *= inverse;
         }
-
-        return destination;
-    }
+    };
 
     /// <summary>Source-over composition — the common case.</summary>
     public static WorkingBuffer Composite(PixelView background, PixelView overlay, int x, int y,

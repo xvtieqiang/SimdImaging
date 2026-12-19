@@ -12,15 +12,7 @@ public static class PointOps
 {
     /// <summary>Inverts the colour channels; alpha is preserved.</summary>
     public static WorkingBuffer Invert(PixelView source, IPixelPool? pool = null) =>
-        ApplyLut(source, pool, static (row, width) =>
-        {
-            for (var i = 0; i < width * 4; i += 4)
-            {
-                row[i] = 1f - row[i];
-                row[i + 1] = 1f - row[i + 1];
-                row[i + 2] = 1f - row[i + 2];
-            }
-        });
+        ApplyLut(source, pool, InvertRow());
 
     /// <summary>Adds <paramref name="amount"/> to the colour channels, in sample units (0.5 = half range).</summary>
     public static WorkingBuffer Brightness(PixelView source, float amount, IPixelPool? pool = null)
@@ -30,24 +22,19 @@ public static class PointOps
         if (!float.IsFinite(amount))
             throw new ArgumentOutOfRangeException(nameof(amount), amount, "Brightness must be finite.");
 
-        return ApplyLut(source, pool, (row, width) =>
-        {
-            for (var i = 0; i < width * 4; i += 4)
-            {
-                row[i] += amount;
-                row[i + 1] += amount;
-                row[i + 2] += amount;
-            }
-        });
+        return ApplyLut(source, pool, BrightnessRow(amount));
     }
 
     /// <summary>Multiplies the colour channels: 1 is identity, above 1 brightens, below 1 darkens.</summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="factor"/> is negative.</exception>
-    public static WorkingBuffer Lightness(PixelView source, float factor, IPixelPool? pool = null)
+    public static WorkingBuffer Lightness(PixelView source, float factor, IPixelPool? pool = null) =>
+        ApplyLut(source, pool, LightnessRow(factor));
+
+    internal static RowTransform LightnessRow(float factor)
     {
         RequireFinite(factor, nameof(factor));
         ArgumentOutOfRangeException.ThrowIfNegative(factor);
-        return ApplyLut(source, pool, (row, width) =>
+        return (row, width) =>
         {
             for (var i = 0; i < width * 4; i += 4)
             {
@@ -55,23 +42,12 @@ public static class PointOps
                 row[i + 1] *= factor;
                 row[i + 2] *= factor;
             }
-        });
+        };
     }
 
     /// <summary>Scales the colour channels around mid-grey: <c>(v - 0.5)·amount + 0.5</c>.</summary>
-    public static WorkingBuffer Contrast(PixelView source, float amount, IPixelPool? pool = null)
-    {
-        RequireFinite(amount, nameof(amount));
-        return ApplyLut(source, pool, (row, width) =>
-        {
-            for (var i = 0; i < width * 4; i += 4)
-            {
-                row[i] = (row[i] - 0.5f) * amount + 0.5f;
-                row[i + 1] = (row[i + 1] - 0.5f) * amount + 0.5f;
-                row[i + 2] = (row[i + 2] - 0.5f) * amount + 0.5f;
-            }
-        });
-    }
+    public static WorkingBuffer Contrast(PixelView source, float amount, IPixelPool? pool = null) =>
+        ApplyLut(source, pool, ContrastRow(amount));
 
     /// <summary>Scales colour away from its luma: <c>luma + (v - luma)·amount</c>; 0 is greyscale, 1 is identity.</summary>
     /// <param name="source">The pixels.</param>
@@ -117,13 +93,16 @@ public static class PointOps
 
     /// <summary>Applies the sRGB-style power curve <c>v^(1/gamma)</c> to the colour channels.</summary>
     /// <param name="gamma">Greater than 0. 1 is identity, 2.2 approximates a display gamma decode.</param>
-    public static WorkingBuffer Gamma(PixelView source, float gamma, IPixelPool? pool = null)
+    public static WorkingBuffer Gamma(PixelView source, float gamma, IPixelPool? pool = null) =>
+        ApplyLut(source, pool, GammaRow(gamma));
+
+    internal static RowTransform GammaRow(float gamma)
     {
         if (!(gamma > 0f) || float.IsInfinity(gamma))
             throw new ArgumentOutOfRangeException(nameof(gamma), gamma, "Gamma must be finite and greater than 0.");
 
         var exponent = 1f / gamma;
-        return ApplyLut(source, pool, (row, width) =>
+        return (row, width) =>
         {
             for (var i = 0; i < width * 4; i += 4)
             {
@@ -131,7 +110,7 @@ public static class PointOps
                 row[i + 1] = MathF.Pow(row[i + 1], exponent);
                 row[i + 2] = MathF.Pow(row[i + 2], exponent);
             }
-        });
+        };
     }
 
     /// <summary>
@@ -265,34 +244,90 @@ public static class PointOps
     private static WorkingBuffer Apply(PixelView source, IPixelPool? pool, RowTransform transform)
     {
         var destination = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
-        if (RowParallel.IsInline(source.Width, source.Height))
-        {
-            RowParallel.NoteInline();
-            ApplyRows(source, destination.View, transform, 0, source.Height);
-            return destination;
-        }
-        ApplyParallel(source, destination.View, transform);
-
+        ApplyInto(source, destination.View, 0, source.Height, 0, transform, 0, source.Width, 0);
         return destination;
     }
 
-    private static void ApplyParallel(PixelView source, PixelView view, RowTransform transform)
+    internal static WorkingBuffer ApplyTransform(PixelView source, IPixelPool? pool, RowTransform transform) =>
+        Apply(source, pool, transform);
+
+    /// <summary>
+    /// Writes a channel-independent transform straight into the caller's destination. The table selection
+    /// mirrors <see cref="ApplyLut"/> for the band the kernel was handed, so the output is byte-identical to
+    /// calling the operator on a band and copying the result.
+    /// </summary>
+    internal static void ApplyLutInto(PixelView source, PixelView destination, int destinationY, int rows,
+        int sourceRowOffset, RowTransform transform, int firstOutput = 0, int outputColumns = 0, int destinationX = 0)
     {
-        RowParallel.For(source.Width, source.Height,
-            (start, end) => ApplyRows(source, view, transform, start, end));
+        if (outputColumns <= 0)
+            outputColumns = source.Width - firstOutput;
+
+        if (ForceScalarPoint)
+        {
+            ApplyInto(source, destination, destinationY, rows, sourceRowOffset, transform, firstOutput, outputColumns,
+                destinationX);
+            return;
+        }
+
+        if (source.Format == WorkingFormat.Rgba8)
+        {
+            PointLut.ApplyRgba8Into(source, destination, destinationY, rows, sourceRowOffset, transform, firstOutput,
+                outputColumns, destinationX);
+            return;
+        }
+
+        if (source.Format == WorkingFormat.Rgba16 && (long)source.Width * rows >= Lut16PixelFloor)
+        {
+            PointLut.ApplyRgba16Into(source, destination, destinationY, rows, sourceRowOffset, transform, firstOutput,
+                outputColumns, destinationX);
+            return;
+        }
+
+        ApplyInto(source, destination, destinationY, rows, sourceRowOffset, transform, firstOutput, outputColumns,
+            destinationX);
     }
 
-    private static void ApplyRows(PixelView source, PixelView view, RowTransform transform, int start, int end)
+    internal static void ApplyInto(PixelView source, PixelView destination, int destinationY, int rows,
+        int sourceRowOffset, RowTransform transform, int firstOutput = 0, int outputColumns = 0, int destinationX = 0)
+    {
+        if (outputColumns <= 0)
+            outputColumns = source.Width - firstOutput;
+
+        if (RowParallel.IsInline(outputColumns, rows))
+        {
+            RowParallel.NoteInline();
+            ApplyRows(source, destination, destinationY, rows, sourceRowOffset, transform, 0, rows, firstOutput,
+                outputColumns, destinationX);
+            return;
+        }
+
+        ApplyParallel(source, destination, destinationY, rows, sourceRowOffset, transform, firstOutput, outputColumns,
+            destinationX);
+    }
+
+    private static void ApplyParallel(PixelView source, PixelView destination, int destinationY, int rows,
+        int sourceRowOffset, RowTransform transform, int firstOutput, int outputColumns, int destinationX)
+    {
+        RowParallel.For(outputColumns, rows, (start, end) => ApplyRows(source, destination, destinationY, rows,
+            sourceRowOffset, transform, start, end, firstOutput, outputColumns, destinationX));
+    }
+
+    private static void ApplyRows(PixelView source, PixelView destination, int destinationY, int rows,
+        int sourceRowOffset, RowTransform transform, int start, int end, int firstOutput, int outputColumns,
+        int destinationX)
     {
         // One scratch row per worker: FloatScratch is thread-local, so bands never share a buffer.
-        var row = FloatScratch.Rent(source.Width * 4);
+        var row = FloatScratch.Rent(outputColumns * 4);
+        var pixelBytes = source.Format.BytesPerPixel();
         try
         {
             for (var y = start; y < end; y++)
             {
-                Pixels.ReadRowRaw(source.Row(y), source.Width, source.Format, row);
-                transform(row, source.Width);
-                Pixels.WriteRowRaw(row, source.Width, source.Format, view.Row(y));
+                var from = source.Row(sourceRowOffset + y).Slice(firstOutput * pixelBytes, outputColumns * pixelBytes);
+                var to = destination.Row(destinationY + y).Slice(destinationX * pixelBytes, outputColumns * pixelBytes);
+                Pixels.ReadRowRaw(from, outputColumns, source.Format, row);
+                transform(row, outputColumns);
+                Pixels.WriteRowRaw(row, outputColumns, source.Format, to);
             }
         }
         finally
@@ -303,13 +338,16 @@ public static class PointOps
 
     /// <summary>Reduces each colour channel to <paramref name="levels"/> evenly spaced values.</summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="levels"/> is less than 2.</exception>
-    public static WorkingBuffer Posterize(PixelView source, int levels, IPixelPool? pool = null)
+    public static WorkingBuffer Posterize(PixelView source, int levels, IPixelPool? pool = null) =>
+        ApplyLut(source, pool, PosterizeRow(levels));
+
+    internal static RowTransform PosterizeRow(int levels)
     {
         if (levels < 2)
             throw new ArgumentOutOfRangeException(nameof(levels), levels, "Posterize needs at least 2 levels.");
 
         var steps = levels - 1;
-        return ApplyLut(source, pool, (row, width) =>
+        return (row, width) =>
         {
             for (var i = 0; i < width * 4; i += 4)
             {
@@ -317,18 +355,21 @@ public static class PointOps
                 row[i + 1] = MathF.Round(row[i + 1] * steps) / steps;
                 row[i + 2] = MathF.Round(row[i + 2] * steps) / steps;
             }
-        });
+        };
     }
 
     /// <summary>Black or white by luma against <paramref name="threshold"/> (0..1); alpha is preserved.</summary>
     public static WorkingBuffer Threshold(PixelView source, float threshold, bool bt709 = false,
-        IPixelPool? pool = null)
+        IPixelPool? pool = null) =>
+        Apply(source, pool, ThresholdRow(threshold, bt709));
+
+    internal static RowTransform ThresholdRow(float threshold, bool bt709)
     {
         if (!(threshold >= 0f) || threshold > 1f)
             throw new ArgumentOutOfRangeException(nameof(threshold), threshold, "Threshold must be within 0..1.");
 
         var (lr, lg, lb) = bt709 ? (0.2126f, 0.7152f, 0.0722f) : (0.299f, 0.587f, 0.114f);
-        return Apply(source, pool, (row, width) =>
+        return (row, width) =>
         {
             for (var i = 0; i < width * 4; i += 4)
             {
@@ -338,7 +379,7 @@ public static class PointOps
                 row[i + 1] = value;
                 row[i + 2] = value;
             }
-        });
+        };
     }
 
     /// <summary>
@@ -348,12 +389,16 @@ public static class PointOps
     /// <exception cref="ArgumentException">The matrix is not 12 floats.</exception>
     public static WorkingBuffer ColorMatrix(PixelView source, ReadOnlySpan<float> matrix, IPixelPool? pool = null)
     {
+        ValidateMatrix(matrix);
+        return ColorMatrixCore(source, matrix, pool);
+    }
+
+    internal static void ValidateMatrix(ReadOnlySpan<float> matrix)
+    {
         if (matrix.Length != 12)
             throw new ArgumentException("A colour matrix needs 12 floats (3 rows × 4 columns).", nameof(matrix));
         for (var i = 0; i < matrix.Length; i++)
             RequireFinite(matrix[i], nameof(matrix));
-
-        return ColorMatrixCore(source, matrix, pool);
     }
 
     private static WorkingBuffer ColorMatrixCore(PixelView source, ReadOnlySpan<float> matrix, IPixelPool? pool)
@@ -433,21 +478,22 @@ public static class PointOps
     }
 
     /// <summary>Rotates hue by <paramref name="degrees"/> using the standard RGB axis rotation.</summary>
-    public static WorkingBuffer HueRotate(PixelView source, float degrees, IPixelPool? pool = null)
+    public static WorkingBuffer HueRotate(PixelView source, float degrees, IPixelPool? pool = null) =>
+        ColorMatrixCore(source, HueRotateCoefficients(degrees), pool);
+
+    internal static float[] HueRotateCoefficients(float degrees)
     {
         RequireFinite(degrees, nameof(degrees));
         var radians = degrees * MathF.PI / 180f;
         var cos = MathF.Cos(radians);
         var sin = MathF.Sin(radians);
 
-        Span<float> matrix = stackalloc float[12]
-        {
+        return
+        [
             0.213f + cos * 0.787f - sin * 0.213f, 0.715f - cos * 0.715f - sin * 0.715f, 0.072f - cos * 0.072f + sin * 0.928f, 0f,
             0.213f - cos * 0.213f + sin * 0.143f, 0.715f + cos * 0.285f + sin * 0.140f, 0.072f - cos * 0.072f - sin * 0.283f, 0f,
             0.213f - cos * 0.213f - sin * 0.787f, 0.715f - cos * 0.715f + sin * 0.715f, 0.072f + cos * 0.928f + sin * 0.072f, 0f,
-        };
-
-        return ColorMatrix(source, matrix, pool);
+        ];
     }
 
     /// <summary>Blends towards a sepia tone; <paramref name="amount"/> 0 is identity, 1 is full sepia.</summary>
@@ -481,7 +527,11 @@ public static class PointOps
     /// </summary>
     /// <exception cref="ArgumentOutOfRangeException">The input range is empty or gamma is not positive.</exception>
     public static WorkingBuffer Levels(PixelView source, float inputBlack, float inputWhite, float gamma,
-        float outputBlack = 0f, float outputWhite = 1f, IPixelPool? pool = null)
+        float outputBlack = 0f, float outputWhite = 1f, IPixelPool? pool = null) =>
+        ApplyLut(source, pool, LevelsRow(inputBlack, inputWhite, gamma, outputBlack, outputWhite));
+
+    internal static RowTransform LevelsRow(float inputBlack, float inputWhite, float gamma, float outputBlack,
+        float outputWhite)
     {
         RequireFinite(inputBlack, nameof(inputBlack));
         RequireFinite(inputWhite, nameof(inputWhite));
@@ -504,7 +554,7 @@ public static class PointOps
             lut[i] = outputBlack + (outputWhite - outputBlack) * MathF.Pow(normalised, exponent);
         }
 
-        return ApplyLut(source, pool, (row, width) =>
+        return (row, width) =>
         {
             for (var i = 0; i < width * 4; i += 4)
             {
@@ -518,19 +568,22 @@ public static class PointOps
                 var index = (int)(value * (Size - 1) + 0.5f);
                 return lut[Math.Clamp(index, 0, Size - 1)];
             }
-        });
+        };
     }
 
     /// <summary>Clamps the colour channels into [<paramref name="low"/>, <paramref name="high"/>]; alpha untouched.</summary>
     /// <exception cref="ArgumentOutOfRangeException">The range is inverted or outside 0..1.</exception>
-    public static WorkingBuffer Clamp(PixelView source, float low, float high, IPixelPool? pool = null)
+    public static WorkingBuffer Clamp(PixelView source, float low, float high, IPixelPool? pool = null) =>
+        ApplyLut(source, pool, ClampRow(low, high));
+
+    internal static RowTransform ClampRow(float low, float high)
     {
         RequireFinite(low, nameof(low));
         RequireFinite(high, nameof(high));
         if (low < 0f || high > 1f || low > high)
             throw new ArgumentOutOfRangeException(nameof(low), low, "The clamp range must satisfy 0 <= low <= high <= 1.");
 
-        return ApplyLut(source, pool, (row, width) =>
+        return (row, width) =>
         {
             for (var i = 0; i < width * 4; i += 4)
             {
@@ -538,20 +591,23 @@ public static class PointOps
                 row[i + 1] = Math.Clamp(row[i + 1], low, high);
                 row[i + 2] = Math.Clamp(row[i + 2], low, high);
             }
-        });
+        };
     }
 
     /// <summary>Makes every pixel fully transparent or fully opaque by its alpha, without changing colour.</summary>
-    public static WorkingBuffer AlphaThreshold(PixelView source, float threshold = 0.5f, IPixelPool? pool = null)
+    public static WorkingBuffer AlphaThreshold(PixelView source, float threshold = 0.5f, IPixelPool? pool = null) =>
+        ApplyLut(source, pool, AlphaThresholdRow(threshold));
+
+    internal static RowTransform AlphaThresholdRow(float threshold)
     {
         if (!(threshold >= 0f) || threshold > 1f)
             throw new ArgumentOutOfRangeException(nameof(threshold), threshold, "Threshold must be within 0..1.");
 
-        return ApplyLut(source, pool, (row, width) =>
+        return (row, width) =>
         {
             for (var i = 0; i < width * 4; i += 4)
                 row[i + 3] = row[i + 3] >= threshold ? 1f : 0f;
-        });
+        };
     }
 
     /// <summary>Stretches each colour channel's min..max to the full range; a flat channel is left alone.</summary>
@@ -604,11 +660,14 @@ public static class PointOps
     /// <param name="amount">-1..1; 0 is identity, positive boosts, negative mutes.</param>
     /// <param name="bt709">True uses BT.709 luma weights.</param>
     /// <param name="pool">Where the destination is rented.</param>
-    public static WorkingBuffer Vibrance(PixelView source, float amount, bool bt709 = false, IPixelPool? pool = null)
+    public static WorkingBuffer Vibrance(PixelView source, float amount, bool bt709 = false, IPixelPool? pool = null) =>
+        Apply(source, pool, VibranceRow(amount, bt709));
+
+    internal static RowTransform VibranceRow(float amount, bool bt709)
     {
         RequireFinite(amount, nameof(amount));
         var (lr, lg, lb) = bt709 ? (0.2126f, 0.7152f, 0.0722f) : (0.299f, 0.587f, 0.114f);
-        return Apply(source, pool, (row, width) =>
+        return (row, width) =>
         {
             for (var i = 0; i < width * 4; i += 4)
             {
@@ -626,14 +685,17 @@ public static class PointOps
                 row[i + 1] = luma + (g - luma) * factor;
                 row[i + 2] = luma + (b - luma) * factor;
             }
-        });
+        };
     }
 
     /// <summary>White-balance shift: positive warms (more red, less blue), negative cools.</summary>
     /// <param name="source">The pixels.</param>
     /// <param name="amount">-1..1; 0 is identity.</param>
     /// <param name="pool">Where the destination is rented.</param>
-    public static WorkingBuffer Temperature(PixelView source, float amount, IPixelPool? pool = null)
+    public static WorkingBuffer Temperature(PixelView source, float amount, IPixelPool? pool = null) =>
+        ApplyLut(source, pool, TemperatureRow(amount));
+
+    internal static RowTransform TemperatureRow(float amount)
     {
         RequireFinite(amount, nameof(amount));
 
@@ -646,14 +708,14 @@ public static class PointOps
         var redGain = 1f + clamped * 0.3f;
         var blueGain = 1f - clamped * 0.3f;
 
-        return ApplyLut(source, pool, (row, width) =>
+        return (row, width) =>
         {
             for (var i = 0; i < width * 4; i += 4)
             {
                 row[i] *= redGain;
                 row[i + 2] *= blueGain;
             }
-        });
+        };
     }
 
     /// <summary>Blends the colour towards <paramref name="tint"/>; alpha is untouched.</summary>
@@ -661,13 +723,16 @@ public static class PointOps
     /// <param name="tint">The target colour.</param>
     /// <param name="amount">0..1 blend weight.</param>
     /// <param name="pool">Where the destination is rented.</param>
-    public static WorkingBuffer Tint(PixelView source, RgbaColor tint, float amount = 0.5f, IPixelPool? pool = null)
+    public static WorkingBuffer Tint(PixelView source, RgbaColor tint, float amount = 0.5f, IPixelPool? pool = null) =>
+        ApplyLut(source, pool, TintRow(tint, amount));
+
+    internal static RowTransform TintRow(RgbaColor tint, float amount)
     {
         RequireFinite(amount, nameof(amount));
         var weight = Math.Clamp(amount, 0f, 1f);
         var (tr, tg, tb) = (tint.R / 255f, tint.G / 255f, tint.B / 255f);
 
-        return ApplyLut(source, pool, (row, width) =>
+        return (row, width) =>
         {
             for (var i = 0; i < width * 4; i += 4)
             {
@@ -675,7 +740,7 @@ public static class PointOps
                 row[i + 1] += (tg - row[i + 1]) * weight;
                 row[i + 2] += (tb - row[i + 2]) * weight;
             }
-        });
+        };
     }
 
     /// <summary>
@@ -684,10 +749,14 @@ public static class PointOps
     /// brightness is created or lost.
     /// </summary>
     public static WorkingBuffer ColorBalance(PixelView source, ColorBalanceShifts shadows, ColorBalanceShifts midtones,
-        ColorBalanceShifts highlights, bool bt709 = false, IPixelPool? pool = null)
+        ColorBalanceShifts highlights, bool bt709 = false, IPixelPool? pool = null) =>
+        Apply(source, pool, ColorBalanceRow(shadows, midtones, highlights, bt709));
+
+    internal static RowTransform ColorBalanceRow(ColorBalanceShifts shadows, ColorBalanceShifts midtones,
+        ColorBalanceShifts highlights, bool bt709)
     {
         var (lr, lg, lb) = bt709 ? (0.2126f, 0.7152f, 0.0722f) : (0.299f, 0.587f, 0.114f);
-        return Apply(source, pool, (row, width) =>
+        return (row, width) =>
         {
             for (var i = 0; i < width * 4; i += 4)
             {
@@ -700,18 +769,21 @@ public static class PointOps
                 row[i + 1] += shadows.G * shadowWeight + midtones.G * midWeight + highlights.G * highlightWeight;
                 row[i + 2] += shadows.B * shadowWeight + midtones.B * midWeight + highlights.B * highlightWeight;
             }
-        });
+        };
     }
 
     /// <summary>Reorders the colour channels; 0 = R, 1 = G, 2 = B. Alpha is untouched.</summary>
     /// <exception cref="ArgumentOutOfRangeException">A source index is outside 0..2.</exception>
     public static WorkingBuffer ChannelSwap(PixelView source, int redSource, int greenSource, int blueSource,
-        IPixelPool? pool = null)
+        IPixelPool? pool = null) =>
+        Apply(source, pool, ChannelSwapRow(redSource, greenSource, blueSource));
+
+    internal static RowTransform ChannelSwapRow(int redSource, int greenSource, int blueSource)
     {
         if ((uint)redSource > 2 || (uint)greenSource > 2 || (uint)blueSource > 2)
             throw new ArgumentOutOfRangeException(nameof(redSource), "Channel indices must be 0..2.");
 
-        return Apply(source, pool, (row, width) =>
+        return (row, width) =>
         {
             for (var i = 0; i < width * 4; i += 4)
             {
@@ -723,19 +795,22 @@ public static class PointOps
                 row[i + 1] = channels[greenSource];
                 row[i + 2] = channels[blueSource];
             }
-        });
+        };
     }
 
     /// <summary>Pure black or white by luma; a hard threshold with no in-between values.</summary>
     public static WorkingBuffer BlackWhite(PixelView source, float threshold = 0.5f, bool bt709 = false,
-        IPixelPool? pool = null)
+        IPixelPool? pool = null) =>
+        Apply(source, pool, BlackWhiteRow(threshold, bt709));
+
+    internal static RowTransform BlackWhiteRow(float threshold, bool bt709)
     {
         RequireFinite(threshold, nameof(threshold));
         if (!(threshold >= 0f) || threshold > 1f)
             throw new ArgumentOutOfRangeException(nameof(threshold), threshold, "Threshold must be within 0..1.");
 
         var (lr, lg, lb) = bt709 ? (0.2126f, 0.7152f, 0.0722f) : (0.299f, 0.587f, 0.114f);
-        return Apply(source, pool, (row, width) =>
+        return (row, width) =>
         {
             for (var i = 0; i < width * 4; i += 4)
             {
@@ -745,21 +820,24 @@ public static class PointOps
                 row[i + 1] = value;
                 row[i + 2] = value;
             }
-        });
+        };
     }
 
     /// <summary>Multiplies alpha by <paramref name="opacity"/>; colour is untouched.</summary>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="opacity"/> is outside 0..1.</exception>
-    public static WorkingBuffer Opacity(PixelView source, float opacity, IPixelPool? pool = null)
+    public static WorkingBuffer Opacity(PixelView source, float opacity, IPixelPool? pool = null) =>
+        ApplyLut(source, pool, OpacityRow(opacity));
+
+    internal static RowTransform OpacityRow(float opacity)
     {
         if (!(opacity >= 0f) || opacity > 1f)
             throw new ArgumentOutOfRangeException(nameof(opacity), opacity, "Opacity must be within 0..1.");
 
-        return ApplyLut(source, pool, (row, width) =>
+        return (row, width) =>
         {
             for (var i = 3; i < width * 4; i += 4)
                 row[i] *= opacity;
-        });
+        };
     }
 
     /// <summary>
@@ -770,7 +848,10 @@ public static class PointOps
     /// <param name="points">At least two points, sorted by X; the ends are extended flat.</param>
     /// <param name="pool">Where the destination is rented.</param>
     /// <exception cref="ArgumentException">Fewer than two points, or X is not strictly increasing.</exception>
-    public static WorkingBuffer Curves(PixelView source, ReadOnlySpan<CurvePoint> points, IPixelPool? pool = null)
+    public static WorkingBuffer Curves(PixelView source, ReadOnlySpan<CurvePoint> points, IPixelPool? pool = null) =>
+        ApplyLut(source, pool, CurvesRow(points));
+
+    internal static RowTransform CurvesRow(ReadOnlySpan<CurvePoint> points)
     {
         if (points.Length < 2)
             throw new ArgumentException("Curves needs at least two control points.", nameof(points));
@@ -797,7 +878,7 @@ public static class PointOps
         // down to 0.4 ms at 800×600. PointLut builds the table through the same ReadRowRaw/WriteRowRaw pair
         // the float path uses, so the bytes match by construction; PointLutTests holds Curves to that
         // like every other operator on the fast path. Non-Rgba8 falls through to the float path unchanged.
-        return ApplyLut(source, pool, (row, width) =>
+        return (row, width) =>
         {
             for (var i = 0; i < width * 4; i += 4)
             {
@@ -811,7 +892,7 @@ public static class PointOps
                 var index = (int)(value * (Size - 1) + 0.5f);
                 return lut[Math.Clamp(index, 0, Size - 1)];
             }
-        });
+        };
     }
 
     private static float[] ComputeMonotoneTangents(float[] xs, float[] ys)

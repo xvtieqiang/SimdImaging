@@ -93,31 +93,77 @@ internal static class PointLut
         }
 
         var destination = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
-        var view = destination.View;
-        if (RowParallel.IsInline(source.Width, source.Height))
-        {
-            RowParallel.NoteInline();
-            ApplyRgba16Rows(lut, source, view, 0, source.Height);
-            return destination;
-        }
-        ApplyRgba16Parallel(lut, source, view);
-
+        ApplyRgba16Into(lut, source, destination.View, 0, source.Height, 0, 0, source.Width, 0);
         return destination;
     }
 
-    private static void ApplyRgba16Parallel(ushort[] lut, PixelView source, PixelView view)
+    internal static void ApplyRgba16Into(PixelView source, PixelView destination, int destinationY, int rows,
+        int sourceRowOffset, PointOps.RowTransform transform, int firstOutput, int outputColumns, int destinationX) =>
+        ApplyRgba16Into(BuildRgba16Table(transform), source, destination, destinationY, rows, sourceRowOffset,
+            firstOutput, outputColumns, destinationX);
+
+    private static void ApplyRgba16Into(ushort[] lut, PixelView source, PixelView destination, int destinationY,
+        int rows, int sourceRowOffset, int firstOutput, int outputColumns, int destinationX)
     {
-        RowParallel.For(source.Width, source.Height,
-            (start, end) => ApplyRgba16Rows(lut, source, view, start, end));
+        if (RowParallel.IsInline(outputColumns, rows))
+        {
+            RowParallel.NoteInline();
+            ApplyRgba16Rows(lut, source, destination, destinationY, sourceRowOffset, firstOutput, outputColumns,
+                destinationX, 0, rows);
+            return;
+        }
+        ApplyRgba16Parallel(lut, source, destination, destinationY, rows, sourceRowOffset, firstOutput, outputColumns,
+            destinationX);
     }
 
-    private static void ApplyRgba16Rows(ushort[] lut, PixelView source, PixelView view, int start, int end)
+    private static ushort[] BuildRgba16Table(PointOps.RowTransform transform)
     {
+        var lut = _lutShorts ??= new ushort[4 * 65536];
+
+        Span<byte> onePixel = stackalloc byte[8];
+        Span<float> oneRow = stackalloc float[4];
+        Span<byte> oneResult = stackalloc byte[8];
+
+        for (var value = 0; value < 65536; value++)
+        {
+            var sample = (ushort)value;
+            MemoryMarshal.Write(onePixel, in sample);
+            MemoryMarshal.Write(onePixel[2..], in sample);
+            MemoryMarshal.Write(onePixel[4..], in sample);
+            MemoryMarshal.Write(onePixel[6..], in sample);
+
+            Pixels.ReadRowRaw(onePixel, 1, WorkingFormat.Rgba16, oneRow);
+            transform(oneRow, 1);
+            Pixels.WriteRowRaw(oneRow, 1, WorkingFormat.Rgba16, oneResult);
+
+            lut[value] = MemoryMarshal.Read<ushort>(oneResult);
+            lut[65536 + value] = MemoryMarshal.Read<ushort>(oneResult[2..]);
+            lut[131072 + value] = MemoryMarshal.Read<ushort>(oneResult[4..]);
+            lut[196608 + value] = MemoryMarshal.Read<ushort>(oneResult[6..]);
+        }
+
+        return lut;
+    }
+
+    private static void ApplyRgba16Parallel(ushort[] lut, PixelView source, PixelView destination, int destinationY,
+        int rows, int sourceRowOffset, int firstOutput, int outputColumns, int destinationX)
+    {
+        RowParallel.For(outputColumns, rows, (start, end) =>
+            ApplyRgba16Rows(lut, source, destination, destinationY, sourceRowOffset, firstOutput, outputColumns,
+                destinationX, start, end));
+    }
+
+    private static void ApplyRgba16Rows(ushort[] lut, PixelView source, PixelView destination, int destinationY,
+        int sourceRowOffset, int firstOutput, int outputColumns, int destinationX, int start, int end)
+    {
+        var bytes = outputColumns * 8;
+        var length = outputColumns * 4;
         for (var y = start; y < end; y++)
         {
-            var from = MemoryMarshal.Cast<byte, ushort>(source.Row(y));
-            var to = MemoryMarshal.Cast<byte, ushort>(view.Row(y));
-            var length = source.Width * 4;
+            var from = MemoryMarshal.Cast<byte, ushort>(
+                source.Row(sourceRowOffset + y).Slice(firstOutput * 8, bytes));
+            var to = MemoryMarshal.Cast<byte, ushort>(
+                destination.Row(destinationY + y).Slice(destinationX * 8, bytes));
             for (var i = 0; i < length; i += 4)
             {
                 to[i] = lut[from[i]];
@@ -130,53 +176,84 @@ internal static class PointLut
 
     internal static WorkingBuffer ApplyRgba8(PixelView source, IPixelPool? pool, PointOps.RowTransform transform)
     {
-        var lut = _lutBytes ??= new byte[4 * 256];
+        var lut = BuildRgba8Table(transform);
+        var destination = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
+        ApplyRgba8Into(lut, source, destination.View, 0, source.Height, 0, 0, source.Width, 0);
+        return destination;
+    }
 
-        // A per-channel transform accepts an entire ramp. Reuse the table as the interleaved
-        // input until the float row has been read, then transpose the encoded result into it.
+    internal static void ApplyRgba8Into(PixelView source, PixelView destination, int destinationY, int rows,
+        int sourceRowOffset, PointOps.RowTransform transform, int firstOutput, int outputColumns, int destinationX) =>
+        ApplyRgba8Into(BuildRgba8Table(transform), source, destination, destinationY, rows, sourceRowOffset,
+            firstOutput, outputColumns, destinationX);
+
+    private static void ApplyRgba8Into(byte[] lut, PixelView source, PixelView destination, int destinationY,
+        int rows, int sourceRowOffset, int firstOutput, int outputColumns, int destinationX)
+    {
+        if (RowParallel.IsInline(outputColumns, rows))
+        {
+            RowParallel.NoteInline();
+            ApplyRgba8Rows(lut, source, destination, destinationY, sourceRowOffset, firstOutput, outputColumns,
+                destinationX, 0, rows);
+            return;
+        }
+        ApplyRgba8Parallel(lut, source, destination, destinationY, rows, sourceRowOffset, firstOutput, outputColumns,
+            destinationX);
+    }
+
+    private static byte[] BuildRgba8Table(PointOps.RowTransform transform)
+    {
+        var lut = _lutBytes ??= new byte[4 * 256];
+        FillRgba8Table(lut, transform);
+        return lut;
+    }
+
+    /// <summary>Builds a private 4 × 256 byte table for a plan step from the operator's own row transform.</summary>
+    internal static byte[] BuildByteTable(PointOps.RowTransform transform)
+    {
+        var table = new byte[4 * 256];
+        FillRgba8Table(table, transform);
+        return table;
+    }
+
+    private static void FillRgba8Table(Span<byte> table, PointOps.RowTransform transform)
+    {
+        // A per-channel transform accepts an entire ramp. Build the ramp separately from the result so the
+        // table can be filled from the encoded row in one pass.
+        Span<byte> ramp = stackalloc byte[256 * 4];
         Span<float> samples = stackalloc float[256 * 4];
         Span<byte> encoded = stackalloc byte[256 * 4];
         for (var value = 0; value < 256; value++)
-            lut[4 * value] = lut[4 * value + 1] = lut[4 * value + 2] = lut[4 * value + 3] = (byte)value;
-        Pixels.ReadRowRaw(lut, 256, WorkingFormat.Rgba8, samples);
+            ramp[4 * value] = ramp[4 * value + 1] = ramp[4 * value + 2] = ramp[4 * value + 3] = (byte)value;
+        Pixels.ReadRowRaw(ramp, 256, WorkingFormat.Rgba8, samples);
         transform(samples, 256);
         Pixels.WriteRowRaw(samples, 256, WorkingFormat.Rgba8, encoded);
         for (var value = 0; value < 256; value++)
         {
-            lut[value] = encoded[4 * value];
-            lut[256 + value] = encoded[4 * value + 1];
-            lut[512 + value] = encoded[4 * value + 2];
-            lut[768 + value] = encoded[4 * value + 3];
+            table[value] = encoded[4 * value];
+            table[256 + value] = encoded[4 * value + 1];
+            table[512 + value] = encoded[4 * value + 2];
+            table[768 + value] = encoded[4 * value + 3];
         }
-
-        var destination = WorkingBuffer.Rent(source.Width, source.Height, source.Format, pool);
-        var view = destination.View;
-        if (RowParallel.IsInline(source.Width, source.Height))
-        {
-            RowParallel.NoteInline();
-            ApplyRgba8Rows(lut, source, view, 0, source.Height);
-            return destination;
-        }
-        ApplyRgba8Parallel(lut, source, view);
-
-        return destination;
     }
 
-    private static void ApplyRgba8Parallel(byte[] lut, PixelView source, PixelView view)
+    private static void ApplyRgba8Parallel(byte[] lut, PixelView source, PixelView destination, int destinationY,
+        int rows, int sourceRowOffset, int firstOutput, int outputColumns, int destinationX)
     {
-        RowParallel.For(source.Width, source.Height,
-            (start, end) => ApplyRgba8Rows(lut, source, view, start, end));
+        RowParallel.For(outputColumns, rows, (start, end) =>
+            ApplyRgba8Rows(lut, source, destination, destinationY, sourceRowOffset, firstOutput, outputColumns,
+                destinationX, start, end));
     }
 
-    private static void ApplyRgba8Rows(byte[] lut, PixelView source, PixelView view, int start, int end)
+    private static void ApplyRgba8Rows(byte[] lut, PixelView source, PixelView destination, int destinationY,
+        int sourceRowOffset, int firstOutput, int outputColumns, int destinationX, int start, int end)
     {
+        var bytes = outputColumns * 4;
         for (var y = start; y < end; y++)
         {
-            var from = source.Row(y);
-            var to = view.Row(y);
-            var length = source.Width * 4;
-
-            for (var i = 0; i < length; i += 4)
+            var from = source.Row(sourceRowOffset + y).Slice(firstOutput * 4, bytes);
+            var to = destination.Row(destinationY + y).Slice(destinationX * 4, bytes);
+            for (var i = 0; i < bytes; i += 4)
             {
                 to[i] = lut[from[i]];
                 to[i + 1] = lut[256 + from[i + 1]];

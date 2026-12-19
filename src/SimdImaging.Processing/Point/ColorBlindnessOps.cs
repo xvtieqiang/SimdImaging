@@ -75,24 +75,20 @@ public static class ColorBlindnessOps
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="severity"/> is outside 0..1.</exception>
     public static WorkingBuffer ColorBlindness(PixelView source,
         ColorVisionDeficiency kind = ColorVisionDeficiency.Protanopia,
-        float severity = 1f, bool correct = false, IPixelPool? pool = null)
+        float severity = 1f, bool correct = false, IPixelPool? pool = null) =>
+        PointOps.ApplyTransform(source, pool, ColorBlindnessRow(kind, severity, correct));
+
+    internal static PointOps.RowTransform ColorBlindnessRow(ColorVisionDeficiency kind, float severity, bool correct)
     {
         if (!(severity >= 0f) || severity > 1f)
             throw new ArgumentOutOfRangeException(nameof(severity), severity, "Severity must be in [0, 1].");
-
-        var width = source.Width;
-        var stride = width * 4;
-        var destination = WorkingBuffer.Rent(width, source.Height, source.Format, pool);
-        var row = new float[stride];
 
         // Both the simulation and the daltonisation are 3×3 on RGB, so the LMS round trip is folded once into
         // a single matrix per call.
         var matrix = kind == ColorVisionDeficiency.Achromatopsia ? null : Compose(kind, severity);
 
-        for (var y = 0; y < source.Height; y++)
+        return (row, width) =>
         {
-            Pixels.ReadRowRaw(source.Row(y), width, source.Format, row);
-
             for (var x = 0; x < width; x++)
             {
                 var offset = x * 4;
@@ -135,11 +131,7 @@ public static class ColorBlindnessOps
                 row[offset + 1] = Math.Clamp(g, 0f, 1f);
                 row[offset + 2] = Math.Clamp(b, 0f, 1f);
             }
-
-            Pixels.WriteRowRaw(row, width, source.Format, destination.View.Row(y));
-        }
-
-        return destination;
+        };
     }
 
     /// <summary>Folds <c>LMS→RGB · deficiency(severity) · RGB→LMS</c> into one row-major 3×3.</summary>

@@ -332,11 +332,13 @@ Measure("gainmap.reconstruct 1080p", () =>
     return result.Width * result.Height;
 });
 
-using var pair = new GainMappedImage(Image.Create(1920, 1080, WorkingFormat.Rgba8),
-    Image.Create(480, 270, WorkingFormat.Rgba8));
-Measure("gainmap resize 1080p->720p", () =>
+// 1440p -> 1080p rather than 1080p -> 720p: the smaller pair was bimodal at 4.6-9.4 ms depending on JIT
+// tiering, which put its spread above the threshold floor (see benchmarks/baselines/README.md).
+using var pair = new GainMappedImage(Image.Create(2560, 1440, WorkingFormat.Rgba8),
+    Image.Create(640, 360, WorkingFormat.Rgba8));
+Measure("gainmap resize 1440p->1080p", () =>
 {
-    using var result = pair.Resize(1280, 720);
+    using var result = pair.Resize(1920, 1080);
     return result.Base.Width * result.Base.Height;
 });
 

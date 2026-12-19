@@ -80,6 +80,63 @@ public static class TransferOps
         return destination;
     }
 
+    internal static float[]? CreateTable(TransferCurve curve, bool toLinear) =>
+        curve == TransferCurve.Linear ? null : BuildTable(curve, toLinear);
+
+    internal static void ApplyInto(PixelView source, PixelView destination, int destinationY, int rows,
+        int sourceRowOffset, float[]? table, int firstOutput, int outputColumns, int destinationX)
+    {
+        var pixelBytes = source.Format.BytesPerPixel();
+        if (table is null)
+        {
+            for (var y = 0; y < rows; y++)
+                source.Row(sourceRowOffset + y).Slice(firstOutput * pixelBytes, outputColumns * pixelBytes)
+                    .CopyTo(destination.Row(destinationY + y).Slice(destinationX * pixelBytes, outputColumns * pixelBytes));
+            return;
+        }
+
+        if (RowParallel.IsInline(outputColumns, rows))
+        {
+            RowParallel.NoteInline();
+            ApplyRows(source, destination, destinationY, sourceRowOffset, table, 0, rows, firstOutput, outputColumns,
+                destinationX);
+            return;
+        }
+
+        RowParallel.For(outputColumns, rows, (start, end) =>
+            ApplyRows(source, destination, destinationY, sourceRowOffset, table, start, end, firstOutput,
+                outputColumns, destinationX));
+    }
+
+    private static void ApplyRows(PixelView source, PixelView destination, int destinationY, int sourceRowOffset,
+        float[] table, int start, int end, int firstOutput, int outputColumns, int destinationX)
+    {
+        var row = FloatScratch.Rent(outputColumns * 4);
+        var pixelBytes = source.Format.BytesPerPixel();
+        try
+        {
+            for (var y = start; y < end; y++)
+            {
+                var from = source.Row(sourceRowOffset + y).Slice(firstOutput * pixelBytes, outputColumns * pixelBytes);
+                var to = destination.Row(destinationY + y).Slice(destinationX * pixelBytes, outputColumns * pixelBytes);
+                Pixels.ReadRowRaw(from, outputColumns, source.Format, row);
+                for (var x = 0; x < outputColumns; x++)
+                {
+                    var offset = x * 4;
+                    row[offset] = Lookup(table, row[offset]);
+                    row[offset + 1] = Lookup(table, row[offset + 1]);
+                    row[offset + 2] = Lookup(table, row[offset + 2]);
+                }
+
+                Pixels.WriteRowRaw(row, outputColumns, source.Format, to);
+            }
+        }
+        finally
+        {
+            FloatScratch.Return(row);
+        }
+    }
+
     private static float[] BuildTable(TransferCurve curve, bool toLinear)
     {
         var table = new float[TableSize + 1];
