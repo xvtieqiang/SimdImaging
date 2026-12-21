@@ -42,6 +42,7 @@ dotnet add package SimdImaging --prerelease
 
 ```csharp
 using SimdImaging;
+using SimdImaging.Abstractions;
 
 using var photo = Image.Load("photo.jpg"); // 8 位 -> Rgba8，16 位 -> Rgba16，float -> Rgba32F
 using var small = photo.Pipe().Resize(800, 600).ToImage();
@@ -78,7 +79,7 @@ using var remote  = await Image.LoadAsync(stream);
 
 Image.Save(img, path, new SaveOptions { JpegQuality = 85 });
 Image.Save(img, path, new SaveOptions { WebpLossless = true });
-byte[] png = Image.Encode(img, ImageFormat.Png);
+byte[] png = Image.Encode(img, ContainerFormat.Png);
 ```
 
 无效输入抛出 `InvalidDataException`（或 `TryLoad` 返回 `false`）；调用方参数错误抛出 `ArgumentException` / `NotSupportedException`。没有静默降级。
@@ -164,9 +165,11 @@ bash tests/SimdImaging.AotSmoke/run.sh
 - 公开 API 快照 [`docs/public-api.txt`](docs/public-api.txt) 锁定，由 `PublicApiTests` 校验。
 - 分配、内存预算与流式等价性测试。
 
+CI 在每次推送到 `main` 与每个拉取请求上运行 `bash benchmarks/gates.sh --aot`，并在每日定时与手动触发时运行 `bash benchmarks/simd-tiers.sh`。
+
 ## 状态与版本
 
-当前包为 pre-1.0（`0.1.0-alpha`）。主版本为 0 期间，minor 版本可能包含破坏性变更；公开 API 快照是权威契约。当前引擎表面已冻结：继续做正确性修复、测量与文档更新；未明确决策前不新增算子或执行策略。
+当前包为 pre-1.0（`0.1.0-alpha`）。主版本为 0 期间，minor 版本可能包含破坏性变更；公开 API 快照是权威契约。引擎持续演进，所有改动都必须通过仓库门禁：零警告、全量测试、公开 API 快照与 NativeAOT 逐字节一致。
 
 ## 仓库结构
 
@@ -188,6 +191,7 @@ benchmarks/                  独立基准与验证工具
 
 - [docs/operators.md](docs/operators.md) — 算子清单与语义
 - [docs/contracts.md](docs/contracts.md) — 对外契约及其测试锚点
+- [docs/migration-from-imagesharp.md](docs/migration-from-imagesharp.md) — 从 ImageSharp 迁移要改什么
 - [docs/public-api.txt](docs/public-api.txt) — 公开 API 快照
 - 设计说明、测量记录、已知缺口与调度分析等工程记录保存在 `docs/` 下，供贡献者查阅。
 

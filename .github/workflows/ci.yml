@@ -1,0 +1,54 @@
+name: ci
+
+# Push / pull-request gates. The release workflow (release.yml) runs the same checks before publishing;
+# this one catches a regression on the commit that introduced it.
+#
+#   gates       build (zero warnings) + full test suite + public-API snapshot + NativeAOT byte identity
+#   simd-tiers  full suite on AVX2 / Vector128 / scalar, operator-output SHA-256 compared across tiers
+#
+# The performance baseline (`gates.sh --perf`) is deliberately not part of CI: its readings are only
+# comparable on the machine that recorded them (`machine` + `protocol`), so a hosted runner would print
+# "not comparable" and skip. It stays a local gate.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '0 18 * * *' # nightly, 02:00 UTC+8
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Gates (build, tests, public API, NativeAOT)
+        shell: bash
+        run: bash benchmarks/gates.sh --aot
+
+  simd-tiers:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: SIMD tier matrix (AVX2 / Vector128 / scalar)
+        shell: bash
+        run: bash benchmarks/simd-tiers.sh

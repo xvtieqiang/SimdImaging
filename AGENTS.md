@@ -138,6 +138,10 @@ dotnet test  SimdImaging.slnx -c Release
 bash tests/SimdImaging.AotSmoke/run.sh            # needs the C++ workload (see below)
 ```
 
+CI (`.github/workflows/ci.yml`) runs `bash benchmarks/gates.sh --aot` on every push to `main` and every pull
+request, and `bash benchmarks/simd-tiers.sh` nightly and on manual dispatch. `--perf` stays local: the stored
+baseline is only comparable on the machine that recorded it, so a hosted runner would skip every scenario.
+
 - **No new warnings.** Fix what you introduce; never suppress without a comment saying why.
 - Every vector kernel must have a scalar twin, and CI runs the suite with
   `DOTNET_EnableAVX512F=0`, `DOTNET_EnableAVX2=0`, `DOTNET_EnableHWIntrinsic=0`. Comparison is the SHA-256

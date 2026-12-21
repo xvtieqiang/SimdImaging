@@ -10,4 +10,7 @@
   <Folder Name="/benchmarks/">
     <Project Path="benchmarks/SimdImaging.Benchmarks/SimdImaging.Benchmarks.csproj" />
   </Folder>
+  <Folder Name="/samples/">
+    <Project Path="samples/SimdImaging.Streaming/SimdImaging.Streaming.csproj" />
+  </Folder>
 </Solution>

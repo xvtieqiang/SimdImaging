@@ -81,6 +81,40 @@ public class TranscodeMetadataTests
     }
 
     [Fact]
+    public void ReadingMetadata_DoesNotAllocateADecodedFrame()
+    {
+        // The codec session's Metadata property allocates a full decoded frame (127 MiB for an 8K PNG). The
+        // streaming path reads the compressed bytes through TryReadMetadata instead; for a 4 MiB frame the
+        // reading must stay far below one frame.
+        var source = Path.Combine(Path.GetTempPath(), $"simdimaging-meta-{Guid.NewGuid():N}.png");
+        try
+        {
+            using (var image = TestImages.Gradient(1024, 1024, WorkingFormat.Rgba8))
+                Image.Save(image, source);
+
+            // Warm the JIT and the codec's metadata reader first.
+            using (var warm = File.OpenRead(source))
+                Image.ResolveFormat(warm, 0, LoadOptions.Default, preserveMetadata: true, CancellationToken.None);
+
+            using var stream = File.OpenRead(source);
+            var before = GC.GetAllocatedBytesForCurrentThread();
+            var (format, _, metadata) = Image.ResolveFormat(stream, 0, LoadOptions.Default,
+                preserveMetadata: true, CancellationToken.None);
+            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            format.ShouldBe(WorkingFormat.Rgba8);
+            metadata.ShouldNotBeNull();
+            allocated.ShouldBeLessThan(1024 * 1024,
+                $"reading metadata allocated {allocated} B; a decoded 1024x1024 frame is 4 MiB");
+            stream.Position.ShouldBe(0);
+        }
+        finally
+        {
+            File.Delete(source);
+        }
+    }
+
+    [Fact]
     public void SaveOptionsMetadata_OverridesTheCarryFlag()
     {
         var source = SourceWithExif();

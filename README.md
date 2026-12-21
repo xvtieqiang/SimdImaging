@@ -42,6 +42,7 @@ The current version is `0.1.0-alpha`, so `--prerelease` is required. `SimdImagin
 
 ```csharp
 using SimdImaging;
+using SimdImaging.Abstractions;
 
 using var photo = Image.Load("photo.jpg"); // 8-bit -> Rgba8, 16-bit -> Rgba16, float -> Rgba32F
 using var small = photo.Pipe().Resize(800, 600).ToImage();
@@ -78,7 +79,7 @@ using var remote  = await Image.LoadAsync(stream);
 
 Image.Save(img, path, new SaveOptions { JpegQuality = 85 });
 Image.Save(img, path, new SaveOptions { WebpLossless = true });
-byte[] png = Image.Encode(img, ImageFormat.Png);
+byte[] png = Image.Encode(img, ContainerFormat.Png);
 ```
 
 Invalid input fails with `InvalidDataException` (or `TryLoad` returns `false`); caller mistakes fail with `ArgumentException` / `NotSupportedException`. There are no silent fallbacks.
@@ -164,9 +165,11 @@ The repository gates include:
 - A locked public-API snapshot in [`docs/public-api.txt`](docs/public-api.txt), checked by `PublicApiTests`.
 - Allocation, memory-budget and streaming equivalence tests.
 
+CI runs `bash benchmarks/gates.sh --aot` on every push to `main` and every pull request, and `bash benchmarks/simd-tiers.sh` nightly and on manual dispatch.
+
 ## Status and versioning
 
-The packages are pre-1.0 (`0.1.0-alpha`). While the major version is 0, minor releases may contain breaking changes; the public-API snapshot is the authoritative contract. Current work freezes the engine surface: correctness fixes, measurements and documentation updates continue, while new operators and execution strategies are not added without an explicit decision.
+The packages are pre-1.0 (`0.1.0-alpha`). While the major version is 0, minor releases may contain breaking changes; the public-API snapshot is the authoritative contract. The engine is under active development; every change must pass the repository gates: zero warnings, the full test suite, the public-API snapshot and NativeAOT byte identity.
 
 ## Repository layout
 
@@ -188,6 +191,7 @@ benchmarks/                  standalone benchmark and verification harnesses
 
 - [docs/operators.md](docs/operators.md) — operator catalogue and semantics
 - [docs/contracts.md](docs/contracts.md) — external contracts and their test anchors
+- [docs/migration-from-imagesharp.md](docs/migration-from-imagesharp.md) — what changes when moving from ImageSharp
 - [docs/public-api.txt](docs/public-api.txt) — public API snapshot
 - Engineering records (design notes, measurements, known gaps and scheduling analyses) are maintained under `docs/` for contributors.
 

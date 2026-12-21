@@ -329,12 +329,10 @@ public sealed partial class Image
     }
 
     /// <summary>The metadata blocks a planar decode does not carry. The codec documents this as a whole-file
-    /// read, which is why it only happens on the opt-in native path.</summary>
-    private static ImageMetadata ReadMetadata(ReadOnlySpan<byte> data)
-    {
-        using var session = ImageDecoder.Open(data.ToArray());
-        return session.Metadata;
-    }
+    /// read, which is why it only happens on the opt-in native path. <c>TryReadMetadata</c> reads the blocks
+    /// without decoding pixels; the session's <c>Metadata</c> property allocates a full decoded frame.</summary>
+    private static ImageMetadata ReadMetadata(ReadOnlySpan<byte> data) =>
+        ImageCodecs.TryReadMetadata(data, out var metadata) ? metadata : ImageMetadata.Empty;
 
     /// <summary>Like <see cref="Load(ReadOnlySpan{byte}, LoadOptions?, CancellationToken)"/>, but returns false instead
     /// of throwing when the bytes are not a decodable image.</summary>

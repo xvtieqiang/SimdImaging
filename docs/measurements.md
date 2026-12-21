@@ -1739,6 +1739,29 @@ M16–M18 改过带高规则（顺序出带改 `SequentialBands`）、文件流�
 
 两种都不是「快 2 倍」——时间会随机器噪声漂移，内存不会。
 
+> **2026-12-21 注**：上表是 `PreserveMetadata` 默认改为 `true` 之前录的。默认保留元数据后，流式路径曾因
+> `ImageDecoder` 会话的 `Metadata` 属性分配整帧（8K PNG 127.2 MiB）而回退到 ~150 MiB；已改为
+> `ImageCodecs.TryReadMetadata` 读压缩字节，见下一节。
+
+## 流式转码的元数据读取（2026-12-21）
+
+`ProcessOptions.PreserveMetadata` 默认改为 `true` 后，`ImageStreaming.ResolveFormat` 走
+`ImageDecoder.Open(...).Metadata` 读元数据。实测该属性会分配一整帧解码缓冲：7680×4320 PNG（0.66 MiB 压缩）
+分配 **127.2 MiB**，`ImageDecoder.Open(path)`（内存映射）同样；`ImageCodecs.TryReadMetadata` 读压缩字节只分配
+文件大小（2.6 MiB 噪声图分配 2.6 MiB）。
+
+改为 `TryReadMetadata` 后，同一份 8K 合成 PNG（7680×4320，2.6 MiB 压缩）流式 copy，冷子进程
+`WorkingSet64` 相对 GC 基线的峰值增量与托管分配：
+
+| 口径 | 峰值增量 | 托管分配 |
+|---|---:|---:|
+| `PreserveMetadata = false`（对照） | 23.6 MiB | 9.3 MiB |
+| `PreserveMetadata = true`（修复前） | 153.6 MiB | 138.4 MiB |
+| `PreserveMetadata = true`（修复后） | **26.6 MiB** | **13.3 MiB** |
+
+`TranscodeMetadataTests.ReadingMetadata_DoesNotAllocateADecodedFrame` 用 1024×1024 PNG（4 MiB 帧）锁住
+当前线程分配 < 1 MiB，防止再次走回整帧分配；元数据保留行为不变（`DefaultTranscode_KeepsExifOnEitherBackend`）。
+
 ## 估算器的方向与图像尺寸有关（2026-11-29 修正 11-17 的部分结论）
 
 2026-11-17 在 **4K** 测过五档，结论是「全部高估，不改公式」。本轮在 **1080p** 复测，方向变了：
@@ -1756,8 +1779,8 @@ M16–M18 改过带高规则（顺序出带改 `SequentialBands`）、文件流�
 
 `MemoryEstimator` 的注释与 11-17 的结论都只基于 4K，**这是该结论第一次在 1080p 上被证伪**。
 
-**处置：本轮只记录，不改公式。** 改公式要动 `MemoryEstimator`，属于冻结范围（见
-`docs/benchmark-audit-2026-11-29.md`）；但这一条必须留在案上——**「预算可信」在 1080p 上不成立于含 scratch 的形态**，
+**处置：本轮只记录，不改公式。** 改公式要动 `MemoryEstimator`，当时属于冻结范围（见
+`docs/benchmark-audit-2026-11-29.md`；冻结已于 2026-12-21 解除）；但这一条必须留在案上——**「预算可信」在 1080p 上不成立于含 scratch 的形态**，
 低估意味着 `MaxWorkingBytes` 会放行超预算的计划。谁要用这个安全阀，得知道它的有效范围。
 
 ## 640×360 的「落后」是协议差异，不是能力差异（2026-11-29）
@@ -1785,7 +1808,7 @@ M16–M18 改过带高规则（顺序出带改 `SequentialBands`）、文件流�
 没有走 `Timing.Time` 的统一协议（热身时长、分配口径、轮次都不同）。三份数字不可横向比较。
 
 **处置：记录，不改。** 三者的用途不同（分别对直调、拆带高、五路径 + 打印编译器分段），
-各自的结论内部自洽；统一它们属于重构，冻结期内不做。引用任何一条时必须带上它的模式名。
+各自的结论内部自洽；统一它们属于重构，当时冻结期内不做（冻结已于 2026-12-21 解除）。引用任何一条时必须带上它的模式名。
 
 ## 原生表面导入（`import 4K ...`，2026-12-02）
 

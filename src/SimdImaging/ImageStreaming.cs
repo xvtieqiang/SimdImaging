@@ -1,3 +1,4 @@
+using System.Buffers;
 using Sdcb.SimdCodecs;
 using Sdcb.SimdCodecs.Abstractions;
 using Sdcb.SimdCodecs.Tiff;
@@ -244,41 +245,29 @@ public sealed partial class Image
 
     /// <summary>
     /// The working format to decode into, and the stream the row reader should read.
-    /// <para>Header-only by default: a seekable source is sniffed at its first kilobytes (a TIFF through its
-    /// directory, which the codec reads without decoding), a forward-only one replays what was sniffed.
-    /// <paramref name="preserveMetadata"/> asks the codec for the file's metadata blocks as well, which the codec
-    /// documents as a whole-file read — the caller's explicit trade, not the default.</para>
+    /// <para>Header-only: a seekable source is sniffed at its first kilobytes (a TIFF through its directory,
+    /// which the codec reads without decoding), a forward-only one replays what was sniffed.
+    /// <paramref name="preserveMetadata"/> also reads the file's metadata blocks on a seekable source: one
+    /// extra pass over the compressed bytes, without decoding pixels.</para>
     /// </summary>
     internal static (WorkingFormat Format, Stream Rows, ImageMetadata? Metadata) ResolveFormat(Stream source,
         long start, LoadOptions load, bool preserveMetadata, CancellationToken cancellationToken)
     {
-        // The only path that may walk the whole file, and only when the caller asked for metadata.
-        if (preserveMetadata && source.CanSeek)
-        {
-            WorkingFormat probed;
-            ImageMetadata metadata;
-            using (var session = ImageDecoder.Open(source, leaveOpen: true, forwardOnly: false))
-            {
-                probed = load.Format ?? MediaContractAdapter.FromCodecSampleFormat(session.GetFrame(0).Info.SampleFormat);
-                metadata = session.Metadata;
-            }
-
-            source.Position = start;
-            return (probed, source, metadata);
-        }
-
+        var seekable = source.CanSeek;
         if (load.Format is { } requested)
         {
-            if (source.CanSeek)
+            if (seekable)
                 source.Position = start;
-            return (requested, source, null);
+            return (requested, source,
+                preserveMetadata && seekable ? ReadMetadata(source, start, cancellationToken) : null);
         }
 
-        var seekable = source.CanSeek;
         var prefix = seekable
             ? ReadPrefix(source, start, 4096, cancellationToken)
             : ReadPrefixForward(source, 4096, cancellationToken);
 
+        WorkingFormat format;
+        Stream rows;
         if (TiffRegionSource.LooksLikeTiff(prefix))
         {
             // A TIFF's directory may sit after the pixels, so no prefix can tell its depth; the layout read can, for
@@ -290,23 +279,61 @@ public sealed partial class Image
 
             var layout = TiffReader.ReadLayout(source, 0);
             source.Position = start;
-            var format = load.Format ?? (layout.BitsPerSample == 16 ? WorkingFormat.Rgba16 : WorkingFormat.Rgba8);
-            return (format, source, null);
+            format = load.Format ?? (layout.BitsPerSample == 16 ? WorkingFormat.Rgba16 : WorkingFormat.Rgba8);
+            rows = source;
         }
-
-        if (!ImageCodecs.TryReadInfo(prefix, out var info))
+        else
         {
-            prefix = seekable
-                ? ReadPrefix(source, start, 1 << 20, cancellationToken)
-                : ReadPrefixForward(source, 1 << 20, cancellationToken, prefix);
-            if (!ImageCodecs.TryReadInfo(prefix, out info))
-                throw new NotSupportedException(
-                    "The header did not fit in the 1 MiB this path buffers to sniff. Name the working format in "
-                    + "LoadOptions.Format to stream it without a sniff.");
+            if (!ImageCodecs.TryReadInfo(prefix, out var info))
+            {
+                prefix = seekable
+                    ? ReadPrefix(source, start, 1 << 20, cancellationToken)
+                    : ReadPrefixForward(source, 1 << 20, cancellationToken, prefix);
+                if (!ImageCodecs.TryReadInfo(prefix, out info))
+                    throw new NotSupportedException(
+                        "The header did not fit in the 1 MiB this path buffers to sniff. Name the working format in "
+                        + "LoadOptions.Format to stream it without a sniff.");
+            }
+
+            format = MediaContractAdapter.FromCodecSampleFormat(info.SampleFormat);
+            rows = seekable ? source : new PrefixedStream(prefix, source);
         }
 
-        return (MediaContractAdapter.FromCodecSampleFormat(info.SampleFormat),
-            seekable ? source : new PrefixedStream(prefix, source), null);
+        return (format, rows,
+            preserveMetadata && seekable ? ReadMetadata(source, start, cancellationToken) : null);
+    }
+
+    /// <summary>
+    /// Reads the source's metadata blocks without decoding pixels. The codec session's <c>Metadata</c> property
+    /// allocates a full decoded frame (126 MiB for an 8K PNG), which is exactly what a streamed transcode exists
+    /// to avoid; <c>TryReadMetadata</c> over the compressed bytes allocates only the file's size.
+    /// </summary>
+    private static ImageMetadata ReadMetadata(Stream source, long start, CancellationToken cancellationToken)
+    {
+        var length = checked((int)(source.Length - start));
+        var buffer = ArrayPool<byte>.Shared.Rent(length);
+        try
+        {
+            source.Position = start;
+            var filled = 0;
+            while (filled < length)
+            {
+                var read = source.Read(buffer, filled, length - filled);
+                if (read <= 0)
+                    break;
+                filled += read;
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+
+            source.Position = start;
+            return ImageCodecs.TryReadMetadata(buffer.AsSpan(0, filled), out var metadata)
+                ? metadata
+                : ImageMetadata.Empty;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
     }
 
     /// <summary>Reads up to <paramref name="length"/> bytes from a forward-only stream, keeping the bytes of an
