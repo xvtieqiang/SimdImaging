@@ -1,24 +1,18 @@
 # 从 ImageSharp 迁移
 
-> 面向准备把 ImageSharp 换成 SimdImaging 的 .NET 项目。本文只写能验证的事实：哪些代码要改、哪些同名 API 结果不同、哪些功能没有。逐项证据与日期在 [known-gaps.md](known-gaps.md) 的「ImageSharp 替换：迁移阻塞清单」与 [measurements.md](measurements.md)；本文是入口，不是第二份账本。
+> 面向准备把 ImageSharp 换成 SimdImaging 的 .NET 项目。逐项证据与日期在 [known-gaps.md](known-gaps.md) 与 [measurements.md](measurements.md)；本文是入口。
 
-## 先判断是否适合
+## 先看回报
 
-**适合迁移：**
+- **Apache-2.0**，无许可密钥、无商用门槛。
+- **纯托管、零 P/Invoke、NativeAOT 一等公民**；JIT 与 NativeAOT（AVX2 / SSE2 基线）输出逐字节一致。
+- **更快**：同机 1080p `perf16` 几何平均 **4.00×**（7/7 领先）、`perf32` **2.26×**（8/8）；4K 随机链时间 3.32×、分配 36/36 更少（2026-12-17 实测，见 `measurements.md`）。
+- **更省内存**：8K PNG→PNG 流式转码冷进程峰值 **21.6–59.3 MiB**，ImageSharp 4.1.3 同场景 **149.3–295.0 MiB**（3–14×）；本库整图路径同场景 401.4 MiB（18.6×）。两条倍数是不同对比，引用时说清谁对谁。*该组读数录制时 `PreserveMetadata` 默认关闭；现在默认保留元数据，会多读一遍压缩文件（8K 合成输入冷峰值 +24.0 MiB，见 `measurements.md`）。*
+- 16-bit 全链路、`Rgba32F` 无钳位 HDR、跨 SIMD 档位（AVX2 / Vector128 / 标量）逐字节一致。
 
-- 被 ImageSharp 的许可限制卡住（Split License 商用门槛 / 4.x 构建期校验许可密钥），需要一个 Apache-2.0 的替代品。
-- 需要 NativeAOT、纯托管、零 P/Invoke。
-- 需要 16-bit / 浮点全链路，或跨 SIMD 档位、JIT/AOT 逐字节一致。
-- 需要文件级流式处理来控制常驻内存（大图、容器内存上限、Serverless 冷启动）。
+## 30 秒判断
 
-**不适合，或需要另找方案：**
-
-- 需要文字渲染与排版（水印文字、验证码、图上标注）。
-- 需要多帧 / 动画导出（GIF、WebP 动图）。
-- 依赖 ImageSharp 的泛型 `Image<TPixel>` 像素类型体系。
-- 需要 EXR / TGA / CgBI PNG / ANI（归 `Sdcb.SimdCodecs`，本库不补）。
-- 需要 IPTC 语义编辑、图层 / 撤销栈、GPU 后端。
-- 项目还不能升到 `net10.0`。
+如果你的业务强依赖**文字渲染**、**多帧动画导出**、**泛型 `Image<TPixel>`** 或 **`net8.0`**，建议继续留在 ImageSharp；其他场景（尤其是服务端大图转码、缩放、格式转换）可以继续往下看。
 
 ## 迁移前必须接受的一条
 
@@ -34,20 +28,22 @@ SimdImaging 不是 drop-in 替代：API 形状与语义按自己的设计，不�
 | `KnownResamplers.Bicubic` / `KnownResamplers.Triangle` | `Resampler.Bicubic` / `Resampler.Bilinear`（`CatmullRom` = `Bicubic`，`Triangle` = `Bilinear`） | 16 个成员 / 15 个核，覆盖 ImageSharp 4.1.3 全部 15 个 `KnownResamplers` 名称；数值各自实现，不逐位对齐 |
 | 目标框架 `net8.0` | 只提供 `net10.0` | 先升级目标框架 |
 
-## 能编译但结果不同（最危险）
+## 语义差异核对清单
 
-2026-11-11 的 `parity` 实测（256×192 合成 `Rgba8`，两侧从同一份字节构造，PSNR 只算 RGB）：
+下面这些同名 API 能编译，但数值或语义不同。它们不是缺陷，是定义不同；按表处理即可。
 
-| 同名 API | 差异 | 实测 |
-|---|---|---|
-| `Brightness` | 本库是加性偏移（0.2 = +0.2× 满量程）；ImageSharp 是另一套语义 | PSNR **4.23 dB** |
-| `Resize` nearest | 采样规则不同 | PSNR **12.34 dB** |
-| `HistogramEqualization`（本库 `EqualizeHistogram`） | 直方图与映射实现不同 | PSNR **10.29 dB** |
-| `Sobel` / `Vignette` / `BokehBlur` / `AdaptiveThreshold` | 语义或参数不同 | 无对等倍数 |
+| 同名 API | 差异 | 实测 | 建议 |
+|---|---|---|---|
+| `Brightness` | 本库是加性偏移（0.2 = +0.2× 满量程）；ImageSharp 是另一套语义 | PSNR **4.23 dB** | 定义不同，不是 bug；按本库语义传参，或对拍后调整调用点 |
+| `Resize` nearest | 采样规则不同 | PSNR **12.34 dB** | 需要与旧输出对齐时改用 Bicubic / Lanczos3 对拍，或保留旧实现生成基准 |
+| `HistogramEqualization`（本库 `EqualizeHistogram`） | 直方图与映射实现不同 | PSNR **10.29 dB** | 对业务关键图做像素对拍后再切换 |
+| `Sobel` / `Vignette` / `BokehBlur` / `AdaptiveThreshold` | 语义或参数不同 | 无对等倍数 | 按 `docs/operators.md` 的参数语义重写调用点 |
 
-同一轮 17 个 parity 场景：5 项逐字节一致、6 项 ≤1 LSB、3 项视觉等价、3 项算法/语义不同。这些差异是事实，不调黄金、不改语义；迁移时对业务关键算子做像素对拍（PSNR / 逐字节），不要只看肉眼。仓库的 `benchmarks/SimdImaging.Comparison` 有 `parity` 模式可以复现（需要 git-ignored 的 ImageSharp 许可文件，干净克隆没有）。
+2026-11-11 的 17 个 parity 场景：5 项逐字节一致、6 项 ≤1 LSB、3 项视觉等价、3 项算法/语义不同。迁移时对业务关键算子做像素对拍（PSNR / 逐字节），不要只看肉眼。仓库的 `benchmarks/SimdImaging.Comparison` 有 `parity` 模式可以复现（需要 git-ignored 的 ImageSharp 许可文件，干净克隆没有）；跑一遍就能对差异心里有数。
 
 ## 功能缺口
+
+### 产品边界（有意不做）
 
 | 缺口 | 现状 |
 |---|---|
@@ -57,23 +53,18 @@ SimdImaging 不是 drop-in 替代：API 形状与语义按自己的设计，不�
 | HEIF / HEIC | `Sdcb.SimdCodecs.Heif` 是独立包，本库不注册；要用需自行引用并注册 |
 | ICC | 只支持 RGB 设备空间（matrix/TRC 与 LUT 型）；CMYK / 灰度 / Lab 拒绝 |
 | IPTC 语义编辑 / 图层 / 撤销栈 / GPU | 有意不做 |
-| JPEG XMP | 往返会丢 XMP（Exif / ICC 正常）；WebP 与 PNG 保住 Exif + XMP |
-| WebP 默认 | 默认有损（跟上游 2.x）；需要无损用 `SaveOptions.WebpLossless = true` |
 
-## 迁移后得到什么
+### 行为细节与默认值差异（可配置）
 
-- Apache-2.0，无许可密钥。
-- 纯托管、零 P/Invoke、NativeAOT 一等公民；JIT 与 NativeAOT（AVX2 / SSE2 基线）输出逐字节一致。
-- 16-bit 全链路、`Rgba32F` 无钳位 HDR、straight / premultiplied alpha 语义分开。
-- 跨 SIMD 档位（AVX2 / Vector128 / 标量）逐字节一致。
-- 流式转码内存（2026-11-29 实测，8K PNG→PNG，冷进程峰值）：流式 **21.6–59.3 MiB**；本库整图路径同场景 337.6–524.7 MiB（8K copy：21.6 vs 401.4，18.6×）；ImageSharp 4.1.3 同场景 **149.3–295.0 MiB**（3–14×）。两条倍数是不同对比，引用时说清谁对谁。该组读数录制时 `PreserveMetadata` 默认关闭；现在默认保留元数据，会多读一遍压缩文件（8K 合成输入冷峰值 +24.0 MiB，见 `measurements.md`）。
-- 性能（2026-12-17 同机 1080p）：`perf16` 几何平均 **4.00×**（7/7）、`perf32` **2.26×**（8/8）；4K 随机链时间 **3.32×**、分配 36/36 更少。数字随机器与负载变化，口径见 `measurements.md`。
-- 格式面多 JPEG2000 / JBIG2 / PNM 全族（经 `Sdcb.SimdCodecs`）。
+| 项 | 默认行为 | 处理方式 |
+|---|---|---|
+| WebP 编码 | 默认有损（跟上游 2.x） | 需要无损时设 `SaveOptions.WebpLossless = true` |
+| JPEG 往返 | 丢 XMP（Exif / ICC 正常） | 需要 XMP 时输出 PNG / WebP，或把 XMP 单独保存；WebP 与 PNG 保住 Exif + XMP |
 
 ## 迁移步骤
 
 1. 目标框架升到 `net10.0`，把包引用换成 `SimdImaging`（pre-release 需 `--prerelease` 或显式版本）。
 2. 改编译错误：`Mutate` lambda 类型、`Save` / `Encode` 静态调用、泛型像素类型。
-3. 对业务关键算子做像素对拍，确认「能编译但结果不同」表里的语义差异。
+3. 对业务关键算子做像素对拍，确认「语义差异核对清单」里的差异。
 4. 大图 / 内存敏感路径改用 `ImageTranscode` 流式入口；需要预算控制时用 `MemoryEstimator` / `WorkspaceManager`。
 5. 跑一遍仓库门禁确认环境正常：`bash benchmarks/gates.sh`。
